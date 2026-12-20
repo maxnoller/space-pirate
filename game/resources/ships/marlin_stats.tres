@@ -1,0 +1,30 @@
+[gd_resource type="Resource" script_class="ShipStats" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/ship/ship_stats.gd" id="1_stats"]
+
+[resource]
+script = ExtResource("1_stats")
+display_name = "Marlin"
+mass_kg = 14000.0
+thrust_forward = 420000.0
+thrust_reverse = 280000.0
+thrust_lateral = 238000.0
+thrust_up = 266000.0
+thrust_down = 210000.0
+max_speed_forward = 220.0
+max_speed_reverse = 70.0
+max_speed_lateral = 80.0
+max_speed_vertical = 80.0
+max_speed_absolute = 700.0
+max_rotation_rate_deg = Vector3(90, 65, 120)
+rotation_accel_deg = Vector3(300, 220, 360)
+fa_linear_response = 0.3
+fa_angular_response = 0.08
+boost_thrust_multiplier = 2.2
+boost_max_speed = 400.0
+boost_energy_max = 100.0
+boost_drain_per_second = 25.0
+boost_regen_per_second = 12.0
+boost_regen_delay = 1.5
+boost_min_to_start = 15.0
+throttle_rate = 0.75
