@@ -28,11 +28,48 @@ once, in the simulation. The player ship is always `in_world`, and has no task u
 ### Orders
 `{type = &"hold"}`, `{type = &"move", sector, pos}`, `{type = &"dock", station}`,
 `{type = &"trade", ware, amount, from, to}` (station ids), `{type = &"auto_trade", max_jumps}`, `{type = &"mine", sector, ware}`,
-`{type = &"patrol", sector}`, `{type = &"escort", ship}`, `{type = &"attack", ship}`, `{type = &"raid"}` (pirates).
+`{type = &"patrol", sector}`, `{type = &"escort", ship}`, `{type = &"attack", ship}`, `{type = &"raid"}` (pirates),
+`{type = &"supply", station, max_jumps}` (only runs to or from that station: construction sites, company factories).
+
+Optional fields: `auto_trade`/`supply`: `home` (sector the jumps are counted from, default where the ship is), `wares` (array),
+`min_profit`, `contraband` (bool). `trade`: `from = -1` sells what is aboard, `to = -1` only buys. `mine`: `ware = &""` takes the richest
+field, `station` delivers to that station while it has room, `max_jumps`. Internal: `{type = &"wait_for", ship}` (escort missions).
+`hold`, `patrol`, `escort`, `auto_trade`, `supply`, `mine` and `raid` run until replaced; the others are dropped from the list when done.
+Company ships other than the player's need a pilot (`hire_pilot`), else `set_orders` refuses. `GalaxySim.order_text(order)` and
+`ship_status(id)` give one line for lists, `eta(id)` the seconds to the current destination.
 
 ### Tasks
 `{kind, target_id, pos}`: `idle`; `goto` pos; `dock` at station target_id; `gate` to sector target_id at pos;
 `attack` ship target_id; `flee` to pos; `mine` at pos.
+
+- `ship_task_changed(ship)` fires on every new task. The task dictionary is replaced, not edited; only `attack` updates its `pos`.
+- `goto` with `follow = true`: escorting ship `target_id`; a new `pos` comes about every second, do not brake for it.
+- `flee` with `target_id >= 0` leads to a station: dock there and `report_docked`. With -1 it is a gate or an open place: `report_task_done`.
+- `mine`: stay near `pos` (within 6 km counts); the simulation fills the hold and ends the task.
+- `attack` ends by itself when the target is dead, docked or gone. Report hits with `report_damage(..., attacker_id)`: the reaction
+  (fight back, flee, patrols, reputation) comes from there. Report kills with `report_destroyed(id, killer_id)`.
+- Docked ships are always run by the simulation, `in_world` or not. It undocks them (`ship_undocked`) when loading is finished.
+  The player ship is never moved or undocked without orders. If `can_dock()` refuses, `report_docked()` does nothing.
+- When the player ship is destroyed, `player_ship()` is already the replacement, docked at `last_station_id`, once `report_destroyed()`
+  returns; `player_ship_changed` fires.
+
+### The simulation inside
+All state is in `GalaxySim` and the four state classes; the rules are static functions in `sim_economy`, `sim_trade`, `sim_ships`,
+`sim_combat`, `sim_factions`, `sim_company`, `sim_missions`. Other packages call only `GalaxySim` methods. Every ship has its own clock
+(`ShipState.clock`) and is worked forward twice a second, spread over the ticks, in as many steps as things happen to it, so results
+hardly depend on tick size. Read positions of far ships as `pos + vel * (sim.time - clock)` for smooth motion on a map.
+
+### Missions
+`{id, type, title, text, reward, state, faction, expires, deadline, progress, goal, station, sector, ship, ware}`; ids that do not apply are -1.
+Types: `deliver` and `supply` (sell `goal` units of `ware` at `station`), `courier` (dock at `station`), `bounty` (destroy `ship`),
+`escort` (meet `ship`, share its sector until it docks at `station`), `patrol` (stay `goal` seconds in `sector`), `story` (opening chain,
+`step`: dock, trade, fight, freighter, automate). `expires` counts for offers, `deadline` for active ones, both in `sim.time`.
+`mission_target(id)` tells where to point the HUD marker, `tracked_mission_id` which mission the player follows.
+
+### Sector looks
+`look = {seed, sun_color: Color, planet: bool, planet_palette, nebula, belt_density: 0..1}`.
+Planet palettes: `ocean ringed_gas gas terran ice desert lava` (`&""` = none). Nebulae: `ember jade rust gold amber pearl violet cobalt teal
+void azure aurora crimson iron ash magenta`. Unknown names fall back to the default look.
 
 ## Numbers
 - 1 unit = 1 m. A sector is about 30 km in radius around its own origin. Neighbouring stations are 5–15 km apart.
