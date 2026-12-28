@@ -21,6 +21,8 @@ signal mode_changed(mode: Mode)
 ## Head rotation lag per rad/s of turn rate.
 @export var head_rotation_lag := 0.03
 @export var boost_shake := 0.0035
+## Faint tremble at full thrust.
+@export var engine_shake := 0.0004
 
 @export_group("Third person")
 @export var tp_fov := 68.0
@@ -103,7 +105,7 @@ func get_zoom() -> float:
 
 
 func is_free_looking() -> bool:
-	return Input.is_action_pressed(GameInput.FREE_LOOK)
+	return GameInput.is_held(GameInput.FREE_LOOK)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -193,7 +195,7 @@ func _first_person(ship_xf: Transform3D, basis: Basis, w_local: Vector3, a_local
 	_head_rotation = _head_rotation.lerp(rot_target, 1.0 - exp(-10.0 * delta))
 	# Shake while boosting (sum of sines = cheap smooth noise).
 	var shake := Vector3.ZERO
-	var shake_amount := boost_shake * (1.0 if ship.is_boosting else 0.0) + 0.0004 * ship.main_engine_output
+	var shake_amount := boost_shake * (1.0 if ship.is_boosting else 0.0) + engine_shake * ship.main_engine_output
 	if shake_amount > 0.0:
 		var t := _time
 		shake = Vector3(

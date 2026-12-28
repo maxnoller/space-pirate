@@ -147,7 +147,7 @@ func add_glow(pos: Vector3, vel: Vector3, color: Color, size: float, life: float
 	_glow_count += 1
 	_glow_pos[i] = pos
 	_glow_vel[i] = vel
-	_glow_color[i] = color
+	_glow_color[i] = color * Settings.flash_scale
 	_glow_size[i] = size
 	_glow_age[i] = 0.0
 	_glow_life[i] = life

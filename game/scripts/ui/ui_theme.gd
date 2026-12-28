@@ -76,6 +76,12 @@ static func get_theme() -> Theme:
 	return _theme
 
 
+## Drops the shared resources. Statics outlive the engine's servers, which would report them as leaks.
+static func release() -> void:
+	_theme = null
+	_fonts.clear()
+
+
 static func box(fill: Color, border: Color = Color.TRANSPARENT, radius := 3, margin := 12.0) -> StyleBoxFlat:
 	var s := StyleBoxFlat.new()
 	s.bg_color = fill

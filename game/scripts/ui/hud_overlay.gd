@@ -9,9 +9,10 @@ extends Control
 const COLOR_MAIN := Color(0.55, 0.95, 1.0, 0.92)
 const COLOR_DIM := Color(0.55, 0.95, 1.0, 0.32)
 const COLOR_FAINT := Color(0.55, 0.95, 1.0, 0.14)
-const COLOR_WARN := Color(1.0, 0.68, 0.22, 0.95)
-const COLOR_GOOD := Color(0.45, 1.0, 0.6, 0.95)
-const COLOR_HOSTILE := Color(1.0, 0.36, 0.28, 0.95)
+# These three change with the colour vision setting, see use_signal_colors().
+static var COLOR_WARN := Color(1.0, 0.68, 0.22, 0.95)
+static var COLOR_GOOD := Color(0.45, 1.0, 0.6, 0.95)
+static var COLOR_HOSTILE := Color(1.0, 0.36, 0.28, 0.95)
 const COLOR_PLASMA := Color(0.4, 1.0, 0.75, 0.95)
 const ASSIST_LABELS: Array[String] = ["ASSIST OFF", "ASSIST LOW", "ASSIST HIGH"]
 const COLOR_SHADOW := Color(0.0, 0.02, 0.04, 0.55)
@@ -22,6 +23,8 @@ var camera_rig: CameraRig
 var tracker: TargetTracker
 ## Hidden when the detailed F2 perf overlay is active so the top-right corner doesn't overlap.
 var show_corner_fps := true
+## Size of the instruments, 1 = designed size (gameplay/hud_scale).
+var scale_factor := 1.0
 
 var _toast_text := ""
 var _toast_time := 0.0
@@ -32,6 +35,8 @@ var _nose_distance := 2000.0
 var _tri_buf := PackedVector2Array([Vector2.ZERO, Vector2.ZERO, Vector2.ZERO])
 
 # Cached formatted strings (reformatted only when the rounded display value changes).
+var _help_hint := "F1  CONTROLS"
+var _speed_unit := "M/S"
 var _cached_speed := -99999
 var _cached_speed_str := "0"
 var _cached_set := -99999
@@ -60,6 +65,21 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	process_priority = 20
+
+
+## mode: &"off" or a colour vision setting; see UiTheme.SIGNAL_COLORS.
+func use_signal_colors(mode: StringName) -> void:
+	var standard := mode == &"off"
+	COLOR_GOOD = Color(0.45, 1.0, 0.6, 0.95) if standard else Color(UiTheme.good(), 0.95)
+	COLOR_WARN = Color(1.0, 0.68, 0.22, 0.95) if standard else Color(UiTheme.warn(), 0.95)
+	COLOR_HOSTILE = Color(1.0, 0.36, 0.28, 0.95) if standard else Color(UiTheme.bad(), 0.95)
+
+
+## Call after changing units or key bindings.
+func refresh_texts() -> void:
+	_help_hint = GameInput.action_text(GameInput.TOGGLE_HELP).to_upper() + "  CONTROLS"
+	_speed_unit = Units.speed_unit().to_upper()
+	_cached_range = -1
 
 
 func toast(text: String) -> void:
@@ -97,7 +117,7 @@ func _draw() -> void:
 	if vp.y < 120.0:
 		return  # e.g. headless runs
 	var center := vp * 0.5
-	var ui := vp.y / 1080.0
+	var ui := vp.y / 1080.0 * scale_factor
 	var font := ThemeDB.fallback_font
 
 	_build_status_items()
@@ -214,7 +234,7 @@ func _draw_target_text(ui: float, font: Font, outline: bool) -> void:
 	var dist := roundi(ship.global_position.distance_to(tracker.target.global_position))
 	if dist != _cached_range:
 		_cached_range = dist
-		_cached_range_str = "%d m" % dist
+		_cached_range_str = Units.distance(dist)
 	if tracker.manual_lock:
 		_text(font, _target_screen + Vector2(0.0, 50.0 * ui), "LOCKED", int(13 * ui), COLOR_HOSTILE, HORIZONTAL_ALIGNMENT_CENTER, outline)
 	_text(font, _target_screen + Vector2(0.0, 34.0 * ui), _cached_range_str, int(15 * ui), COLOR_HOSTILE, HORIZONTAL_ALIGNMENT_CENTER, outline)
@@ -305,14 +325,14 @@ func _draw_speed_gauge_text(center: Vector2, ui: float, font: Font, outline: boo
 	var size_small := int(15 * ui)
 	var tx := x + bw + 22 * ui
 
-	var spd := roundi(ship.get_speed_interpolated())
+	var spd := roundi(Units.speed_value(ship.get_speed_interpolated()))
 	if spd != _cached_speed:
 		_cached_speed = spd
 		_cached_speed_str = "%d" % spd
 	_text(font, Vector2(tx, top + 30 * ui), _cached_speed_str, size_big, COLOR_MAIN, HORIZONTAL_ALIGNMENT_LEFT, outline)
-	_text(font, Vector2(tx, top + 48 * ui), "M/S", size_small, COLOR_DIM, HORIZONTAL_ALIGNMENT_LEFT, outline)
+	_text(font, Vector2(tx, top + 48 * ui), _speed_unit, size_small, COLOR_DIM, HORIZONTAL_ALIGNMENT_LEFT, outline)
 
-	var cmd_spd := roundi(ship.get_commanded_forward_speed())
+	var cmd_spd := roundi(Units.speed_value(ship.get_commanded_forward_speed()))
 	if cmd_spd != _cached_set or ship.flight_assist != _cached_set_fa:
 		_cached_set = cmd_spd
 		_cached_set_fa = ship.flight_assist
@@ -458,7 +478,7 @@ func _draw_status_text(vp: Vector2, ui: float, font: Font, outline: bool) -> voi
 
 func _draw_corner_text(vp: Vector2, ui: float, font: Font, outline: bool) -> void:
 	var size := int(15 * ui)
-	_text(font, Vector2(24 * ui, 36 * ui), "F1  CONTROLS", size, COLOR_DIM, HORIZONTAL_ALIGNMENT_LEFT, outline)
+	_text(font, Vector2(24 * ui, 36 * ui), _help_hint, size, COLOR_DIM, HORIZONTAL_ALIGNMENT_LEFT, outline)
 	if show_corner_fps:
 		var fps_i := roundi(_fps_smoothed)
 		if fps_i != _cached_fps:

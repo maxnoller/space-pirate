@@ -13,6 +13,13 @@ extends Node
 @export var stick_radius_fraction: float = 0.28
 ## >1 gives finer control near the center.
 @export var stick_curve: float = 1.5
+## Factor on mouse motion before it moves the virtual stick.
+@export var mouse_sensitivity: float = 1.0
+## -1 inverts an axis (x = turn, y = pitch).
+@export var mouse_direction := Vector2.ONE
+@export var pad_direction := Vector2.ONE
+## >1 gives finer control near the center of the gamepad stick.
+@export var pad_curve: float = 1.0
 ## Digital roll keys ramp in/out instead of snapping (fraction of full roll per second).
 ## Avoids jerky roll starts/stops, a big motion-sickness trigger.
 @export var roll_ramp_up: float = 2.5
@@ -47,21 +54,30 @@ func is_mouse_captured() -> bool:
 	return Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
 
 
+## After a menu: fly on, but do not shoot with the click that closed it.
+func resume_control() -> void:
+	virtual_stick = Vector2.ZERO
+	_fire_blocked = true
+	GameInput.release_latches()
+	set_mouse_captured(true)
+
+
 func set_mouse_captured(captured: bool) -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if captured else Input.MOUSE_MODE_VISIBLE
 
 
 func is_free_looking() -> bool:
-	return not scripted and Input.is_action_pressed(GameInput.FREE_LOOK)
+	return not scripted and GameInput.is_held(GameInput.FREE_LOOK)
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if scripted or ship == null:
 		return
+	GameInput.update_latches(event)
 	if event is InputEventMouseMotion:
 		if is_mouse_captured() and not is_free_looking():
 			var motion := (event as InputEventMouseMotion).relative
-			virtual_stick = (virtual_stick + motion / get_stick_radius_px()).limit_length(1.0)
+			virtual_stick = (virtual_stick + motion * mouse_direction * mouse_sensitivity / get_stick_radius_px()).limit_length(1.0)
 		return
 	if event.is_action_pressed(GameInput.TOGGLE_FLIGHT_ASSIST):
 		ship.toggle_flight_assist()
@@ -101,7 +117,9 @@ func _physics_process(delta: float) -> void:
 		var rate := roll_ramp_up if ramping_up else roll_ramp_down
 		_roll_smoothed = move_toward(_roll_smoothed, roll_input, rate * delta)
 		roll = _roll_smoothed
-		cmd.boost = Input.is_action_pressed(GameInput.BOOST)
+		if ship.boost_locked:
+			GameInput.release_latch(GameInput.BOOST)  # the tank ran dry
+		cmd.boost = GameInput.is_held(GameInput.BOOST)
 		var trigger := Input.is_action_pressed(GameInput.FIRE)
 		if not trigger:
 			_fire_blocked = false
@@ -116,6 +134,7 @@ func _physics_process(delta: float) -> void:
 	var pad := Vector2(
 		Input.get_axis(GameInput.YAW_LEFT, GameInput.YAW_RIGHT),
 		Input.get_axis(GameInput.PITCH_DOWN, GameInput.PITCH_UP))
+	pad = pad.sign() * Vector2(pow(absf(pad.x), pad_curve), pow(absf(pad.y), pad_curve)) * pad_direction
 	if is_free_looking():
 		steer = Vector2.ZERO
 		pad = Vector2.ZERO  # the right stick drives the free-look camera instead

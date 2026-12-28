@@ -78,7 +78,7 @@ func _process(delta: float) -> void:
 	output = lerpf(output, target, 1.0 - exp(-9.0 * delta))
 	# Boost lights with a kick: a brief flare that overshoots, then settles.
 	if ship.is_boosting and not _was_boosting:
-		_ignition = 1.0
+		_ignition = Settings.flash_scale
 	_was_boosting = ship.is_boosting
 	_ignition *= exp(-5.0 * delta)
 
