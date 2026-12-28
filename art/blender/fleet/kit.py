@@ -523,7 +523,7 @@ def make_materials():
     for name in METERS:
         common.flat_material(name, (0.5, 0.5, 0.5))
     common.flat_material(LIGHTS, (0.05, 0.05, 0.05), roughness=0.35, emission=(1, 1, 1), strength=1.0)
-    common.flat_material(GLASS, (0.42, 0.50, 0.52), roughness=0.06, alpha=0.18, double_sided=True)
+    common.flat_material(GLASS, (0.10, 0.13, 0.14), roughness=0.06, alpha=0.25, double_sided=True)
     common.flat_material("Collision", (1.0, 0.0, 1.0))
 
 
