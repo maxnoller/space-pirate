@@ -1,0 +1,30 @@
+[gd_resource type="Resource" script_class="ShipStats" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/ship/ship_stats.gd" id="1_stats"]
+
+[resource]
+script = ExtResource("1_stats")
+display_name = "Warden"
+mass_kg = 310000.0
+thrust_forward = 5270000.0
+thrust_reverse = 3100000.0
+thrust_lateral = 2790000.0
+thrust_up = 2790000.0
+thrust_down = 2480000.0
+max_speed_forward = 190.0
+max_speed_reverse = 60.0
+max_speed_lateral = 50.0
+max_speed_vertical = 50.0
+max_speed_absolute = 700.0
+max_rotation_rate_deg = Vector3(42, 34, 50)
+rotation_accel_deg = Vector3(80, 64, 95)
+fa_linear_response = 0.55
+fa_angular_response = 0.18
+boost_thrust_multiplier = 2.0
+boost_max_speed = 320.0
+boost_energy_max = 100.0
+boost_drain_per_second = 20.0
+boost_regen_per_second = 9.0
+boost_regen_delay = 1.5
+boost_min_to_start = 15.0
+throttle_rate = 0.6
