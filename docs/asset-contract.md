@@ -43,3 +43,56 @@ optional light sources or blinking.
 
 The game finds these by name (`find_child("Cockpit_Eye")` and so on). If the glb is missing,
 the game falls back to a placeholder ship that provides the same node names.
+
+## Fleet: other ships, stations and the gate
+
+Built by `art/blender/build_fleet.py` from one module per model in `art/blender/fleet/`. Same units, orientation and
+empty convention as the Marlin: **an empty's Godot local −Z is its direction** (exhaust, line of fire, out of the dock).
+
+| Kind | File | Models |
+|---|---|---|
+| Ships | `game/assets/ships/<id>/<id>.glb`, `game/resources/ships/<id>_stats.tres` | `mule` freighter 45 m, `burrow` miner 40 m, `jackal` pirate fighter 11 m, `warden` corvette 38 m |
+| Stations | `game/assets/stations/<type>.glb` | `solar_plant`, `refinery`, `farm`, `factory`, `shipyard`, `trade_hub` |
+| Gate | `game/assets/stations/gate.glb` | ring in the XY plane around the origin, 250 m free opening |
+
+### Ship nodes
+Always present: `Hull`, `Canopy`, `Cockpit_Eye`, `Thruster_Main`, `Gun_Muzzle`, `NavLight_L/R/Tail`, `RCS_Nose_L/R/U/D`,
+`RCS_Tail_L/R/U/D` (a trailing `2` is a second nozzle of the same direction). There are no `Wing_*` or `Cockpit` nodes.
+
+| Node | Meaning |
+|---|---|
+| `Thruster_L`, `Thruster_R` | side engines (not on `jackal`). Every `Thruster_*` has the extra `radius` in metres |
+| `Gun_Muzzle_2`, `_3`, … | further muzzles; all point forward at rest |
+| `Turret_<n>` / `Barrel_<n>` (`warden`) | yaw about the turret's local +Y, pitch about the barrel's local X. Muzzles are children of the barrel, with the extra `turret`. Turret 3 hangs upside down under the hull |
+| `Cargo_<nn>` (`mule`, `burrow`) | one container / one ore heap each; hide them to show the load |
+| `Bin_<n>` (`burrow`) | ore bin, `Cargo_0<n>` is its content |
+| `Cutter_L`, `Cutter_R` (`burrow`) | drill heads; spin about local +Y |
+
+### Station and gate nodes
+| Node | Meaning |
+|---|---|
+| `Core` / `Ring` | static mesh of a station / of the gate |
+| `Dock_S_<n>`, `Dock_M_<n>` | parking position for the ship's origin, −Z out of the bay. Extras `size`, `clear_width`, `clear_height`. Guaranteed free box around it (left-right, up-down, behind, ahead): S ±13, ±7, 14, 250 m; M ±26, ±14, 30, 500 m |
+| `Light_<nn>` | beacon or floodlight position, extra `color` (the lamp mesh is already emissive) |
+| `Spin_<name>` | rotate about local +Y; its lights and collision are children and move along |
+| `Gate_Portal` | centre of the ring, −Z through it, extra `radius` |
+
+### Collision
+`Col_*` meshes are convex. The game must hide them and make a `ConvexPolygonShape3D` from each. They may sit
+below a `Spin_*` node. Dock bays and the gate opening stay free.
+
+### Materials and textures
+Allowed: `Ship_Paint`, `Ship_Metal`, `Station_Hull`, `Station_Metal`, `Station_Solar`, `Lights` (all emissive details, one atlas),
+`Canopy_Glass` (the only transparent one), `Engine_Glow`, and `Collision` on `Col_*`. Textures are **external and shared**
+(`game/assets/ships/shared/`, `game/assets/stations/shared/`); the glb files refer to them by relative path. Liveries and
+ambient occlusion are vertex colours, so a model must be drawn with vertex colour as albedo (the glTF import sets this).
+Budgets (triangles): small ship 25k, medium ship 40k, station 60k, gate 25k.
+
+### Build, check, look
+```
+blender -b -t 4 --factory-startup --python art/blender/build_fleet.py              # everything, about 2 minutes
+blender -b -t 4 --factory-startup --python art/blender/build_fleet.py -- --only=mule --fast
+python3 art/blender/check_fleet.py [model ...]
+godot --path game -s "$PWD/art/blender/tools/preview.gd" -- --model=ships/mule/mule --out=/tmp/out --with-marlin
+```
+Preview sheets are in `art/blender/previews/fleet/`.
