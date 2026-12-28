@@ -14,6 +14,8 @@ var asteroids: AsteroidField
 var ship: ShipController
 var camera_rig: CameraRig
 var hud: Hud
+var combat_effects: CombatEffects
+var projectiles: ProjectileSystem
 
 var _curtain_layer: CanvasLayer
 var _warmup_rig: Node3D
@@ -169,6 +171,12 @@ func _spawn_warmup_rig() -> void:
 			if m not in mats:
 				mats.append(m)
 
+	mats.append_array(TargetDrone.get_warmup_materials())
+	if ship != null and ship.weapon != null:
+		mats.append(ship.weapon.get_flash_material())
+	if ship != null and ship.heavy_weapon != null:
+		mats.append(ship.heavy_weapon.get_flash_material())
+
 	var quad := QuadMesh.new()
 	quad.size = Vector2(0.15, 0.15)
 	for i in mats.size():
@@ -197,6 +205,18 @@ func _spawn_warmup_rig() -> void:
 		mmi.material_override = amat
 		mmi.position = Vector3(0.2, -0.5, 0.0)
 		_warmup_rig.add_child(mmi)
+
+	# Tracers, sparks and glows: MultiMesh with per-instance colors (empty until the first shot).
+	var batch_mats: Array[Material] = []
+	if combat_effects != null:
+		batch_mats.append_array(combat_effects.get_batch_materials())
+	if projectiles != null:
+		batch_mats.append(projectiles.get_material())
+	for bmat in batch_mats:
+		var batch := CombatEffects.make_batch(_warmup_rig, "BatchWarmup", bmat, 1)
+		batch.set_instance_transform(0, Transform3D(Basis.from_scale(Vector3.ONE * 0.1), Vector3.ZERO))
+		batch.set_instance_color(0, Color.WHITE)
+		batch.visible_instance_count = 1
 
 	# ExhaustTrail ImmediateMesh additive vertex-color material (otherwise not drawn until moving).
 	if ship != null:

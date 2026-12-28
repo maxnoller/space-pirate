@@ -64,6 +64,17 @@ The ship keeps the cross-shaped silhouette, the long nose with its underslung ca
 the wing root, low straight wings with endplates, and the ring-cowled engine. Those are the cues that say
 "Swordfish-style". Proportions, surfaces, canopy, engine layout and livery are original.
 
+## Weapons
+Sources for the Swordfish II's armament are thin; no official spec sheet was found:
+- A large plasma cannon: "telescoping and swiveling" on the Good Smile kit (special site above).
+- "a pair of machine guns" besides the plasma gun: https://www.starshipmodeler.com/other/pre_ban_sword.htm (kit reviewer).
+- Guns at the wing ends: https://travellerrpg.com/threads/the-swordfish.9598 (fan description).
+- Charging the cannon before each shot appears only in a fan-made RPG profile:
+  https://ffg-forum-archive.entropicdreams.com/topic/134083-starship-profile-swordfish-ii
+
+The Marlin follows that layout with its own parts and numbers: twin guns in slim pods under the wingtips and a
+charged plasma cannon under the nose. All sounds are original. The cannon is fixed; it does not swivel.
+
 ## As built (v2: art/blender/build_marlin.py + art/blender/marlin/)
 - Source: `build_marlin.py` drives the `marlin` package (`common`, `hull`, `wings`, `cockpit`, `texturing`,
   `livery`, `render`). Full build incl. 4K bakes and previews ≈ 17 min (`-- --tex-scale=0.5` for quick iterations,

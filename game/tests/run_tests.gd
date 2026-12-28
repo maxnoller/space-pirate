@@ -30,6 +30,14 @@ func _run() -> void:
 	await _test_ship_boost()
 	await _test_ship_full_stop()
 	await _test_ship_collision()
+	print("== Combat ==")
+	_test_intercept_math()
+	await _test_fire_rate_and_inheritance()
+	await _test_overheat()
+	await _test_plasma_cannon()
+	await _test_no_tunnelling()
+	await _test_drone_lead_kill_respawn()
+	await _test_main_scene_wiring()
 	print("== %d passed, %d failed ==" % [_passed, _failed])
 	quit(1 if _failed > 0 else 0)
 
@@ -267,4 +275,209 @@ func _test_ship_collision() -> void:
 	_check(ship.global_position.z > -148.0, "ship does not pass through a static obstacle at speed")
 	ship.queue_free()
 	wall.queue_free()
+	await physics_frame
+
+
+# --- combat ------------------------------------------------------------------------------
+
+func _spawn_projectiles(ship: ShipController) -> ProjectileSystem:
+	var system := ProjectileSystem.new()
+	root.add_child(system)
+	ship.weapon.projectiles = system
+	ship.heavy_weapon.projectiles = system
+	return system
+
+
+func _test_intercept_math() -> void:
+	var rel_pos := Vector3(300, 40, -500)
+	var rel_vel := Vector3(-60, 20, 35)
+	var t := Ballistics.intercept_time(rel_pos, rel_vel, 1200.0)
+	_check(t > 0.0 and absf((rel_pos + rel_vel * t).length() - 1200.0 * t) < 0.1,
+		"lead solution: round and target meet at the same time")
+	_check(Ballistics.intercept_time(Vector3(0, 0, -100), Vector3(0, 0, -50), 40.0) < 0.0,
+		"lead solution: reports a target that outruns the round")
+
+
+func _test_fire_rate_and_inheritance() -> void:
+	var ship := await _spawn_ship()
+	var system := _spawn_projectiles(ship)
+	ship.linear_velocity = Vector3(40, 0, 0)
+	ship.set_flight_assist(false)
+	ship.command.fire = true
+	await physics_frame
+	await physics_frame
+	_check(system.get_active_count() == 1 and absf(system._vel[0].x - 40.0) < 25.0
+		and system._vel[0].z < -1400.0, "rounds leave forward and inherit the ship's velocity")
+	await _run_for(1.0)
+	ship.command.fire = false
+	var shots := ship.weapon.shots_fired
+	print("    %d shots in ~1 s" % shots)
+	_check(shots >= 14 and shots <= 16, "fire rate matches 14 rounds/s")
+	await _run_for(ship.weapon.stats.lifetime + 0.2)
+	_check(system.get_active_count() == 0 and ship.weapon.shots_fired == shots,
+		"firing stops on release and rounds expire")
+	system.queue_free()
+	ship.queue_free()
+	await physics_frame
+
+
+func _test_overheat() -> void:
+	var ship := await _spawn_ship()
+	var system := _spawn_projectiles(ship)
+	ship.command.fire = true
+	var t := await _run_until(func() -> bool: return ship.weapon.overheated, 8.0)
+	print("    overheats after %.2f s of continuous fire" % t)
+	_check(t > 2.0 and t < 6.0, "continuous fire overheats the cannon")
+	var shots := ship.weapon.shots_fired
+	await _run_for(1.0)
+	_check(ship.weapon.shots_fired == shots, "an overheated cannon cannot fire")
+	t = await _run_until(func() -> bool: return not ship.weapon.overheated, 6.0)
+	await _run_for(0.1)
+	_check(t > 0.0 and ship.weapon.shots_fired > shots, "the cannon re-arms after cooling down")
+	system.queue_free()
+	ship.queue_free()
+	await physics_frame
+
+
+func _test_plasma_cannon() -> void:
+	var ship := await _spawn_ship()
+	var system := _spawn_projectiles(ship)
+	var heavy := ship.heavy_weapon
+	_check(ship.weapon.muzzles.size() == 2 and ship.weapon.muzzles[0].global_position.x < -3.5
+		and ship.weapon.muzzles[1].global_position.x > 3.5, "one gun muzzle under each wing")
+	# A direct hit on one drone, with a second inside and a third outside the blast.
+	var drones: Array[TargetDrone] = []
+	for x: float in [0.0, 6.0, 40.0]:
+		var drone := TargetDrone.new()
+		drone.orbit_center = Vector3(x, 0, -300)
+		drone.orbit_radius = 0.01
+		drone.orbit_speed = 0.0
+		root.add_child(drone)
+		drones.append(drone)
+	ship.command.fire_secondary = true
+	await _run_for(0.1)
+	ship.command.fire_secondary = false
+	await _run_for(0.1)
+	_check(heavy.shots_fired == 0 and heavy.charge == 0.0, "a tap does not fire the plasma cannon")
+	ship.command.fire_secondary = true
+	await _run_for(1.1)
+	_check(heavy.charge == 1.0 and heavy.shots_fired == 0, "holding the trigger charges it fully without firing")
+	ship.command.fire_secondary = false
+	await _run_for(0.05)
+	_check(heavy.shots_fired == 1 and ship.linear_velocity.z > 0.5, "releasing fires one bolt, with recoil")
+	ship.command.fire_secondary = true
+	await _run_for(0.3)
+	_check(heavy.charge == 0.0, "it cannot be charged again right after a shot")
+	ship.command.fire_secondary = false
+	await _run_for(0.5)
+	print("    drone health after the blast: %.0f %.0f %.0f" % [drones[0].health.current, drones[1].health.current, drones[2].health.current])
+	_check(not drones[0].is_alive(), "a fully charged direct hit destroys a drone")
+	_check(drones[1].health.get_fraction() < 0.5, "the blast damages a drone 6 m away")
+	_check(drones[2].health.get_fraction() == 1.0, "the blast does not reach a drone 40 m away")
+	# Proximity fuse: a bolt passing 5 m from a drone still goes off.
+	drones[2].health.reset()
+	system.spawn(Vector3(45, 0, -100), Vector3.FORWARD, Vector3.ZERO, heavy.stats, ship, 1.0)
+	await _run_for(0.6)
+	_check(drones[2].health.get_fraction() < 1.0 and system.get_active_count() == 0, "a near miss sets off the proximity fuse")
+	for node: Node in [drones[0], drones[1], drones[2], system, ship]:
+		node.queue_free()
+	await physics_frame
+
+
+func _test_no_tunnelling() -> void:
+	var ship := await _spawn_ship()
+	var system := _spawn_projectiles(ship)
+	var plate := StaticBody3D.new()
+	var shape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(10, 10, 0.1)  # rounds move 20 m per tick
+	shape.shape = box
+	plate.add_child(shape)
+	plate.position = Vector3(0, 0, -333)
+	root.add_child(plate)
+	var hits := [0]
+	system.hit.connect(func(body: Node3D, _s: Node, _h: Health, _k: bool) -> void:
+		if body == plate:
+			hits[0] += 1)
+	ship.command.fire = true
+	await _run_for(1.0)
+	ship.command.fire = false
+	await _run_for(1.0)
+	print("    %d of %d rounds hit a 10 cm plate" % [hits[0], ship.weapon.shots_fired])
+	_check(hits[0] == ship.weapon.shots_fired and hits[0] > 0, "fast rounds never skip through a thin plate")
+	plate.queue_free()
+	system.queue_free()
+	ship.queue_free()
+	await physics_frame
+
+
+## Holds the nose on the tracker's lead point and shoots a crossing drone.
+func _test_drone_lead_kill_respawn() -> void:
+	var ship := await _spawn_ship()
+	var system := _spawn_projectiles(ship)
+	var effects := CombatEffects.new()
+	root.add_child(effects)
+	system.effects = effects
+	var drone := TargetDrone.new()
+	drone.effects = effects
+	drone.orbit_center = Vector3(0, 0, -600)
+	drone.orbit_radius = 100.0
+	drone.orbit_speed = 50.0
+	drone.respawn_delay = 1.0
+	root.add_child(drone)
+	var tracker := TargetTracker.new()
+	tracker.ship = ship
+	root.add_child(tracker)
+	await _run_for(3.0)
+	_check(tracker.target == drone, "the drone in front of the nose is tracked")
+	var kills := [0]
+	drone.destroyed.connect(func(_d: TargetDrone) -> void: kills[0] += 1)
+	ship.command.fire = true
+	var t := 0.0
+	while kills[0] == 0 and t < 3.0:
+		var lead := tracker.get_lead_point()
+		if lead.is_finite():
+			ship.look_at(lead)
+		await physics_frame
+		t += DT
+	ship.command.fire = false
+	print("    crossing drone (50 m/s, ~600 m) destroyed in %.2f s with %d rounds" % [t, ship.weapon.shots_fired])
+	_check(kills[0] == 1, "aiming at the lead marker destroys a crossing drone")
+	_check(effects.get_active_count() > 20, "the kill spawns an explosion")
+	await physics_frame
+	await physics_frame
+	_check(not drone.visible and tracker.target == null, "a dead drone disappears and loses the target lock")
+	await _run_for(1.5)
+	_check(drone.visible and drone.health.get_fraction() == 1.0
+		and drone.global_position.distance_to(drone.orbit_center) < 110.0, "the drone respawns on its patrol at full health")
+	for node: Node in [tracker, drone, effects, system, ship]:
+		node.queue_free()
+	await physics_frame
+
+
+func _test_main_scene_wiring() -> void:
+	var main := (load("res://scenes/main.tscn") as PackedScene).instantiate()
+	root.add_child(main)
+	await _run_for(0.2)
+	var ship := main.get_node("PlayerShip") as ShipController
+	var input := main.get_node("PlayerInput") as PlayerFlightInput
+	var range_node := main.get_node("DroneRange") as DroneRange
+	input.scripted = true
+	input.scripted_fire = true
+	await _run_for(0.5)
+	_check(ship.weapon.shots_fired > 3 and ship.weapon.projectiles.get_active_count() > 0,
+		"main scene: the fire input shoots")
+	input.scripted_fire = false
+	var audio := main.get_node("CombatAudio") as CombatAudio
+	_check(audio._gun.stream != null and audio._plasma.stream != null and audio._explosion != null
+		and AudioServer.get_bus_index(&"SFX") > 0, "main scene: weapon sounds are loaded")
+	# Two laps' worth of patrol: nothing may be parked in the way.
+	var worst := 0.0
+	for i in 40:
+		await _run_for(0.5)
+		for drone in range_node.drones:
+			worst = maxf(worst, drone.global_position.distance_to(drone._orbit_point(drone._angle)))
+	print("    worst patrol deviation %.1f m" % worst)
+	_check(worst < 15.0, "main scene: drones fly their patrols without hitting anything")
+	main.queue_free()
 	await physics_frame

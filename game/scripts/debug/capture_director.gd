@@ -137,6 +137,7 @@ func _run() -> void:
 	ship.request_full_stop()
 	await _wait(13.0)
 	await _shot("14_first_full_stop")
+	await _combat_shots()
 	hud.set_help_visible(true)
 	await _wait(0.2)
 	await _shot("15_help_overlay")
@@ -146,6 +147,97 @@ func _run() -> void:
 	_join_save_threads()
 	_report()
 	get_tree().quit()
+
+
+## Shoots at the drone range with the nose held on the lead marker. Three seconds of combat
+## count towards the frame-time stats; the screenshots are then taken in slow motion so
+## tracers and flashes are caught whatever the machine's frame rate.
+func _combat_shots() -> void:
+	var tracker := hud.overlay.tracker
+	_place_ship(_look(Vector3(120, 10, -130), Vector3(120, 10, -360)))
+	camera_rig.set_mode(CameraRig.Mode.THIRD_PERSON, true)
+	await _wait(0.6)
+	flight_input.scripted_fire = true
+	await _aim_for(tracker, 3.0)
+	flight_input.scripted_fire = false
+	_record = false
+	await _wait(3.0)  # cool down
+
+	Engine.time_scale = 0.1
+	flight_input.scripted_fire = true
+	await _aim_for(tracker, 0.25)
+	await _shot("16_combat_chase")
+	camera_rig.override_enabled = true
+	camera_rig.override_transform = ship.global_transform * _look(Vector3(-9, 2.5, -12), Vector3(0, -0.4, -7))
+	var shots := ship.weapon.shots_fired
+	while ship.weapon.shots_fired == shots:
+		await get_tree().physics_frame
+	await _shot("17_muzzle")
+	if tracker.target != null:
+		var at := tracker.target.global_position
+		camera_rig.override_transform = _look(at + Vector3(7, 3, 9), at)
+		await get_tree().process_frame
+		await _shot("18_drone_hit")
+	camera_rig.override_enabled = false
+	camera_rig.set_mode(CameraRig.Mode.FIRST_PERSON, true)
+	await _aim_for(tracker, 0.1)
+	await _shot("19_combat_cockpit")
+	var killed := [false]
+	ship.weapon.projectiles.hit.connect(func(_b: Node3D, _s: Node, _h: Health, k: bool) -> void:
+		killed[0] = killed[0] or k)
+	for i in 200:
+		if killed[0]:
+			break
+		await _aim_for(tracker, 0.02)
+	await _aim_for(tracker, 0.06)
+	await _shot("20_drone_kill")
+	flight_input.scripted_fire = false
+	Engine.time_scale = 1.0
+
+	# Impact marks on the sunlit side of a nearby rock.
+	var sun := get_tree().root.find_children("*", "DirectionalLight3D", true, false)[0] as Node3D
+	var offset := (sun.global_basis.z.normalized() + Vector3(0.3, 0.2, 0.0)).normalized() * 85.0
+	var query := PhysicsRayQueryParameters3D.create(ship.global_position, Vector3.ZERO)
+	query.exclude = [ship.get_rid()]
+	for body in get_tree().root.find_children("*", "StaticBody3D", true, false):
+		if body is AnimatableBody3D or (body as Node3D).global_position.distance_to(Vector3.ZERO) > 600.0:
+			continue
+		var rock := body as Node3D
+		var from := rock.global_position + offset
+		query.from = from
+		query.to = rock.global_position
+		var result := ship.get_world_3d().direct_space_state.intersect_ray(query)
+		if result.is_empty() or result.collider != rock or result.normal.dot(offset.normalized()) < 0.5:
+			continue
+		_place_ship(_look(from, rock.global_position))
+		flight_input.scripted_fire = true
+		await _wait(1.0)
+		camera_rig.override_enabled = true
+		var point: Vector3 = result.position
+		camera_rig.override_transform = _look(point + result.normal * 11.0 + Vector3(0, 4, 0), point)
+		await _wait(0.4)
+		flight_input.scripted_fire = false
+		await _wait(0.6)
+		await _shot("21_impact_marks")
+		camera_rig.override_enabled = false
+		break
+
+
+func _place_ship(xf: Transform3D) -> void:
+	ship.global_transform = xf
+	ship.linear_velocity = Vector3.ZERO
+	ship.angular_velocity = Vector3.ZERO
+	ship.reset_physics_interpolation()
+
+
+func _aim_for(tracker: TargetTracker, seconds: float) -> void:
+	var t := 0.0
+	while t < seconds:
+		await get_tree().physics_frame
+		t += get_physics_process_delta_time()
+		var lead := tracker.get_lead_point()
+		if lead.is_finite():
+			ship.look_at(lead)
 
 
 func _report() -> void:

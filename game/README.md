@@ -25,6 +25,10 @@ godot-standard-4.6.2 --path game -- --vsync=on           # on | off | adaptive |
 | **Space / Ctrl** | Thrust up / down |
 | **Q / E** | Roll left / right |
 | **Mouse** | Pitch / yaw via a virtual joystick: moving the mouse moves a cursor away from the screen center; the offset (past a small deadzone) sets the turn rate. The cursor stays where you leave it; move it back to the center to stop turning. |
+| **Left mouse** | Twin wing guns, 14 rounds/s. They overheat after ~4 s of continuous fire and re-arm once cooled to 30 %. |
+| **Right mouse** | Plasma cannon under the nose: hold to charge (0.9 s), release to fire. Damage scales with the charge; the bolt has area damage and a proximity fuse. |
+| **G** | Aim assist: Off / Low / High (default High) |
+| **T** | Lock the next target |
 | **Shift** | Boost (2.2× main thrust, set speed 400 m/s). Uses energy that regenerates 1.5 s after you stop boosting. If the tank runs dry, boost re-arms at 15 %. |
 | **X** | Full stop: kills all velocity (also works with FA off). Any translation input cancels it. |
 | **Z** | Toggle flight assist (key labelled Z, also on QWERTZ) |
@@ -36,8 +40,8 @@ godot-standard-4.6.2 --path game -- --vsync=on           # on | off | adaptive |
 | **F2** | Performance overlay (avg FPS, 1% low, p99/worst frame time, GPU/CPU ms, draw calls, live graph) |
 | **F3** | Cycle graphics quality (`Low` / `Medium` / `High`; default `High`) |
 
-Gamepad: left stick = throttle + strafe, right stick = pitch/yaw, LB/RB = roll, RT/LT = up/down,
-A = boost, B = full stop, Y = flight assist, X = camera, R3 = free look, D-pad up/down = zoom,
+Gamepad: left stick = throttle + strafe, right stick = pitch/yaw, LB/RB = roll, RT = wing guns, LT = plasma cannon, Start = next target,
+D-pad up/down = thrust up/down, A = boost, B = full stop, Y = flight assist, X = camera, R3 = free look, D-pad left/right = zoom,
 Back = help. All bindings are defined in `scripts/core/game_input.gd`.
 
 **Flight assist ON** (default): thrusters hold the set forward speed and cancel any sideways drift
@@ -47,11 +51,12 @@ damped. Switching FA back on keeps your current forward speed (the throttle pick
 ## Verify
 
 ```sh
-# Unit-ish flight tests (pure math + the real ShipController in Jolt physics), exit code 0 = pass
+# Flight and combat tests (pure math + the real ship, cannon and drones in Jolt physics), exit code 0 = pass
 godot-standard-4.6.2 --headless --path game --fixed-fps 60 -s res://tests/run_tests.gd
+godot-standard-4.6.2 --headless --path game --fixed-fps 60 -s res://tests/test_aim_assist.gd
 
-# Scripted autopilot run on the real display; saves 15 PNGs (environment, ship close-ups,
-# chase cam cruise/turn/boost, cockpit cruise/turn/boost, FA-off drift, full stop, F1 overlay),
+# Scripted autopilot run on the real display; saves 21 PNGs (environment, ship close-ups,
+# chase cam cruise/turn/boost, cockpit cruise/turn/boost, FA-off drift, full stop, combat, F1 overlay),
 # prints frame-time stats, quits. Add --placeholder-ship to check the fallback ship.
 godot-standard-4.6.2 --path game -- --capture=/absolute/output/dir
 
@@ -84,6 +89,18 @@ scripts/ship/
   placeholder_ship_builder.gd Primitive-mesh Marlin with the same node and material names
   engine_exhaust.gd           Plume, glow, light at each Thruster_* marker, scaled by thrust
   exhaust_trail.gd            Camera-facing ribbon trail
+scripts/combat/
+  weapon_stats.gd             WeaponStats resource (one .tres per gun, in resources/weapons/)
+  ship_weapon.gd              "Weapon" / "HeavyWeapon" child of a ship: automatic or charged fire, heat, flash
+  wing_gun_mounts.gd          Builds the gun pods under the wings and their muzzle markers
+  aim_assist.gd               Bends shots towards the intercept point (unit tested)
+  combat_audio.gd             Weapon, impact and explosion sounds, SFX bus, limiter
+  projectile_system.gd        All rounds in flight: ray sweep per physics tick, one MultiMesh, `hit` signal
+  health.gd                   Add as child "Health" to make any physics body damageable
+  ballistics.gd               Pure lead/intercept math (unit tested)
+  target_tracker.gd           Tracks the target nearest the nose, solves the lead marker
+  target_drone.gd, drone_range.gd   Patrolling practice targets that explode and respawn
+  combat_effects.gd           Pooled sparks, glows, explosions and scorch decals
 scripts/camera/camera_rig.gd  Cockpit + chase cameras, blend, G-force head motion, boost shake, free look, zoom
 scripts/environment/
   space_environment.gd        WorldEnvironment (sky shader, AgX tonemap, glow), sun + fill light, planet
@@ -96,7 +113,7 @@ scripts/environment/
 scripts/ui/                   HUD (hud.gd, hud_overlay.gd), F1 help (help_overlay.gd), F2 perf (perf_overlay.gd)
 scripts/debug/capture_director.gd   --capture autopilot + screenshots
 shaders/                      Sky, planet, atmosphere, dust, exhaust plume, glow sprite (+ shared noise include)
-tests/                        run_tests.gd (flight tests), inspect_glb.gd (asset dump)
+tests/                        run_tests.gd (flight and combat tests), inspect_glb.gd (asset dump)
 ```
 
 ## Ship asset contract
@@ -132,6 +149,17 @@ from inside the cockpit).
 - **Ship collision proxy:** `ShipController` builds a lightweight `CapsuleShape3D` + `BoxShape3D` proxy
   from the model's AABB and `ShipModel` strips any imported colliders so high-poly hull glbs never create
   trimesh collision shapes.
+
+## Combat notes
+
+- **Aim assist** never steers the ship. High fully corrects aim errors up to 3° and fades out at 7°, Low
+  1.2° / 3°. The lead circle turns green while the next shot will be fully corrected. It ignores obstacles.
+- **Sounds** are synthesised by `../art/audio/make_weapon_sfx.py` (`uv run`), no samples involved.
+  Re-run the import after changing them.
+- Rounds inherit the ship's velocity and converge on the nose line at the tracked target's distance.
+- To make something shootable, give its physics body a `Health` child. To make it trackable, also add
+  it to the `targets` group (it must be a `RigidBody3D`).
+- The decorative far belt has no collision, so rounds pass through those rocks.
 
 ## Adding a ship
 

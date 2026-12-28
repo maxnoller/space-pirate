@@ -27,6 +27,10 @@ var scripted_translation := Vector3.ZERO
 var scripted_stick := Vector2.ZERO
 var scripted_roll := 0.0
 var scripted_boost := false
+var scripted_fire := false
+var scripted_fire_secondary := false
+## Set by the click that captures the mouse, so that click doesn't also shoot.
+var _fire_blocked := false
 var _roll_smoothed := 0.0
 
 
@@ -70,6 +74,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		var mb := event as InputEventMouseButton
 		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT and not is_mouse_captured():
 			set_mouse_captured(true)
+			_fire_blocked = true
 			virtual_stick = Vector2.ZERO
 
 
@@ -83,6 +88,8 @@ func _physics_process(delta: float) -> void:
 		virtual_stick = scripted_stick.limit_length(1.0)
 		roll = scripted_roll
 		cmd.boost = scripted_boost
+		cmd.fire = scripted_fire
+		cmd.fire_secondary = scripted_fire_secondary
 	else:
 		cmd.translation = Vector3(
 			Input.get_axis(GameInput.STRAFE_LEFT, GameInput.STRAFE_RIGHT),
@@ -95,6 +102,13 @@ func _physics_process(delta: float) -> void:
 		_roll_smoothed = move_toward(_roll_smoothed, roll_input, rate * delta)
 		roll = _roll_smoothed
 		cmd.boost = Input.is_action_pressed(GameInput.BOOST)
+		var trigger := Input.is_action_pressed(GameInput.FIRE)
+		if not trigger:
+			_fire_blocked = false
+		var stray_click := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not is_mouse_captured()
+		cmd.fire_secondary = Input.is_action_pressed(GameInput.FIRE_SECONDARY) \
+			and (is_mouse_captured() or not Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT))
+		cmd.fire = trigger and not _fire_blocked and not stray_click
 		if not is_mouse_captured():
 			virtual_stick = virtual_stick.move_toward(Vector2.ZERO, delta * 3.0)
 

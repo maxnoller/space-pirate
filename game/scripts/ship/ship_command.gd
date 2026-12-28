@@ -8,9 +8,14 @@ var translation := Vector3.ZERO
 ## x = pitch up, y = yaw right, z = roll right.
 var rotation := Vector3.ZERO
 var boost := false
+var fire := false
+## Heavy weapon: hold to charge, release to fire.
+var fire_secondary := false
 
 
 func reset() -> void:
 	translation = Vector3.ZERO
 	rotation = Vector3.ZERO
 	boost = false
+	fire = false
+	fire_secondary = false

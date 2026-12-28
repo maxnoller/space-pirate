@@ -11,17 +11,24 @@ const COLOR_DIM := Color(0.55, 0.95, 1.0, 0.32)
 const COLOR_FAINT := Color(0.55, 0.95, 1.0, 0.14)
 const COLOR_WARN := Color(1.0, 0.68, 0.22, 0.95)
 const COLOR_GOOD := Color(0.45, 1.0, 0.6, 0.95)
+const COLOR_HOSTILE := Color(1.0, 0.36, 0.28, 0.95)
+const COLOR_PLASMA := Color(0.4, 1.0, 0.75, 0.95)
+const ASSIST_LABELS: Array[String] = ["ASSIST OFF", "ASSIST LOW", "ASSIST HIGH"]
 const COLOR_SHADOW := Color(0.0, 0.02, 0.04, 0.55)
 
 var ship: ShipController
 var flight_input: PlayerFlightInput
 var camera_rig: CameraRig
+var tracker: TargetTracker
 ## Hidden when the detailed F2 perf overlay is active so the top-right corner doesn't overlap.
 var show_corner_fps := true
 
 var _toast_text := ""
 var _toast_time := 0.0
 var _fps_smoothed := 60.0
+var _hit_time := 0.0
+var _hit_killed := false
+var _nose_distance := 2000.0
 var _tri_buf := PackedVector2Array([Vector2.ZERO, Vector2.ZERO, Vector2.ZERO])
 
 # Cached formatted strings (reformatted only when the rounded display value changes).
@@ -36,6 +43,8 @@ var _cached_boost := -99999
 var _cached_boost_str := "100%"
 var _cached_zoom_tenths := -1
 var _cached_zoom_str := "CHASE 1.0x"
+var _cached_range := -1
+var _cached_range_str := "0 m"
 var _cached_fps := -1
 var _cached_fps_str := "60 FPS"
 
@@ -43,6 +52,8 @@ var _cached_fps_str := "60 FPS"
 var _status_labels: Array[String] = ["", "", "", "", ""]
 var _status_colors: Array[Color] = [COLOR_MAIN, COLOR_MAIN, COLOR_MAIN, COLOR_MAIN, COLOR_MAIN]
 var _status_count := 0
+var _target_on_screen := false
+var _target_screen := Vector2.ZERO
 
 
 func _ready() -> void:
@@ -56,7 +67,20 @@ func toast(text: String) -> void:
 	_toast_time = 2.0
 
 
+## Flashes the hit marker around the crosshair.
+func notify_hit(killed: bool) -> void:
+	_hit_time = 0.4 if killed else 0.15
+	_hit_killed = killed
+
+
 func _process(delta: float) -> void:
+	_hit_time = maxf(_hit_time - delta, 0.0)
+	# Draw the crosshair at the target's depth: in chase view the camera sits off the gun line,
+	# so crosshair and lead marker only line up correctly at the same distance.
+	var nose_goal := 2000.0
+	if tracker != null and is_instance_valid(tracker.target):
+		nose_goal = maxf(tracker.target.global_position.distance_to(ship.global_position), 60.0)
+	_nose_distance = lerpf(_nose_distance, nose_goal, 1.0 - exp(-12.0 * delta))
 	_toast_time = maxf(_toast_time - delta, 0.0)
 	if delta > 0.0:
 		_fps_smoothed = lerpf(_fps_smoothed, 1.0 / delta, 0.05)
@@ -81,9 +105,11 @@ func _draw() -> void:
 	# Pass 1: all 2D geometry (lines, arcs, rects, circles, polygon) so Godot batches them.
 	_draw_nose_marker(cam, ui)
 	_draw_velocity_markers(cam, ui)
+	_draw_target_geom(cam, ui)
 	_draw_stick(center, ui)
 	_draw_speed_gauge_geom(center, ui)
 	_draw_boost_gauge_geom(center, ui)
+	_draw_heat_gauge_geom(center, ui)
 	_draw_status_geom(vp, ui)
 
 	# Pass 2: all text outlines, then Pass 3: all text fills (avoids outline/fill atlas switches).
@@ -94,6 +120,8 @@ func _draw() -> void:
 func _draw_all_text(vp: Vector2, center: Vector2, ui: float, font: Font, outline: bool) -> void:
 	_draw_speed_gauge_text(center, ui, font, outline)
 	_draw_boost_gauge_text(center, ui, font, outline)
+	_draw_heat_gauge_text(center, ui, font, outline)
+	_draw_target_text(ui, font, outline)
 	_draw_status_text(vp, ui, font, outline)
 	_draw_corner_text(vp, ui, font, outline)
 	if _toast_time > 0.0:
@@ -103,7 +131,7 @@ func _draw_all_text(vp: Vector2, center: Vector2, ui: float, font: Font, outline
 
 func _draw_nose_marker(cam: Camera3D, ui: float) -> void:
 	var xf := ship.get_global_transform_interpolated()
-	var target := xf.origin - xf.basis.z.normalized() * 2000.0
+	var target := xf.origin - xf.basis.z.normalized() * _nose_distance
 	if cam.is_position_behind(target):
 		return
 	var p := cam.unproject_position(target)
@@ -115,6 +143,81 @@ func _draw_nose_marker(cam: Camera3D, ui: float) -> void:
 	draw_line(p + Vector2(0.0, gap), p + Vector2(0.0, r), COLOR_MAIN, w, true)
 	draw_line(p + Vector2(-r * 0.5, -gap), p + Vector2(r * 0.5, -gap), COLOR_MAIN, w, true)
 	draw_circle(p, 1.6 * ui, COLOR_MAIN)
+	var heavy := ship.heavy_weapon
+	if heavy != null and heavy.charge > 0.0:
+		var full := heavy.charge >= 1.0
+		var plasma := COLOR_PLASMA if heavy.charge >= heavy.stats.min_charge else COLOR_DIM
+		draw_arc(p, 25.0 * ui, -PI * 0.5, -PI * 0.5 + TAU * heavy.charge, 40, plasma, w * (3.0 if full else 2.0), true)
+	if _hit_time > 0.0:
+		var col := COLOR_HOSTILE if _hit_killed else Color.WHITE
+		var near := (34.0 if _hit_killed else 31.0) * ui
+		var far := near + (12.0 if _hit_killed else 8.0) * ui
+		for i in 4:
+			var d := Vector2.from_angle(PI * 0.25 + i * PI * 0.5)
+			draw_line(p + d * near, p + d * far, col, w * 1.6, true)
+
+
+## Bracket + health bar on the tracked target, and the lead marker to put the crosshair on.
+func _draw_target_geom(cam: Camera3D, ui: float) -> void:
+	_target_on_screen = false
+	if tracker == null or not is_instance_valid(tracker.target):
+		return
+	var pos := tracker.target.get_global_transform_interpolated().origin
+	if cam.is_position_behind(pos):
+		return
+	var p := cam.unproject_position(pos)
+	var dist := maxf(cam.global_position.distance_to(pos), 1.0)
+	var px_per_m := get_viewport_rect().size.y * 0.5 / tan(deg_to_rad(cam.fov * 0.5)) / dist
+	var r := maxf(3.4 * px_per_m, 24.0 * ui)
+	var w := maxf(1.5 * ui, 1.0)
+	_target_on_screen = true
+	_target_screen = p + Vector2(0.0, r)
+	for i in 4:
+		var sx := 1.0 if i % 2 == 0 else -1.0
+		var sy := 1.0 if i < 2 else -1.0
+		var c := p + Vector2(sx, sy) * r
+		draw_line(c, c - Vector2(sx * r * 0.45, 0.0), COLOR_HOSTILE, w, true)
+		draw_line(c, c - Vector2(0.0, sy * r * 0.45), COLOR_HOSTILE, w, true)
+	var health := Health.of(tracker.target)
+	var bar := Rect2(p.x - 24.0 * ui, p.y - r - 26.0 * ui, 48.0 * ui, 4.0 * ui)
+	draw_rect(bar, COLOR_SHADOW, true)
+	draw_rect(Rect2(bar.position, Vector2(bar.size.x * health.get_fraction(), bar.size.y)), COLOR_HOSTILE, true)
+
+	var lead := tracker.get_lead_point()
+	if not lead.is_finite() or cam.is_position_behind(lead):
+		return
+	var lp := cam.unproject_position(lead)
+	draw_line(p, lp, Color(COLOR_HOSTILE, 0.3), w, true)
+	draw_arc(lp, 9.0 * ui, 0.0, TAU, 24, COLOR_HOSTILE, w * 1.4, true)
+	draw_circle(lp, 2.0 * ui, COLOR_HOSTILE)
+	# Aim assist will bring the next shot onto the target: the circle turns green and doubles.
+	if ship.weapon.is_assist_engaged():
+		draw_arc(lp, 9.0 * ui, 0.0, TAU, 24, COLOR_GOOD, w * 1.8, true)
+		draw_arc(lp, 13.0 * ui, 0.0, TAU, 28, COLOR_GOOD, w, true)
+	# The plasma bolt is slower, so it needs more lead: shown while charging.
+	var heavy := ship.heavy_weapon
+	if heavy == null or heavy.charge <= 0.0:
+		return
+	var heavy_lead := tracker.get_lead_point_for(heavy.stats.muzzle_speed, heavy.stats.lifetime)
+	if not heavy_lead.is_finite() or cam.is_position_behind(heavy_lead):
+		return
+	var hp := cam.unproject_position(heavy_lead)
+	var s := 12.0 * ui
+	draw_line(p, hp, Color(COLOR_PLASMA, 0.3), w, true)
+	for i in 4:
+		draw_line(hp + Vector2.from_angle(i * PI * 0.5) * s, hp + Vector2.from_angle((i + 1) * PI * 0.5) * s, COLOR_PLASMA, w * 1.4, true)
+
+
+func _draw_target_text(ui: float, font: Font, outline: bool) -> void:
+	if not _target_on_screen or not is_instance_valid(tracker.target):
+		return
+	var dist := roundi(ship.global_position.distance_to(tracker.target.global_position))
+	if dist != _cached_range:
+		_cached_range = dist
+		_cached_range_str = "%d m" % dist
+	if tracker.manual_lock:
+		_text(font, _target_screen + Vector2(0.0, 50.0 * ui), "LOCKED", int(13 * ui), COLOR_HOSTILE, HORIZONTAL_ALIGNMENT_CENTER, outline)
+	_text(font, _target_screen + Vector2(0.0, 34.0 * ui), _cached_range_str, int(15 * ui), COLOR_HOSTILE, HORIZONTAL_ALIGNMENT_CENTER, outline)
 
 
 func _draw_velocity_markers(cam: Camera3D, ui: float) -> void:
@@ -250,6 +353,53 @@ func _draw_boost_gauge_text(center: Vector2, ui: float, font: Font, outline: boo
 	_text(font, Vector2(x - 12 * ui, top + 50 * ui), _cached_boost_str, size_small, COLOR_DIM, HORIZONTAL_ALIGNMENT_RIGHT, outline)
 	if ship.is_boosting:
 		_text(font, Vector2(x - 12 * ui, top + 76 * ui), "ACTIVE", size_small, COLOR_WARN, HORIZONTAL_ALIGNMENT_RIGHT, outline)
+
+
+func _draw_heat_gauge_geom(center: Vector2, ui: float) -> void:
+	if ship.weapon == null:
+		return
+	var h := 220.0 * ui
+	var bw := 10.0 * ui
+	var x := center.x + 340.0 * ui
+	var top := center.y + 30.0 * ui
+	var frac := ship.weapon.get_heat_fraction()
+	draw_rect(Rect2(x, top, bw, h), COLOR_FAINT, true)
+	draw_rect(Rect2(x, top, bw, h), COLOR_DIM, false, maxf(1.2 * ui, 1.0))
+	draw_rect(Rect2(x + 2 * ui, top + h * (1.0 - frac), bw - 4 * ui, h * frac), Color(_heat_color(), 0.75), true)
+	var heavy := ship.heavy_weapon
+	if heavy == null:
+		return
+	x += 20.0 * ui
+	frac = heavy.charge if heavy.charge > 0.0 else heavy.get_rearm_fraction()
+	draw_rect(Rect2(x, top, bw, h), COLOR_FAINT, true)
+	draw_rect(Rect2(x, top, bw, h), COLOR_DIM, false, maxf(1.2 * ui, 1.0))
+	var fill := Color(COLOR_PLASMA, 0.85 if heavy.charge > 0.0 else 0.35)
+	draw_rect(Rect2(x + 2 * ui, top + h * (1.0 - frac), bw - 4 * ui, h * frac), fill, true)
+
+
+func _draw_heat_gauge_text(center: Vector2, ui: float, font: Font, outline: bool) -> void:
+	if ship.weapon == null:
+		return
+	var pos := center + Vector2(382.0, 60.0) * ui
+	_text(font, pos, "HEAT", int(15 * ui), _heat_color(), HORIZONTAL_ALIGNMENT_LEFT, outline)
+	if ship.heavy_weapon != null:
+		var state := "PLASMA"
+		if ship.heavy_weapon.charge >= 1.0:
+			state = "PLASMA  FULL"
+		elif ship.heavy_weapon.get_rearm_fraction() < 1.0:
+			state = "PLASMA  WAIT"
+		_text(font, pos + Vector2(0.0, 50.0 * ui), state, int(15 * ui), COLOR_PLASMA, HORIZONTAL_ALIGNMENT_LEFT, outline)
+	if ship.weapon.aim_assist != null:
+		var level := ship.weapon.aim_assist.level
+		_text(font, pos + Vector2(0.0, 80.0 * ui), ASSIST_LABELS[level], int(15 * ui), COLOR_MAIN, HORIZONTAL_ALIGNMENT_LEFT, outline)
+	if ship.weapon.overheated:
+		_text(font, pos + Vector2(0.0, 20.0 * ui), "COOLING", int(15 * ui), COLOR_HOSTILE, HORIZONTAL_ALIGNMENT_LEFT, outline)
+
+
+func _heat_color() -> Color:
+	if ship.weapon.overheated:
+		return COLOR_HOSTILE
+	return COLOR_WARN if ship.weapon.get_heat_fraction() > 0.7 else COLOR_MAIN
 
 
 func _build_status_items() -> void:

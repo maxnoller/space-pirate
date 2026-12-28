@@ -8,6 +8,9 @@ const BINDINGS: Array[Array] = [
 	["Space / Ctrl", "Thrust up / down"],
 	["Q / E", "Roll left / right"],
 	["Mouse", "Pitch / yaw (virtual joystick: offset from center = turn rate)"],
+	["Left mouse", "Wing guns (overheat if held too long)"],
+	["Right mouse", "Plasma cannon: hold to charge, release to fire"],
+	["G / T", "Aim assist: off / low / high  ·  next target"],
 	["Shift", "Boost (limited energy, regenerates)"],
 	["X", "Full stop (kills all velocity, also with FA off)"],
 	["Z", "Toggle flight assist"],
@@ -20,7 +23,8 @@ const BINDINGS: Array[Array] = [
 	["F3", "Cycle graphics quality (Low / Medium / High)"],
 	["", ""],
 	["Gamepad", "L-stick: throttle + strafe  ·  R-stick: pitch/yaw  ·  LB/RB: roll"],
-	["", "RT/LT: up/down  ·  A: boost  ·  B: full stop  ·  Y: FA  ·  X: camera  ·  R3: free look"],
+	["", "RT: guns  ·  LT: plasma  ·  D-pad up/down: thrust up/down  ·  D-pad left/right: zoom"],
+	["", "A: boost  ·  B: full stop  ·  Y: FA  ·  X: camera  ·  R3: free look  ·  Start: next target"],
 ]
 
 

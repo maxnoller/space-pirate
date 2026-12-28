@@ -20,6 +20,10 @@ const PITCH_DOWN := &"pitch_down"
 const YAW_LEFT := &"yaw_left"
 const YAW_RIGHT := &"yaw_right"
 const BOOST := &"boost"
+const FIRE := &"fire"
+const FIRE_SECONDARY := &"fire_secondary"
+const CYCLE_AIM_ASSIST := &"cycle_aim_assist"
+const CYCLE_TARGET := &"cycle_target"
 const FULL_STOP := &"full_stop"
 const TOGGLE_FLIGHT_ASSIST := &"toggle_flight_assist"
 const TOGGLE_CAMERA := &"toggle_camera"
@@ -38,8 +42,8 @@ static func register_defaults() -> void:
 	_bind(THRUST_BACK, [_key(KEY_S), _axis(JOY_AXIS_LEFT_Y, 1.0)])
 	_bind(STRAFE_LEFT, [_key(KEY_A), _axis(JOY_AXIS_LEFT_X, -1.0)])
 	_bind(STRAFE_RIGHT, [_key(KEY_D), _axis(JOY_AXIS_LEFT_X, 1.0)])
-	_bind(THRUST_UP, [_key(KEY_SPACE), _axis(JOY_AXIS_TRIGGER_RIGHT, 1.0)], 0.1)
-	_bind(THRUST_DOWN, [_key(KEY_CTRL), _axis(JOY_AXIS_TRIGGER_LEFT, 1.0)], 0.1)
+	_bind(THRUST_UP, [_key(KEY_SPACE), _button(JOY_BUTTON_DPAD_UP)])
+	_bind(THRUST_DOWN, [_key(KEY_CTRL), _button(JOY_BUTTON_DPAD_DOWN)])
 	_bind(ROLL_LEFT, [_key(KEY_Q), _button(JOY_BUTTON_LEFT_SHOULDER)])
 	_bind(ROLL_RIGHT, [_key(KEY_E), _button(JOY_BUTTON_RIGHT_SHOULDER)])
 	# Mouse pitch/yaw goes through the virtual joystick in PlayerFlightInput.
@@ -48,12 +52,16 @@ static func register_defaults() -> void:
 	_bind(YAW_LEFT, [_axis(JOY_AXIS_RIGHT_X, -1.0)], 0.15)
 	_bind(YAW_RIGHT, [_axis(JOY_AXIS_RIGHT_X, 1.0)], 0.15)
 	_bind(BOOST, [_key(KEY_SHIFT), _button(JOY_BUTTON_A), _button(JOY_BUTTON_LEFT_STICK)])
+	_bind(FIRE, [_mouse(MOUSE_BUTTON_LEFT), _axis(JOY_AXIS_TRIGGER_RIGHT, 1.0)], 0.3)
+	_bind(FIRE_SECONDARY, [_mouse(MOUSE_BUTTON_RIGHT), _axis(JOY_AXIS_TRIGGER_LEFT, 1.0)], 0.3)
+	_bind(CYCLE_AIM_ASSIST, [_key(KEY_G)])
+	_bind(CYCLE_TARGET, [_key(KEY_T), _button(JOY_BUTTON_START)])
 	_bind(FULL_STOP, [_key(KEY_X), _button(JOY_BUTTON_B)])
 	_bind(TOGGLE_FLIGHT_ASSIST, [_key(KEY_Z, true), _button(JOY_BUTTON_Y)])
 	_bind(TOGGLE_CAMERA, [_key(KEY_V), _button(JOY_BUTTON_X)])
 	_bind(FREE_LOOK, [_key(KEY_C), _button(JOY_BUTTON_RIGHT_STICK)])
-	_bind(ZOOM_IN, [_mouse(MOUSE_BUTTON_WHEEL_UP), _button(JOY_BUTTON_DPAD_UP)])
-	_bind(ZOOM_OUT, [_mouse(MOUSE_BUTTON_WHEEL_DOWN), _button(JOY_BUTTON_DPAD_DOWN)])
+	_bind(ZOOM_IN, [_mouse(MOUSE_BUTTON_WHEEL_UP), _button(JOY_BUTTON_DPAD_RIGHT)])
+	_bind(ZOOM_OUT, [_mouse(MOUSE_BUTTON_WHEEL_DOWN), _button(JOY_BUTTON_DPAD_LEFT)])
 	_bind(TOGGLE_MOUSE_CAPTURE, [_key(KEY_ESCAPE, true)])
 	_bind(TOGGLE_HELP, [_key(KEY_F1, true), _button(JOY_BUTTON_BACK)])
 	_bind(TOGGLE_PERF, [_key(KEY_F2, true)])

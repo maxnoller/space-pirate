@@ -37,6 +37,9 @@ var thruster_accel_local := Vector3.ZERO
 var main_engine_output := 0.0
 
 var model: ShipModel
+## Optional guns (child nodes "Weapon" and "HeavyWeapon"); null when not fitted.
+var weapon: ShipWeapon
+var heavy_weapon: ShipWeapon
 
 var _boost_regen_timer := 0.0
 var _prev_velocity := Vector3.ZERO
@@ -69,6 +72,8 @@ func _ready() -> void:
 	max_contacts_reported = 4
 	body_entered.connect(func(body: Node) -> void: collided.emit(body, _prev_velocity.length()))
 	model = get_node_or_null("Model") as ShipModel
+	weapon = get_node_or_null("Weapon") as ShipWeapon
+	heavy_weapon = get_node_or_null("HeavyWeapon") as ShipWeapon
 	_build_collision()
 	_attach_engine_effects()
 
