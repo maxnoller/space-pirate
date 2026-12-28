@@ -212,6 +212,9 @@ func _spawn_warmup_rig() -> void:
 		batch_mats.append_array(combat_effects.get_batch_materials())
 	if projectiles != null:
 		batch_mats.append(projectiles.get_material())
+	if ship != null:
+		for node in ship.find_children("*", "RcsJets", true, false):
+			batch_mats.append((node as RcsJets).get_material())
 	for bmat in batch_mats:
 		var batch := CombatEffects.make_batch(_warmup_rig, "BatchWarmup", bmat, 1)
 		batch.set_instance_transform(0, Transform3D(Basis.from_scale(Vector3.ONE * 0.1), Vector3.ZERO))
@@ -227,12 +230,16 @@ func _spawn_warmup_rig() -> void:
 				var imesh := ImmediateMesh.new()
 				imesh.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP, tmat)
 				imesh.surface_set_color(Color(0.2, 0.4, 0.8, 1.0))
+				imesh.surface_set_uv(Vector2.ZERO)
 				imesh.surface_add_vertex(Vector3(-0.05, -0.05, 0.0))
 				imesh.surface_set_color(Color(0.2, 0.4, 0.8, 1.0))
+				imesh.surface_set_uv(Vector2.ZERO)
 				imesh.surface_add_vertex(Vector3(0.05, -0.05, 0.0))
 				imesh.surface_set_color(Color(0.2, 0.4, 0.8, 1.0))
+				imesh.surface_set_uv(Vector2.ZERO)
 				imesh.surface_add_vertex(Vector3(-0.05, 0.05, 0.0))
 				imesh.surface_set_color(Color(0.2, 0.4, 0.8, 1.0))
+				imesh.surface_set_uv(Vector2.ZERO)
 				imesh.surface_add_vertex(Vector3(0.05, 0.05, 0.0))
 				imesh.surface_end()
 				var tmi := MeshInstance3D.new()

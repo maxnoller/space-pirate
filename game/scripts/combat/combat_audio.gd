@@ -46,18 +46,18 @@ func _ready() -> void:
 	_overheat = _player(_wav("overheat"), -4.0, 1)
 	_dry = _player(_wav("dry_fire"), -3.0, 2)
 	_ready_click = _player(_wav("plasma_ready"), -4.0, 1)
-	_hit = _player(_wav("hit_confirm"), -6.0, 3)
-	_kill = _player(_wav("kill_confirm"), -3.0, 2)
-	_metal = _random_set("impact_metal", 4, 1.08)
-	_rock = _random_set("impact_rock", 3, 1.08)
+	_hit = _player(_random_set("hit_confirm", 4, 1.02), -9.0, 4)
+	_kill = _player(_wav("kill_confirm"), -7.0, 2)
+	_metal = _random_set("impact_metal", 6, 1.06)
+	_rock = _random_set("impact_rock", 4, 1.08)
 	_plasma_impact = _wav("plasma_impact")
-	_explosion = _random_set("explosion", 2, 1.05)
+	_explosion = _random_set("explosion", 3, 1.05)
 	for i in WORLD_VOICES:
 		var voice := AudioStreamPlayer3D.new()
 		voice.bus = BUS
-		voice.unit_size = 70.0
+		voice.unit_size = 90.0
 		voice.max_distance = 3500.0
-		voice.attenuation_filter_cutoff_hz = 9000.0
+		voice.attenuation_filter_cutoff_hz = 20500.0  # off: distance must not dull the sounds
 		add_child(voice)
 		_voices.append(voice)
 
@@ -112,16 +112,21 @@ func _on_impact(point: Vector3, body: Node3D, stats: WeaponStats) -> void:
 		_play_at(_plasma_impact, point, 6.0)
 	elif _impact_wait <= 0.0:
 		_impact_wait = IMPACT_INTERVAL
-		_play_at(_metal if Health.of(body) != null else _rock, point, -2.0)
+		_play_at(_metal if Health.of(body) != null else _rock, point, 2.0)
 
 
 func _on_hit(body: Node3D, shooter: Node, health: Health, killed: bool) -> void:
 	if health == null:
 		return
 	if killed:
-		_play_at(_explosion, body.global_position, 9.0)
+		_play_at(_explosion, body.global_position, 11.0)
 	if shooter == _ship:
-		(_kill if killed else _hit).play()
+		if killed:
+			_kill.play()
+		else:
+			# Climbs in pitch as the target gets closer to breaking.
+			_hit.pitch_scale = lerpf(1.35, 0.95, health.get_fraction())
+			_hit.play()
 
 
 func _play_at(stream: AudioStream, point: Vector3, volume_db: float) -> void:

@@ -87,7 +87,8 @@ scripts/ship/
   player_flight_input.gd      Keyboard/mouse virtual joystick/gamepad -> ShipCommand (+ scripted mode)
   ship_model.gd               Loads the contract glb (or GLTFDocument at runtime), else the placeholder; finds markers
   placeholder_ship_builder.gd Primitive-mesh Marlin with the same node and material names
-  engine_exhaust.gd           Plume, glow, light at each Thruster_* marker, scaled by thrust
+  engine_exhaust.gd           Plume, glow, light at each Thruster_* marker, scaled by thrust; boost ignition flare
+  rcs_jets.gd                 Gas jets from the RCS_* nozzles that match the current strafe/turn
   exhaust_trail.gd            Camera-facing ribbon trail
 scripts/combat/
   weapon_stats.gd             WeaponStats resource (one .tres per gun, in resources/weapons/)
@@ -112,7 +113,7 @@ scripts/environment/
   procedural_textures.gd      Runtime hull-panel and noise textures
 scripts/ui/                   HUD (hud.gd, hud_overlay.gd), F1 help (help_overlay.gd), F2 perf (perf_overlay.gd)
 scripts/debug/capture_director.gd   --capture autopilot + screenshots
-shaders/                      Sky, planet, atmosphere, dust, exhaust plume, glow sprite (+ shared noise include)
+shaders/                      Sky, planet, atmosphere, dust, ray-marched exhaust plume, exhaust trail, RCS jets, glow sprite (+ shared noise include)
 tests/                        run_tests.gd (flight and combat tests), inspect_glb.gd (asset dump)
 ```
 

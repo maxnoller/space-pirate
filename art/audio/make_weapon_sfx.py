@@ -13,7 +13,7 @@ import pathlib
 import wave
 
 import numpy as np
-from scipy.signal import butter, fftconvolve, sosfilt
+from scipy.signal import butter, fftconvolve, istft, sosfilt, stft
 
 SR = 48000
 OUT = pathlib.Path(__file__).resolve().parents[2] / "game/assets/audio/weapons"
@@ -54,6 +54,25 @@ def mix(dur, *layers):
 
 def drive(x, amount):
     return np.tanh(x * amount) / np.tanh(amount)
+
+
+def darken(x, f0, f1, tau):
+    """Low-pass whose cutoff falls from f0 to f1: bright attack, dark tail, like a real blast."""
+    f, t, z = stft(x, SR, nperseg=512, noverlap=384)
+    cutoff = f1 + (f0 - f1) * np.exp(-t / tau)
+    z *= 1.0 / np.sqrt(1.0 + (f[:, None] / cutoff[None, :]) ** 4)
+    return istft(z, SR, nperseg=512, noverlap=384)[1][: len(x)]
+
+
+def plate(rng, dur, low, high, count, decay, tilt=0.5):
+    """Struck sheet metal: many inharmonic modes, the higher ones dying sooner."""
+    freqs = np.sort(np.exp(rng.uniform(np.log(low), np.log(high), count)))
+    decays = decay * (low / freqs) ** tilt * rng.uniform(0.7, 1.3, count)
+    gains = rng.uniform(0.3, 1.0, count) * (low / freqs) ** 0.25
+    t = t_(dur)
+    out = sum(g * np.sin(2 * np.pi * f * t + rng.uniform(0, 6.28)) * np.exp(-t / d)
+              for f, d, g in zip(freqs, decays, gains))
+    return out / np.max(np.abs(out))
 
 
 def crisp(x, amount, freq=1600.0):
@@ -165,53 +184,85 @@ def plasma_fire(seed):
 
 
 def impact_metal(seed):
+    """A round punching through hull plate: snap, crunch, plate ring and a small ricochet."""
     rng = np.random.default_rng(80 + seed)
-    d = 0.5
-    base = rng.uniform(620, 980)
-    ratios = np.array([1.0, 1.59, 2.31, 3.17, 4.43, 5.9]) * rng.uniform(0.98, 1.02, 6)
-    ring = modes(d, base * ratios, [0.09, 0.07, 0.05, 0.035, 0.022, 0.014], [1, .8, .7, .5, .4, .3])
-    hit = filt(noise(rng, 0.05), "bandpass", [1500, 9000]) * env(0.05, 0.006, 0.0001)
-    thud = sweep(0.12, 260, 95, 0.015) * env(0.12, 0.028)
-    save(f"impact_metal_{seed}", drive(mix(d, (hit, 1.4, 0), (ring, 0.32, 0), (thud, 0.5, 0)), 1.6), -2.0, 0.1)
+    d = 0.55
+    snap = filt(noise(rng, 0.01), "highpass", 3000) * env(0.01, 0.0012, 0.0001)
+    crunch = drive(filt(noise(rng, 0.07), "bandpass", [700, 6500]) * env(0.07, 0.011, 0.0002) * 3, 2.5)
+    ring = plate(rng, d, rng.uniform(380, 560), 7500, 26, 0.085)
+    slab = sweep(0.14, rng.uniform(380, 460), 130, 0.012) * env(0.14, 0.026)
+    f = rng.uniform(2600, 3600)
+    zing = sweep(0.3, f, f * 0.62, 0.12) * env(0.3, 0.05, 0.004)
+    x = mix(d, (snap, 1.0, 0), (crunch, 1.0, 0), (ring, 0.75, 0.0005), (slab, 0.9, 0), (zing, 0.07, 0.012))
+    save(f"impact_metal_{seed}", crisp(drive(x, 1.8), 0.5), -1.0, 0.1)
 
 
 def impact_rock(seed):
+    """Stone cracking: dry snap, dull body, then chips skittering away."""
     rng = np.random.default_rng(90 + seed)
-    d = 0.6
-    hit = filt(noise(rng, 0.08), "bandpass", [500, 4500]) * env(0.08, 0.013, 0.0002)
-    thud = sweep(0.2, 180, 58, 0.02) * env(0.2, 0.045)
-    layers = [(hit, 1.6, 0), (thud, 0.7, 0)]
-    for _ in range(9):  # falling grit
-        grain = filt(noise(rng, 0.02), "bandpass", [1200, 7000]) * env(0.02, rng.uniform(0.002, 0.005))
-        layers.append((grain, rng.uniform(0.08, 0.3), 0.03 + rng.exponential(0.09)))
-    layers = [l for l in layers if l[2] < d - 0.03]
-    save(f"impact_rock_{seed}", crisp(drive(mix(d, *layers), 1.5), 0.6), -2.0, 0.1)
+    d = 0.8
+    snap = filt(noise(rng, 0.012), "highpass", 2200) * env(0.012, 0.0018, 0.0001)
+    crack = drive(filt(noise(rng, 0.09), "bandpass", [450, 5000]) * env(0.09, 0.013, 0.0002) * 3, 2.0)
+    body = modes(0.16, rng.uniform(0.9, 1.1) * np.array([170, 290, 470, 810]), [0.035, 0.026, 0.018, 0.01], [1, .8, .6, .4])
+    layers = [(snap, 1.1, 0), (crack, 1.0, 0), (body, 0.55, 0)]
+    for _ in range(18):
+        chip = filt(noise(rng, 0.02), "bandpass", [1500, 8500]) * env(0.02, rng.uniform(0.0012, 0.004), 0.0002)
+        at = 0.02 + rng.exponential(0.13)
+        if at < d - 0.03:
+            layers.append((chip, rng.uniform(0.15, 0.5) * np.exp(-at * 3), at))
+    dust = filt(noise(rng, d), "bandpass", [900, 5000]) * env(d, 0.13, 0.02)
+    save(f"impact_rock_{seed}", mix(d, *layers, (dust, 0.05, 0.01)), -1.0, 0.1)
 
 
 def plasma_impact():
     rng = np.random.default_rng(100)
-    d = 1.5
-    crack = filt(noise(rng, 0.15), "bandpass", [600, 9000]) * env(0.15, 0.022, 0.0002)
-    boom = sweep(0.9, 150, 32, 0.06) * env(0.9, 0.24)
-    zap = np.sin(2 * np.pi * np.cumsum(140 + 1500 * np.exp(-t_(0.6) / 0.07)) / SR + 2 * sweep(0.6, 900, 210, 0.1)) * env(0.6, 0.12)
-    fizz = filt(noise(rng, d), "highpass", 3800) * env(d, 0.28, 0.01)
-    x = mix(d, (crack, 1.7, 0), (boom, 0.85, 0), (zap, 0.9, 0), (fizz, 0.22, 0.02))
-    save("plasma_impact", space(crisp(drive(x, 1.6), 1.0), rng, 0.3, 0.2), -0.8, 0.3)
+    d = 2.0
+    crack = filt(noise(rng, 0.02), "highpass", 2500) * env(0.02, 0.003, 0.0001)
+    burst = darken(noise(rng, d) * env(d, 0.16, 0.0006), 13000, 420, 0.1)
+    boom = sweep(1.0, 170, 36, 0.05) * env(1.0, 0.22)
+    zap = np.sin(2 * np.pi * np.cumsum(120 + 2100 * np.exp(-t_(0.7) / 0.06)) / SR + 3 * sweep(0.7, 1300, 160, 0.08)) * env(0.7, 0.12)
+    arcs = np.zeros(int(SR * d))  # electric crackle dying out
+    for _ in range(45):
+        at = rng.exponential(0.3)
+        if at < d - 0.05:
+            i = int(at * SR)
+            spark = filt(noise(rng, 0.012), "highpass", 3000) * env(0.012, 0.0015, 0.0001)
+            arcs[i:i + len(spark)] += spark * rng.uniform(0.2, 1.0) * np.exp(-at * 2)
+    x = mix(d, (crack, 1.2, 0), (burst, 1.1, 0), (boom, 0.9, 0.002), (zap, 0.8, 0), (arcs, 0.45, 0.03))
+    save("plasma_impact", space(crisp(drive(x, 1.9), 0.4), rng, 0.32, 0.22), -0.5, 0.4)
 
 
 def explosion(seed):
+    """A small craft coming apart: crack, blast that darkens as it rolls out, reactor thump,
+    tearing hull, secondary pops and debris clatter."""
     rng = np.random.default_rng(110 + seed)
-    d = 2.8
-    crack = filt(noise(rng, 0.2), "highpass", 1400) * env(0.2, 0.018, 0.0002)
-    body = filt(noise(rng, d), "bandpass", [110, 3200]) * env(d, 0.2, 0.002)
-    boom = sweep(1.6, 115, 27, 0.09) * env(1.6, 0.42, 0.001)
-    rumble = filt(noise(rng, d), "lowpass", 170, 3) * env(d, 0.75, 0.03)
-    layers = [(crack, 1.6, 0), (body, 2.0, 0), (boom, 0.8, 0.002), (rumble, 0.9, 0.02)]
-    for _ in range(12):  # hull fragments
-        f = rng.uniform(700, 3400)
-        ping = modes(0.16, [f, f * 1.71, f * 2.63], [0.03, 0.02, 0.012], [1, .6, .4])
-        layers.append((ping, rng.uniform(0.02, 0.07), rng.uniform(0.06, 0.8)))
-    save(f"explosion_{seed}", space(crisp(drive(mix(d, *layers), 1.8), 0.9), rng, 0.45, 0.22, 3200), -0.5, 0.6)
+    d = 3.6
+    crack = filt(noise(rng, 0.03), "highpass", 1800) * env(0.03, 0.005, 0.0001)
+    # The blast has a ragged envelope: several overlapping bursts instead of one smooth fade.
+    ragged = env(d, 0.3, 0.0008)
+    for at, g in [(0.05, 0.7), (0.11, 0.55), (0.2, 0.45), (0.34, 0.3)]:
+        i = int((at + rng.uniform(-0.015, 0.015)) * SR)
+        ragged[i:] += g * env(d, rng.uniform(0.09, 0.2), 0.002)[: len(ragged) - i]
+    blast = darken(noise(rng, d) * ragged, 11000, 260, 0.2)
+    boom = sweep(1.8, 135, 30, 0.07) * env(1.8, 0.36, 0.001)
+    knock = sweep(0.25, 420, 85, 0.02) * env(0.25, 0.05, 0.0005)
+    # Tearing metal: plate resonances excited by crackling noise.
+    grit = noise(rng, 1.2) * (rng.random(int(SR * 1.2)) < 0.02) * env(1.2, 0.32, 0.03)
+    tear = fftconvolve(grit, plate(rng, 0.25, 420, 5200, 30, 0.05))[: int(SR * 1.2)]
+    tear /= np.max(np.abs(tear))
+    rumble = filt(noise(rng, d), "lowpass", 190, 3) * env(d, 0.85, 0.05)
+    rumble /= np.max(np.abs(rumble))
+    layers = [(crack, 1.6, 0), (blast, 1.35, 0), (boom, 1.0, 0.002), (knock, 0.9, 0), (tear, 0.75, 0.04), (rumble, 0.35, 0.03)]
+    for _ in range(3):  # secondary pops
+        pop = darken(noise(rng, 0.35) * env(0.35, 0.05, 0.0006), 7000, 400, 0.06)
+        layers.append((pop, rng.uniform(0.3, 0.55), rng.uniform(0.28, 0.95)))
+    for _ in range(16):  # hull fragments
+        at = 0.15 + rng.exponential(0.5)
+        if at < d - 0.3:
+            shard = plate(rng, 0.25, rng.uniform(900, 2600), 8000, 9, 0.06)
+            layers.append((shard, rng.uniform(0.04, 0.16) * np.exp(-at * 0.7), at))
+    x = crisp(drive(mix(d, *layers), 2.0), 0.45)
+    save(f"explosion_{seed}", space(x, rng, 0.5, 0.25, 3600), -0.3, 0.9)
 
 
 def overheat():
@@ -230,22 +281,30 @@ def small_sounds():
     clack = modes(0.09, [780, 1650, 2900], [0.018, 0.011, 0.006], [1, .8, .5])
     up = np.sin(2 * np.pi * 990 * t_(0.12)) * env(0.12, 0.035, 0.002)
     save("plasma_ready", mix(0.3, (clack, 0.9, 0), (clack, 0.7, 0.07), (up, 0.4, 0.09)), -8.0)
-    tick = np.sin(2 * np.pi * 2350 * t_(0.05)) * env(0.05, 0.009, 0.0004)
-    save("hit_confirm", tick, -10.0, 0.01)
-    kill = mix(0.4, (np.sin(2 * np.pi * 1175 * t_(0.12)) * env(0.12, 0.03, 0.001), 1, 0),
-               (np.sin(2 * np.pi * 1760 * t_(0.28)) * env(0.28, 0.07, 0.001), 1, 0.075))
-    save("kill_confirm", kill, -9.0, 0.05)
+    for n in range(1, 5):  # hit feedback in the headset: a short punchy knock, not a beep
+        r = np.random.default_rng(140 + n)
+        p = r.uniform(0.96, 1.04)
+        snap = filt(noise(r, 0.02), "bandpass", [2500, 9000]) * env(0.02, 0.0025, 0.0001)
+        knock = sweep(0.09, 900 * p, 310 * p, 0.009) * env(0.09, 0.017, 0.0003)
+        ping = modes(0.09, [1720 * p, 2890 * p], [0.014, 0.009], [1, .6])
+        save(f"hit_confirm_{n}", drive(mix(0.1, (snap, 3.0, 0), (knock, 0.8, 0), (ping, 0.3, 0)), 1.5), -4.0, 0.02)
+    # Kill: a heavy double knock with a short low chord underneath.
+    r = np.random.default_rng(150)
+    thunk = sweep(0.2, 520, 88, 0.018) * env(0.2, 0.05, 0.0004) + filt(noise(r, 0.2), "bandpass", [1200, 8000]) * env(0.2, 0.012, 0.0001) * 2.5
+    chord = modes(0.6, [294, 440, 880, 1320, 1760], [0.14, 0.14, 0.13, 0.1, 0.07], [.7, .8, .8, .6, .4]) * np.minimum(t_(0.6) / 0.004, 1)
+    save("kill_confirm", drive(mix(0.75, (thunk, 0.8, 0), (thunk, 1.0, 0.085), (chord, 0.3, 0.085)), 1.5), -3.0, 0.1)
 
 
 if __name__ == "__main__":
     for s in range(1, 7):
         wing_gun(s)
-    for s in range(1, 5):
+    for s in range(1, 7):
         impact_metal(s)
-    for s in range(1, 4):
+    for s in range(1, 5):
         impact_rock(s)
     for s in range(1, 3):
         plasma_fire(s)
+    for s in range(1, 4):
         explosion(s)
     wing_gun_tail(), plasma_charge(), plasma_hold(), plasma_impact(), overheat(), small_sounds()
     print(f"wrote {len(list(OUT.glob('*.wav')))} sounds to {OUT}")

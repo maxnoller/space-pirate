@@ -30,6 +30,7 @@ func _run() -> void:
 	await _test_ship_boost()
 	await _test_ship_full_stop()
 	await _test_ship_collision()
+	await _test_rcs_jets()
 	print("== Combat ==")
 	_test_intercept_math()
 	await _test_fire_rate_and_inheritance()
@@ -275,6 +276,23 @@ func _test_ship_collision() -> void:
 	_check(ship.global_position.z > -148.0, "ship does not pass through a static obstacle at speed")
 	ship.queue_free()
 	wall.queue_free()
+	await physics_frame
+
+
+func _test_rcs_jets() -> void:
+	var ship := await _spawn_ship()
+	var jets := ship.get_node("RcsJets") as RcsJets
+	_check(jets.get_jet_count() == 12, "all 12 RCS nozzles of the model are found")
+	# The model's own nozzles: strafing right must fire only the ones that blow left.
+	var right := jets.get_levels(Vector3(17, 0, 0), Vector3.ZERO)
+	_check(right["RCS_Nose_L"] > 0.8 and right["RCS_Tail_L"] > 0.8
+		and right["RCS_Nose_R"] == 0.0 and right["RCS_Nose_U"] == 0.0 and right["RCS_Wing_L_U"] == 0.0,
+		"strafing fires the jets on the opposite side")
+	# Yaw right (negative Y): the nose is pushed right, the tail left.
+	var yaw := jets.get_levels(Vector3.ZERO, Vector3(0, -3.8, 0))
+	_check(yaw["RCS_Nose_L"] > 0.5 and yaw["RCS_Tail_R"] > 0.5 and yaw["RCS_Nose_R"] == 0.0 and yaw["RCS_Tail_L"] == 0.0,
+		"turning fires the jets that produce the turn")
+	ship.queue_free()
 	await physics_frame
 
 

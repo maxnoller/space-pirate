@@ -33,6 +33,8 @@ var full_stop_active := false
 var felt_acceleration := Vector3.ZERO
 ## Thruster acceleration commanded during the last physics step (local space).
 var thruster_accel_local := Vector3.ZERO
+## Angular acceleration commanded during the last physics step (local space, rad/s²).
+var angular_accel_local := Vector3.ZERO
 ## Main engine output: 0..1 at normal thrust, up to boost_thrust_multiplier while boosting.
 var main_engine_output := 0.0
 
@@ -232,6 +234,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		alpha = FlightModel.assist_angular_accel(w_local, rot_cmd * max_rate, stats.fa_angular_response, max_alpha, dt)
 	else:
 		alpha = rot_cmd * max_alpha
+	angular_accel_local = alpha
 	var new_w := (w_local + alpha * dt).clamp(-max_rate * 2.5, max_rate * 2.5)
 	state.angular_velocity = basis * new_w
 	_curr_lin_vel = state.linear_velocity
@@ -306,6 +309,10 @@ func _build_collision() -> void:
 func _attach_engine_effects() -> void:
 	if model == null:
 		return
+	var jets := RcsJets.new()
+	jets.name = "RcsJets"
+	jets.ship = self
+	add_child(jets)
 	var nozzles: Array[Node3D] = [model.thruster_main]
 	for extra_name in ["Thruster_L", "Thruster_R"]:
 		var extra := model.find_marker(extra_name)

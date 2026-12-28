@@ -3,8 +3,8 @@ extends MeshInstance3D
 ## Camera-facing ribbon trail in world space behind a moving node. Fades with age.
 ## Uses a fixed-capacity ring buffer (zero per-frame allocations) and runs after CameraRig.
 
-@export var lifetime := 0.14
-@export var max_points := 96
+@export var lifetime := 0.55
+@export var max_points := 200
 @export var base_width := 0.5
 @export var color := Color(0.35, 0.6, 1.0)
 
@@ -18,7 +18,7 @@ var _head := 0  # index of newest entry
 var _count := 0
 var _time := 0.0
 var _imesh: ImmediateMesh
-var _mat: StandardMaterial3D
+var _mat: ShaderMaterial
 
 
 func _ready() -> void:
@@ -31,12 +31,8 @@ func _ready() -> void:
 	_times.resize(max_points)
 	_imesh = ImmediateMesh.new()
 	mesh = _imesh
-	_mat = StandardMaterial3D.new()
-	_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-	_mat.vertex_color_use_as_albedo = true
+	_mat = ShaderMaterial.new()
+	_mat.shader = preload("res://shaders/exhaust_trail.gdshader")
 
 
 func get_trail_material() -> Material:
@@ -88,14 +84,16 @@ func _rebuild() -> void:
 		if dir.length_squared() < 1e-6:
 			dir = Vector3.BACK
 		var side := dir.cross(cam_pos - p).normalized() * base_width * (1.0 - age * 0.5) * (0.6 + 0.4 * strength)
-		var fade := (1.0 - age) * (1.0 - age) * strength * 0.22
+		var fade := (1.0 - age) * (1.0 - age) * strength * 0.3
 		# Fade out where the ribbon passes close to the camera (chase view looks along it).
 		fade *= smoothstep(15.0, 60.0, p.distance_to(cam_pos))
 		if i == 0:
 			fade *= 0.3  # soften the joint with the plume
 		var c := Color(color.r * fade, color.g * fade, color.b * fade, 1.0)
 		_imesh.surface_set_color(c)
+		_imesh.surface_set_uv(Vector2(0.0, age))
 		_imesh.surface_add_vertex(p - side)
 		_imesh.surface_set_color(c)
+		_imesh.surface_set_uv(Vector2(1.0, age))
 		_imesh.surface_add_vertex(p + side)
 	_imesh.surface_end()

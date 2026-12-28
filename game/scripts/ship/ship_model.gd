@@ -19,6 +19,9 @@ var thruster_main: Node3D
 var gun_muzzle: Node3D
 var canopy: Node3D
 
+var _engine_glow: Array[BaseMaterial3D] = []
+var _engine_glow_energy := PackedFloat32Array()
+
 
 func _ready() -> void:
 	var root: Node3D = null
@@ -42,6 +45,7 @@ func _ready() -> void:
 		(canopy as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for mi in _mesh_instances(visual_root):
 		_fix_glass(mi)
+		_collect_engine_glow(mi)
 	_report(aabb)
 	model_loaded.emit(is_placeholder)
 
@@ -68,6 +72,24 @@ func _fix_glass(mi: MeshInstance3D) -> void:
 		glass.roughness = 0.05
 		glass.metallic_specular = 0.6
 		mi.set_surface_override_material(i, glass)
+
+
+## Gives this ship its own copy of the nozzle glow so it can follow the throttle.
+func _collect_engine_glow(mi: MeshInstance3D) -> void:
+	for i in mi.mesh.get_surface_count():
+		var mat := mi.get_active_material(i) as BaseMaterial3D
+		if mat == null or not mat.resource_name.begins_with("Engine_Glow"):
+			continue
+		var own := mat.duplicate() as BaseMaterial3D
+		mi.set_surface_override_material(i, own)
+		_engine_glow.append(own)
+		_engine_glow_energy.append(own.emission_energy_multiplier)
+
+
+## 1 = as authored.
+func set_engine_glow(level: float) -> void:
+	for i in _engine_glow.size():
+		_engine_glow[i].emission_energy_multiplier = _engine_glow_energy[i] * level
 
 
 func find_marker(marker_name: String) -> Node3D:
