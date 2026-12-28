@@ -55,13 +55,13 @@ func _process(delta: float) -> void:
 		var tint: Color = TINTS.get(ship.faction, DEFAULT_TINT)
 		var travelling := ship.travel_state == ShipController.Travel.ACTIVE
 		var power := 2.4 if travelling else maxf(minf(ship.main_engine_output, 2.2), ship.throttle * 0.55)
-		var size := hull.nozzle_radius * (2.4 + 1.2 * power)
+		var size := hull.nozzle_radius * (2.0 + 1.1 * power)
 		if distance > 1800.0:
 			# One light for all nozzles; never smaller than a pixel or two.
 			_glow(xf * Vector3(0.0, 0.0, hull.bounds.end.z), tint * (0.9 + 0.6 * power), maxf(size * 1.6, distance * 0.0042))
 		else:
 			for nozzle in hull.nozzles:
-				_glow(xf * nozzle, tint * (0.5 + 1.0 * power), size)
+				_glow(xf * nozzle, tint * (0.22 + 0.8 * power), size)
 		if distance < FLAME_RANGE and power > 0.08 and flames + hull.nozzles.size() <= MAX_FLAMES:
 			var length := hull.nozzle_radius * (3.0 + 9.0 * power) * (12.0 if travelling else 1.0)
 			var axis := xf.basis.z * length * randf_range(0.93, 1.07)

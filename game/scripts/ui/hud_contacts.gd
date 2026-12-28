@@ -54,8 +54,8 @@ func _ready() -> void:
 ## Shows where a hit came from, as an arc around the crosshair.
 func notify_hurt(from: Vector3, on_shield: bool) -> void:
 	var cam := get_viewport().get_camera_3d()
-	if cam == null:
-		return
+	if cam == null or session.ship == null or from.distance_to(session.ship.global_position) < 5.0:
+		return  # a collision has no direction to warn about
 	var local := cam.global_transform.affine_inverse() * from
 	_hurt_angle = atan2(-local.y, local.x)
 	_hurt_shield = on_shield
@@ -177,7 +177,7 @@ func _draw() -> void:
 		if c.hide_within > 0.0 and cam.global_position.distance_to(pos) < c.hide_within:
 			continue
 		var off := p.distance_to(center) / vp.y
-		var strength := lerpf(1.0, 0.5, smoothstep(0.08, 0.5, off))
+		var strength := lerpf(1.0, 0.72, smoothstep(0.08, 0.5, off))
 		if c.kind == Kind.WAYPOINT:
 			strength = 1.0
 		_draw_icon(c, p, ui, strength)
@@ -225,10 +225,10 @@ func _draw_label(c: Contact, p: Vector2, ui: float, font: Font, strength: float)
 			return
 	_taken.append(box)
 	var second := at + Vector2(0, 15.0) * ui
-	draw_string_outline(font, at, c.label, HORIZONTAL_ALIGNMENT_LEFT, -1, size, 3, HudOverlay.COLOR_SHADOW)
+	draw_string_outline(font, at, c.label, HORIZONTAL_ALIGNMENT_LEFT, -1, size, 4, HudOverlay.COLOR_SHADOW)
 	draw_string(font, at, c.label, HORIZONTAL_ALIGNMENT_LEFT, -1, size, Color(c.color, strength))
-	draw_string_outline(font, second, c.detail, HORIZONTAL_ALIGNMENT_LEFT, -1, size - 1, 3, HudOverlay.COLOR_SHADOW)
-	draw_string(font, second, c.detail, HORIZONTAL_ALIGNMENT_LEFT, -1, size - 1, Color(c.color, strength * 0.65))
+	draw_string_outline(font, second, c.detail, HORIZONTAL_ALIGNMENT_LEFT, -1, size - 1, 4, HudOverlay.COLOR_SHADOW)
+	draw_string(font, second, c.detail, HORIZONTAL_ALIGNMENT_LEFT, -1, size - 1, Color(c.color, strength * 0.8))
 
 
 ## Arrow on an ellipse around the middle, pointing to something out of view.

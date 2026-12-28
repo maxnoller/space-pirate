@@ -20,7 +20,7 @@ void fragment() {
 	float across = 1.0 - abs(fract(a) - 0.5) * 2.0;
 	float speed = 0.5 + hash(ray) * 0.8;
 	float along = fract(hash(ray + 7.0) - time * speed - 0.22 / (r + 0.15));
-	float line = smoothstep(0.55, 1.0, along) * across * across * smoothstep(0.04, 0.5, r);
+	float line = smoothstep(0.45, 0.85, along) * smoothstep(1.0, 0.86, along) * across * across * smoothstep(0.04, 0.5, r) * 1.2;
 	vec3 deep = mix(vec3(0.004, 0.012, 0.03), vec3(0.03, 0.12, 0.26), smoothstep(0.7, 0.0, r) * tunnel);
 	vec3 lines = vec3(0.35, 0.65, 1.0) * line * 0.75 * tunnel;
 	float opening = smoothstep(0.0, 1.0, cover * 1.8 - (1.0 - clamp(r, 0.0, 1.0)) * 0.8);
