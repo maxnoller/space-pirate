@@ -93,7 +93,7 @@ func apply(new_quality: Quality, viewport: Viewport, space_env: SpaceEnvironment
 			if asteroids != null:
 				asteroids.apply_quality(7500.0, 2800.0, 700.0)
 			if dust != null:
-				dust.set_mote_count(700)
+				dust.set_mote_count(400)
 
 		Quality.MEDIUM:
 			if viewport != null:
@@ -119,7 +119,7 @@ func apply(new_quality: Quality, viewport: Viewport, space_env: SpaceEnvironment
 			if asteroids != null:
 				asteroids.apply_quality(10000.0, 3800.0, 950.0)
 			if dust != null:
-				dust.set_mote_count(1100)
+				dust.set_mote_count(650)
 
 		Quality.HIGH:
 			if viewport != null:
@@ -145,7 +145,7 @@ func apply(new_quality: Quality, viewport: Viewport, space_env: SpaceEnvironment
 			if asteroids != null:
 				asteroids.apply_quality(12000.0, 4800.0, 1200.0)
 			if dust != null:
-				dust.set_mote_count(1600)
+				dust.set_mote_count(900)
 
 
 static func _set_glow_levels(env: Environment, levels: Array[float]) -> void:

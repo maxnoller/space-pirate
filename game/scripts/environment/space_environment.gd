@@ -10,6 +10,13 @@ const NEBULA_BAKE_SHADER := preload("res://shaders/nebula_bake.gdshader")
 @export var sun_color := Color(1.0, 0.95, 0.88)
 @export var sun_energy := 2.2
 @export var shadow_distance := 900.0
+@export_group("Galaxy")
+## Pole of the galactic band. The band rises from behind the planet across the start view.
+@export var galaxy_normal := Vector3(-0.45, 0.726, 0.386)
+## Brightest part of the band (projected onto the galactic plane).
+@export var galaxy_core := Vector3(0.22, 0.5, -0.8)
+@export var cool_nebula_direction := Vector3(0.15, -0.35, 0.9)
+@export var warm_nebula_direction := Vector3(-0.95, -0.12, 0.2)
 @export_group("Planet")
 @export var planet_direction := Vector3(-0.55, 0.12, -0.83)
 @export var planet_distance := 75000.0
@@ -18,11 +25,13 @@ const NEBULA_BAKE_SHADER := preload("res://shaders/nebula_bake.gdshader")
 var sun: DirectionalLight3D
 var world_environment: WorldEnvironment
 var planet: Planet
+var stars: StarField
 var sky_material: ShaderMaterial
-var _baked_nebula: ImageTexture
 
 
 func _ready() -> void:
+	# Breaks up 8-bit color steps in the dark sky gradients (noise below one color step, invisible).
+	get_viewport().use_debanding = true
 	var to_sun := sun_direction.normalized()
 	world_environment = WorldEnvironment.new()
 	world_environment.name = "WorldEnvironment"
@@ -61,6 +70,12 @@ func _ready() -> void:
 	fill.basis = Basis.looking_at(to_sun + Vector3(0.0, 0.4, 0.0), Vector3.UP)
 	add_child(fill)
 
+	stars = StarField.new()
+	stars.name = "Stars"
+	stars.galaxy_normal = galaxy_normal
+	stars.sun_direction = to_sun
+	add_child(stars)
+
 	planet = Planet.new()
 	planet.name = "Planet"
 	planet.radius = planet_radius
@@ -73,12 +88,20 @@ func get_sun_direction() -> Vector3:
 	return sun_direction.normalized()
 
 
+## Parameters for NEBULA_BAKE_SHADER, which ShaderWarmup renders once.
+func get_nebula_bake_parameters() -> Dictionary:
+	var pole := galaxy_normal.normalized()
+	return {
+		"galaxy_normal": pole,
+		"galaxy_core": galaxy_core.slide(pole).normalized(),
+		"cool_nebula_dir": cool_nebula_direction.normalized(),
+		"warm_nebula_dir": warm_nebula_direction.normalized(),
+	}
+
+
 func set_baked_nebula(tex: Texture2D) -> void:
-	if tex is ImageTexture:
-		_baked_nebula = tex as ImageTexture
-	if sky_material != null and tex != null:
-		sky_material.set_shader_parameter("nebula_map", tex)
-		sky_material.set_shader_parameter("use_nebula_map", true)
+	sky_material.set_shader_parameter("nebula_map", tex)
+	stars.set_nebula_map(tex)
 
 
 func _make_environment() -> Environment:

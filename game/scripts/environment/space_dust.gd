@@ -6,7 +6,7 @@ extends MeshInstance3D
 const DUST_SHADER := preload("res://shaders/space_dust.gdshader")
 
 @export var ship_path: NodePath
-@export var count := 1600
+@export var count := 900
 @export var box_size := 140.0
 @export var seed := 7
 

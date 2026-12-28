@@ -6,6 +6,8 @@ extends Node
 
 signal finished
 
+const NEBULA_BAKE_SIZE := Vector2i(3072, 1536)
+
 var is_done := false
 
 var space_env: SpaceEnvironment
@@ -60,7 +62,8 @@ func _run() -> void:
 	var nebula_vp: SubViewport = null
 	var planet_vp: SubViewport = null
 	if space_env != null:
-		nebula_vp = _spawn_bake_viewport("NebulaBake", Vector2i(1024, 512), SpaceEnvironment.NEBULA_BAKE_SHADER)
+		nebula_vp = _spawn_bake_viewport("NebulaBake", NEBULA_BAKE_SIZE, SpaceEnvironment.NEBULA_BAKE_SHADER,
+			space_env.get_nebula_bake_parameters())
 		if space_env.planet != null:
 			planet_vp = _spawn_bake_viewport("PlanetBake", Vector2i(2048, 1024), Planet.BAKE_SHADER)
 
@@ -132,7 +135,8 @@ func _run() -> void:
 	finished.emit()
 
 
-func _spawn_bake_viewport(vp_name: String, tex_size: Vector2i, shader: Shader) -> SubViewport:
+func _spawn_bake_viewport(vp_name: String, tex_size: Vector2i, shader: Shader,
+		parameters := {}) -> SubViewport:
 	var vp := SubViewport.new()
 	vp.name = vp_name
 	vp.size = tex_size
@@ -145,6 +149,8 @@ func _spawn_bake_viewport(vp_name: String, tex_size: Vector2i, shader: Shader) -
 	rect.size = Vector2(tex_size)
 	var mat := ShaderMaterial.new()
 	mat.shader = shader
+	for key: String in parameters:
+		mat.set_shader_parameter(key, parameters[key])
 	rect.material = mat
 	vp.add_child(rect)
 	add_child(vp)
