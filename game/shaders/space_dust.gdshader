@@ -7,9 +7,9 @@ render_mode blend_add, unshaded, cull_disabled, depth_draw_never, shadows_disabl
 uniform float box_size = 140.0;
 uniform vec3 velocity = vec3(0.0);
 uniform float streak_time = 0.045;
-uniform float width = 0.035;
+uniform float width = 0.024;
 uniform vec3 color : source_color = vec3(0.75, 0.82, 1.0);
-uniform float intensity = 0.9;
+uniform float intensity = 0.6;
 
 varying float v_alpha;
 
@@ -47,8 +47,8 @@ void vertex() {
 		VERTEX = mix(p0, p1, UV.x) + side * w * (UV.y * 2.0 - 1.0);
 
 		float speed = length(velocity);
-		v_alpha = (1.0 - smoothstep(box_size * 0.3, box_size * 0.5, dist)) * smoothstep(1.5, 5.0, dist);
-		v_alpha *= mix(0.25, 1.0, clamp(speed / 120.0, 0.0, 1.0));
+		v_alpha = (1.0 - smoothstep(box_size * 0.3, box_size * 0.5, dist)) * smoothstep(2.0, 12.0, dist);
+		v_alpha *= smoothstep(8.0, 180.0, speed);
 		v_alpha *= 0.4 + 0.6 * hash(base);
 		// Longer streaks spread the same light over more pixels.
 		v_alpha *= clamp(w * 2.0 / max(d_len, 1e-4), 0.12, 1.0) * 1.6;
