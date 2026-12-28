@@ -9,7 +9,9 @@ signal finished
 var is_done := false
 
 var space_env: SpaceEnvironment
-var station: SpaceStation
+var sector_view: SectorView
+var travel_effect: TravelEffect
+var transition: Transition
 var asteroids: AsteroidField
 var ship: ShipController
 var camera_rig: CameraRig
@@ -65,6 +67,10 @@ func _run() -> void:
 	# 2. Spawn tiny warmup geometry in front of the camera (hidden behind the loading curtain)
 	#    for every unique material, MultiMesh variant, and ImmediateMesh trail material.
 	_spawn_warmup_rig()
+	if travel_effect != null:
+		travel_effect._amount = 0.5
+	if transition != null:
+		transition._cover = 0.5
 
 	# 3. Briefly enable UI overlays behind the opaque curtain so fonts and StyleBox pipelines compile.
 	var help_was_visible := hud != null and hud.help != null and hud.help.visible
@@ -146,6 +152,18 @@ func _spawn_bake_viewport(vp_name: String, tex_size: Vector2i, shader: Shader) -
 	return vp
 
 
+## The real meshes of all ship classes, tiny: pipelines depend on the vertex format too.
+func _add_ship_hulls() -> void:
+	var i := 0
+	for ship_class: StringName in GameData.SHIP_CLASSES:
+		var mi := MeshInstance3D.new()
+		mi.mesh = ShipHull.of(ship_class).mesh
+		mi.scale = Vector3.ONE * 0.01
+		mi.position = Vector3(i * 0.3 - 0.6, 0.6, 0.0)
+		_warmup_rig.add_child(mi)
+		i += 1
+
+
 func _spawn_warmup_rig() -> void:
 	if camera_rig == null or camera_rig.camera == null:
 		return
@@ -162,10 +180,11 @@ func _spawn_warmup_rig() -> void:
 		for m in ship.model.get_warmup_materials():
 			if m not in mats:
 				mats.append(m)
-	if station != null:
-		for m in station.get_warmup_materials():
-			if m not in mats:
-				mats.append(m)
+	for m: Material in StationBuilder.materials().values():
+		mats.append(m)
+	mats.append(JumpGate.get_portal_material())
+	if sector_view != null:
+		_add_ship_hulls()
 	if space_env != null and space_env.planet != null:
 		for m in space_env.planet.get_warmup_materials():
 			if m not in mats:
@@ -210,6 +229,8 @@ func _spawn_warmup_rig() -> void:
 	var batch_mats: Array[Material] = []
 	if combat_effects != null:
 		batch_mats.append_array(combat_effects.get_batch_materials())
+	if sector_view != null:
+		batch_mats.append_array(sector_view.glows.get_batch_materials())
 	if projectiles != null:
 		batch_mats.append(projectiles.get_material())
 	if ship != null:

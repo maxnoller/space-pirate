@@ -18,7 +18,8 @@ var _mats := {}
 
 
 func _ready() -> void:
-	_mats = _make_materials()
+	_mats = shared_materials()
+	_beacon_mat = _mats["beacon"]
 	var core := StaticBody3D.new()
 	core.name = "Core"
 	add_child(core)
@@ -47,6 +48,15 @@ func _ready() -> void:
 	_box(core, core_batches, Vector3(2, 60, 2), "dark", Vector3(0, top + 30.0, 0))
 	_beacon(core_batches, Vector3(0, top + 61.0, 0))
 	_beacon(core_batches, Vector3(0, -top - 2.0, 0))
+
+	# Docking ports at the ends of the arms.
+	for i in 4:
+		var ang := i * TAU / 4.0 + PI / 4.0
+		var out := Vector3(cos(ang), 0, sin(ang))
+		var dock := Marker3D.new()
+		dock.name = "Dock_%d" % (i + 1)
+		dock.transform = Transform3D(Basis.looking_at(out), Vector3(0, top - 60.0, 0) + out * 63.0)
+		add_child(dock)
 
 	# Lower solar arrays
 	var bottom := -spindle_length * 0.5
@@ -131,7 +141,17 @@ func _process(delta: float) -> void:
 		_beacon_mat.emission_energy_multiplier = 12.0 if lit else 0.6
 
 
-func _make_materials() -> Dictionary:
+static var _shared := {}
+
+
+## One set of materials for every station in the game.
+static func shared_materials() -> Dictionary:
+	if _shared.is_empty():
+		_shared = _make_materials()
+	return _shared
+
+
+static func _make_materials() -> Dictionary:
 	var tex := ProceduralTextures.hull_panels(512, 42)
 	var hull := StandardMaterial3D.new()
 	hull.resource_name = "Station_Hull"
@@ -160,18 +180,18 @@ func _make_materials() -> Dictionary:
 	solar.albedo_texture = tex["albedo"]
 	solar.uv1_triplanar = true
 	solar.uv1_scale = Vector3.ONE * 0.25
-	_beacon_mat = StandardMaterial3D.new()
-	_beacon_mat.albedo_color = Color(0.1, 0.0, 0.0)
-	_beacon_mat.emission_enabled = true
-	_beacon_mat.emission = Color(1.0, 0.12, 0.08)
-	_beacon_mat.emission_energy_multiplier = 0.6
+	var beacon := StandardMaterial3D.new()
+	beacon.albedo_color = Color(0.1, 0.0, 0.0)
+	beacon.emission_enabled = true
+	beacon.emission = Color(1.0, 0.12, 0.08)
+	beacon.emission_energy_multiplier = 0.6
 	return {
 		"hull": hull,
 		"dark": dark,
 		"solar": solar,
 		"window_warm": _emissive(Color(1.0, 0.78, 0.45), 3.0),
 		"window_cool": _emissive(Color(0.45, 0.8, 1.0), 3.0),
-		"beacon": _beacon_mat,
+		"beacon": beacon,
 	}
 
 

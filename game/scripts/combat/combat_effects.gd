@@ -3,8 +3,8 @@ extends Node3D
 ## Pooled visual effects: spark streaks and glows (one MultiMesh each) and scorch decals.
 ## Purely cosmetic; nothing here allocates nodes during play.
 
-const MAX_SPARKS := 384
-const MAX_GLOWS := 64
+const MAX_SPARKS := 512
+const MAX_GLOWS := 128
 const MAX_SCORCHES := 32
 const STREAK_SHADER := preload("res://shaders/streak.gdshader")
 const GLOW_SHADER := preload("res://shaders/glow_batch.gdshader")
@@ -95,6 +95,14 @@ func impact(point: Vector3, normal: Vector3, velocity: Vector3, color: Color) ->
 		add_spark(point, velocity + dir * randf_range(15.0, 60.0), color * 4.0, randf_range(0.15, 0.45))
 
 
+## A hit that a shield swallowed: a cool, soft flash and a few sparks sliding off.
+func shield_impact(point: Vector3, normal: Vector3, velocity: Vector3) -> void:
+	add_glow(point + normal * 0.4, velocity, Color(0.35, 0.7, 1.0) * 2.4, 5.5, 0.22)
+	for i in 4:
+		var dir := (normal * 0.4 + _random_unit()).normalized()
+		add_spark(point, velocity + dir * randf_range(12.0, 40.0), Color(0.4, 0.75, 1.0) * 3.0, randf_range(0.12, 0.3))
+
+
 func plasma_burst(point: Vector3, normal: Vector3, velocity: Vector3, color: Color, power: float) -> void:
 	var p := point + normal * 0.5
 	add_glow(p, velocity, Color(0.85, 1.0, 0.95) * 6.0, 26.0 * power, 0.16)
@@ -107,15 +115,16 @@ func plasma_burst(point: Vector3, normal: Vector3, velocity: Vector3, color: Col
 		add_spark(p, velocity + dir * randf_range(25.0, 110.0), color.lerp(Color.WHITE, 0.3) * 4.0, randf_range(0.25, 0.8))
 
 
-func explosion(point: Vector3, velocity: Vector3) -> void:
-	add_glow(point, velocity, Color(1.0, 0.9, 0.75) * 7.0, 42.0, 0.22)
+## `size` 1 = a drone; about hull length / 10 for ships.
+func explosion(point: Vector3, velocity: Vector3, size := 1.0) -> void:
+	add_glow(point, velocity, Color(1.0, 0.9, 0.75) * 7.0, 42.0 * size, 0.22 * sqrt(size))
 	for i in 7:
 		var tint := Color(1.0, randf_range(0.3, 0.55), 0.12) * randf_range(1.0, 2.2)
-		add_glow(point + _random_unit() * 3.5, velocity + _random_unit() * randf_range(3.0, 12.0),
-			tint * 1.6, randf_range(13.0, 24.0), randf_range(0.6, 1.4))
+		add_glow(point + _random_unit() * 3.5 * size, velocity + _random_unit() * randf_range(3.0, 12.0) * size,
+			tint * 1.6, randf_range(13.0, 24.0) * size, randf_range(0.6, 1.4) * sqrt(size))
 	for i in 70:
-		add_spark(point, velocity + _random_unit() * randf_range(20.0, 120.0),
-			Color(1.0, randf_range(0.45, 0.8), 0.25) * 4.0, randf_range(0.4, 1.4))
+		add_spark(point, velocity + _random_unit() * randf_range(20.0, 120.0) * sqrt(size),
+			Color(1.0, randf_range(0.45, 0.8), 0.25) * 4.0, randf_range(0.4, 1.4) * sqrt(size))
 
 
 func scorch(point: Vector3, normal: Vector3, size: float = 1.0) -> void:
@@ -126,6 +135,14 @@ func scorch(point: Vector3, normal: Vector3, size: float = 1.0) -> void:
 	decal.global_transform = Transform3D(basis, point)
 	decal.size = Vector3(2.4, 1.6, 2.4) * size
 	decal.visible = true
+
+
+## Forgets everything on screen, e.g. when the sector around it is replaced.
+func clear() -> void:
+	_spark_count = 0
+	_glow_count = 0
+	for decal in _scorches:
+		decal.visible = false
 
 
 func add_spark(pos: Vector3, vel: Vector3, color: Color, life: float) -> void:

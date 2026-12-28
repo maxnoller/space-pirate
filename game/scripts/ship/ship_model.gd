@@ -11,6 +11,10 @@ signal model_loaded(is_placeholder: bool)
 
 @export_file("*.glb", "*.gltf") var model_path: String = "res://assets/ships/marlin/marlin.glb"
 @export var force_placeholder: bool = false
+@export var ship_class: StringName = &"marlin"
+## Use the merged mesh every ship of the class shares (ShipHull) instead of an own copy of the
+## model. Right for everything but the ship the player sits in.
+@export var shared := false
 
 var is_placeholder := true
 var visual_root: Node3D
@@ -19,22 +23,27 @@ var thruster_main: Node3D
 var gun_muzzle: Node3D
 var canopy: Node3D
 
+var _bounds := AABB()
 var _engine_glow: Array[BaseMaterial3D] = []
 var _engine_glow_energy := PackedFloat32Array()
 
 
 func _ready() -> void:
+	if shared:
+		_build_shared()
+		return
 	var root: Node3D = null
 	if not force_placeholder:
-		root = _try_load_model(model_path)
+		root = load_model(model_path)
 	is_placeholder = root == null
 	if root == null:
-		root = PlaceholderShipBuilder.build()
+		root = PlaceholderShipBuilder.build_class(ship_class)
 	visual_root = root
 	add_child(root)
 	_strip_cameras_and_lights(root)
 
 	var aabb := compute_local_aabb()
+	_bounds = aabb
 	cockpit_eye = _find_or_create("Cockpit_Eye",
 		Vector3(0.0, aabb.end.y - aabb.size.y * 0.25, aabb.position.z + aabb.size.z * 0.35))
 	thruster_main = _find_or_create("Thruster_Main", Vector3(0.0, aabb.get_center().y, aabb.end.z))
@@ -50,6 +59,44 @@ func _ready() -> void:
 	model_loaded.emit(is_placeholder)
 
 
+func _build_shared() -> void:
+	var hull := ShipHull.of(ship_class)
+	is_placeholder = hull.is_placeholder
+	_bounds = hull.bounds
+	visual_root = Node3D.new()
+	visual_root.name = "SharedHull"
+	add_child(visual_root)
+	var mi := MeshInstance3D.new()
+	mi.name = "Hull"
+	mi.mesh = hull.mesh
+	visual_root.add_child(mi)
+	for marker_name in hull.markers:
+		var marker := Marker3D.new()
+		marker.name = marker_name
+		marker.transform = hull.markers[marker_name]
+		visual_root.add_child(marker)
+	cockpit_eye = _find_or_create("Cockpit_Eye", Vector3(0.0, _bounds.end.y, _bounds.position.z * 0.5))
+	thruster_main = _find_or_create("Thruster_Main", Vector3(0.0, _bounds.get_center().y, _bounds.end.z))
+	gun_muzzle = _find_or_create("Gun_Muzzle", Vector3(0.0, _bounds.position.y * 0.5, _bounds.position.z))
+	model_loaded.emit(is_placeholder)
+
+
+## Bounds of the hull in ship space, measured once at load.
+func get_bounds() -> AABB:
+	return _bounds
+
+
+## Gun_Muzzle_L/R... for the primary guns when the model has them, else the nose muzzle.
+func get_gun_muzzles(nose_only := false) -> Array[Node3D]:
+	var out: Array[Node3D] = []
+	if not nose_only and visual_root != null:
+		for node in visual_root.find_children("Gun_Muzzle_*", "Node3D", true, false):
+			out.append(node as Node3D)
+	if out.is_empty():
+		out.append(gun_muzzle)
+	return out
+
+
 ## Imported alpha-blended materials ("alpha + depth pre-pass", sometimes with alpha
 ## to coverage) put a screen-door pattern over everything seen through the canopy from
 ## inside. Replace them with a plain alpha-blended glass that keeps the authored tint.
@@ -58,20 +105,24 @@ func _fix_glass(mi: MeshInstance3D) -> void:
 		var mat := mi.get_active_material(i) as BaseMaterial3D
 		if mat == null or mat.transparency == BaseMaterial3D.TRANSPARENCY_DISABLED:
 			continue
-		var glass := StandardMaterial3D.new()
-		glass.resource_name = mat.resource_name
-		# Keep the authored tint and opacity, but darken the diffuse part so sunlight makes
-		# the glass reflective instead of milky.
-		var tint := mat.albedo_color
-		glass.albedo_color = Color(tint.r * 0.3, tint.g * 0.3, tint.b * 0.3, tint.a)
-		glass.disable_receive_shadows = true  # avoids shadow acne on the curved glass
-		glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		glass.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-		glass.cull_mode = BaseMaterial3D.CULL_DISABLED
-		glass.metallic = 0.0
-		glass.roughness = 0.05
-		glass.metallic_specular = 0.6
-		mi.set_surface_override_material(i, glass)
+		mi.set_surface_override_material(i, make_glass(mat))
+
+
+static func make_glass(mat: BaseMaterial3D) -> StandardMaterial3D:
+	var glass := StandardMaterial3D.new()
+	glass.resource_name = mat.resource_name
+	# Keep the authored tint and opacity, but darken the diffuse part so sunlight makes
+	# the glass reflective instead of milky.
+	var tint := mat.albedo_color
+	glass.albedo_color = Color(tint.r * 0.3, tint.g * 0.3, tint.b * 0.3, tint.a)
+	glass.disable_receive_shadows = true  # avoids shadow acne on the curved glass
+	glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	glass.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	glass.cull_mode = BaseMaterial3D.CULL_DISABLED
+	glass.metallic = 0.0
+	glass.roughness = 0.05
+	glass.metallic_specular = 0.6
+	return glass
 
 
 ## Gives this ship its own copy of the nozzle glow so it can follow the throttle.
@@ -122,7 +173,7 @@ func marker_local_position(marker: Node3D) -> Vector3:
 	return global_transform.affine_inverse() * marker.global_position
 
 
-static func _try_load_model(path: String) -> Node3D:
+static func load_model(path: String) -> Node3D:
 	if path.is_empty():
 		return null
 	if ResourceLoader.exists(path):

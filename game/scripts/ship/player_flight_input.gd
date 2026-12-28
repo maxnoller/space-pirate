@@ -22,6 +22,9 @@ var ship: ShipController
 ## Virtual stick position, unit disc, screen orientation (x right, y down).
 var virtual_stick := Vector2.ZERO
 
+## False while docked, dead or in a screen: the ship gets neutral commands.
+var enabled := true
+
 var scripted := false
 var scripted_translation := Vector3.ZERO
 var scripted_stick := Vector2.ZERO
@@ -56,7 +59,7 @@ func is_free_looking() -> bool:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if scripted or ship == null:
+	if scripted or ship == null or not enabled:
 		return
 	if event is InputEventMouseMotion:
 		if is_mouse_captured() and not is_free_looking():
@@ -82,6 +85,12 @@ func _physics_process(delta: float) -> void:
 	if ship == null:
 		return
 	var cmd := ship.command
+	if not enabled:
+		cmd.reset()
+		virtual_stick = Vector2.ZERO
+		_roll_smoothed = 0.0
+		_fire_blocked = true
+		return
 	var roll := 0.0
 	if scripted:
 		cmd.translation = scripted_translation

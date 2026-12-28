@@ -39,9 +39,18 @@ func set_mote_count(new_count: int) -> void:
 	mesh = _build_mesh(count)
 
 
+func set_ship(ship: ShipController) -> void:
+	_ship = ship
+
+
+## 0..1: fades the motes out, for speeds at which they would only flicker (travel drive).
+func set_fade(amount: float) -> void:
+	_mat.set_shader_parameter("intensity", 0.9 * (1.0 - amount))
+
+
 func _process(_delta: float) -> void:
 	if _ship != null:
-		_mat.set_shader_parameter("velocity", _ship.get_linear_velocity_interpolated())
+		_mat.set_shader_parameter("velocity", _ship.get_linear_velocity_interpolated().limit_length(450.0))
 
 
 func _build_mesh(mote_count: int) -> ArrayMesh:

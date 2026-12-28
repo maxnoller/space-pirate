@@ -1,6 +1,7 @@
 class_name DroneRange
 extends Node3D
-## Practice range: a handful of target drones patrolling around this node.
+## Practice range: a handful of target drones patrolling around this node, away from the traffic
+## of the player's first sector (SectorView.TRAINING_SPOT).
 ## Keep its area free of rocks with an AsteroidField clear zone.
 
 var effects: CombatEffects
@@ -33,3 +34,20 @@ func set_effects(value: CombatEffects) -> void:
 	effects = value
 	for drone in drones:
 		drone.effects = value
+
+
+## The range only exists in one sector; elsewhere its drones are taken out of the world.
+func set_active(active: bool) -> void:
+	for drone in drones:
+		if active and drone.get_parent() == null:
+			add_child(drone)
+			drone.reset_physics_interpolation()
+		elif not active and drone.get_parent() != null:
+			remove_child(drone)
+
+
+func _exit_tree() -> void:
+	if is_queued_for_deletion() or get_parent() != null and get_parent().is_queued_for_deletion():
+		for drone in drones:
+			if drone.get_parent() == null:
+				drone.queue_free()

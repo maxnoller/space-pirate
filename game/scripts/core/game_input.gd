@@ -33,6 +33,7 @@ const ZOOM_OUT := &"zoom_out"
 const TOGGLE_MOUSE_CAPTURE := &"toggle_mouse_capture"
 const TRAVEL_DRIVE := &"travel_drive"
 const DOCK := &"dock"
+const AUTOPILOT := &"autopilot"
 const OPEN_MAP := &"open_map"
 const OPEN_COMPANY := &"open_company"
 const OPEN_MISSIONS := &"open_missions"
@@ -70,6 +71,7 @@ static func register_defaults() -> void:
 	_bind(TOGGLE_MOUSE_CAPTURE, [_key(KEY_ESCAPE, true)])
 	_bind(TRAVEL_DRIVE, [_key(KEY_J)])
 	_bind(DOCK, [_key(KEY_F)])
+	_bind(AUTOPILOT, [_key(KEY_P, true)])
 	_bind(OPEN_MAP, [_key(KEY_M, true)])
 	_bind(OPEN_COMPANY, [_key(KEY_K, true)])
 	_bind(OPEN_MISSIONS, [_key(KEY_L, true)])
