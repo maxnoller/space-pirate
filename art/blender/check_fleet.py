@@ -32,7 +32,7 @@ MODELS = {
     "factory": ("stations/factory", (300, 950), 60000, {}),
     "shipyard": ("stations/shipyard", (300, 950), 60000, {}),
     "trade_hub": ("stations/trade_hub", (300, 950), 60000, {"Spin_": 1}),
-    "gate": ("stations/gate", (300, 480), 25000, {"Gate_Portal": 1}),
+    "gate": ("stations/gate", (300, 520), 25000, {"Gate_Portal": 1}),
 }
 # free box in dock space (Godot axes): half width, half height, behind the marker, ahead of it
 DOCK_CLEAR = {"S": (13.0, 7.0, 14.0, 250.0), "M": (26.0, 14.0, 30.0, 500.0)}

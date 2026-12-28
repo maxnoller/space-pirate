@@ -396,7 +396,7 @@ def solar(res, seed=5):
     g = np.random.default_rng(seed)
     cv = np.kron(g.random((12, 12)), np.ones((res // 12 + 1, res // 12 + 1)))[:res, :res].astype(np.float32)
     mv = np.kron(g.random((3, 3)), np.ones((res // 3 + 1, res // 3 + 1)))[:res, :res].astype(np.float32)
-    cell = np.stack([0.050 + 0.035 * cv, 0.085 + 0.060 * cv + 0.03 * mv, 0.235 + 0.15 * cv + 0.06 * mv], -1)
+    cell = np.stack([0.085 + 0.045 * cv, 0.17 + 0.075 * cv + 0.04 * mv, 0.40 + 0.17 * cv + 0.07 * mv], -1)
     cell *= (0.92 + 0.08 * fing)[..., None]
     col = cell * (1 - 0.6 * gap[..., None])
     b = (bus * 0.5)[..., None]
@@ -405,7 +405,7 @@ def solar(res, seed=5):
     dust = pfbm(res, 6, 6, 5, seed + 9)
     col = col * (1 - 0.10 * dust[..., None]) + 0.10 * dust[..., None] * np.array([0.35, 0.32, 0.28])
     rough = 0.20 + 0.16 * dust + 0.30 * frame + 0.1 * gap
-    orm = np.stack([1 - 0.3 * gap, rough, 0.55 + 0.25 * frame], -1)
+    orm = np.stack([1 - 0.3 * gap, rough, 0.35 + 0.35 * frame], -1)
     h = (0.05 * frame - 0.012 * gap + 0.004 * cv).astype(np.float32)
     return {"color": np.clip(col, 0, 1).astype(np.float32), "orm": orm.astype(np.float32), "normal": normal(h, d)}
 
@@ -415,11 +415,11 @@ def solar(res, seed=5):
 ROWS = {"win_warm": (0, 64), "win_cool": (64, 64), "win_deck": (128, 128), "win_big": (256, 64), "strip": (320, 32),
         "dash": (352, 32), "green": (384, 128), "furnace": (512, 128), "portal": (640, 64), "screens": (704, 128),
         "bay": (832, 64), "swatch": (960, 64)}
-SWATCHES = ["red", "green", "white", "amber", "blue", "warm", "cyan", "dark", "orange", "magenta", "dimwarm", "dimblue"]
+SWATCHES = ["red", "green", "white", "amber", "blue", "warm", "cyan", "dark", "orange", "magenta", "dimwarm", "dimblue", "softcyan", "softwarm"]
 SWATCH_COL = {"red": (1.0, 0.03, 0.02), "green": (0.03, 1.0, 0.16), "white": (1.0, 0.96, 0.9), "amber": (1.0, 0.5, 0.06),
               "blue": (0.12, 0.45, 1.0), "warm": (0.9, 0.62, 0.32), "cyan": (0.12, 0.85, 1.0), "dark": (0, 0, 0),
               "orange": (1.0, 0.26, 0.03), "magenta": (0.8, 0.10, 0.75), "dimwarm": (0.22, 0.13, 0.05),
-              "dimblue": (0.03, 0.09, 0.2)}
+              "dimblue": (0.03, 0.09, 0.2), "softcyan": (0.05, 0.36, 0.46), "softwarm": (0.42, 0.28, 0.14)}
 ATLAS = 1024
 
 
@@ -471,7 +471,7 @@ def lights():
         return slice(a, a + h), (y[a:a + h] - a + 0.5) / h
     s, v = row("strip")
     band = smooth(0.18, 0.30, v) * smooth(0.82, 0.70, v) * (np.mod(x, 128) > 6)
-    em[s] = band[..., None] * np.array((1.0, 0.95, 0.86))
+    em[s] = band[..., None] * np.array((1.0, 0.95, 0.86)) * 0.5
     s, v = row("dash")
     band = smooth(0.2, 0.3, v) * smooth(0.8, 0.7, v) * (np.mod(x, 64) < 34)
     em[s] = band[..., None] * np.array((1.0, 0.5, 0.06))
@@ -486,8 +486,8 @@ def lights():
     lamp = groove(shelf - 0.92, 0.05) * (np.mod(x, 32) > 3)
     plants = smooth(0.78, 0.40, shelf - 0.35 * (leaf - 0.5)) * smooth(0.02, 0.12, shelf)
     glow = 0.35 + 0.65 * smooth(0.0, 0.9, shelf)
-    em[s] = (plants * glow * (0.25 + 0.95 * leaf))[..., None] * np.array((0.16, 0.62, 0.11)) \
-        + lamp[..., None] * np.array((1.0, 0.72, 0.92)) + 0.02 * np.array((0.8, 0.5, 0.9))
+    em[s] = (plants * glow * (0.12 + 1.0 * leaf))[..., None] * np.array((0.09, 0.50, 0.06)) \
+        + lamp[..., None] * np.array((0.75, 0.42, 0.68)) + 0.02 * np.array((0.8, 0.5, 0.9))
     em[s] *= (np.mod(x, 128) > 5)[..., None]
     base[s] = 0.03
     s, v = row("furnace")
@@ -495,7 +495,7 @@ def lights():
     heat = np.clip(a * 1.5 - 0.15, 0, 1) * smooth(0, 0.12, v) * smooth(1, 0.88, v)
     bars = (np.mod(x, 64) > 9)
     heat = heat * bars
-    em[s] = np.stack([np.clip(heat * 1.5, 0, 1), heat ** 1.8 * 0.62, heat ** 4 * 0.28], -1)
+    em[s] = np.stack([np.clip(heat * 1.2, 0, 1), heat ** 1.8 * 0.44, heat ** 4 * 0.16], -1)
     s, v = row("portal")
     p = np.mod(x, 256) / 256
     core = groove(v - 0.5, 0.16) * smooth(0.02, 0.05, p) * smooth(0.98, 0.95, p)
@@ -504,7 +504,7 @@ def lights():
     s, v = row("bay")       # hangar back wall: bright doors between dark frames
     door = (np.mod(x, 128) > 14) & (np.mod(x, 128) < 114)
     slat = 0.7 + 0.3 * (np.mod(v * 10, 1.0) > 0.3)
-    em[s] = (door * slat * smooth(0.05, 0.12, v) * smooth(0.95, 0.85, v) * 0.6)[..., None] * np.array((1.0, 0.72, 0.42))
+    em[s] = (door * slat * smooth(0.05, 0.12, v) * smooth(0.95, 0.85, v) * 0.32)[..., None] * np.array((1.0, 0.72, 0.42))
     base[s] = 0.12
     # cockpit screens: 8 pages of 128 px
     a0, h0 = ROWS["screens"]

@@ -142,8 +142,9 @@ def radiator(m, root, out, along, w, h, tint=WHITE, ribs=6, thick=0.10, mat=META
     if q.determinant() < 0:
         q = Matrix((-a, o, n)).transposed()
     with m.at(root, q):
-        m.prism([(-w / 2, 0), (w / 2, 0), (w / 2, h * 0.8), (w * 0.36, h), (-w * 0.36, h), (-w / 2, h * 0.8)],
-                -thick / 2, thick / 2, "Z", 0.02, mat, tint)
+        with m.plain():
+            m.prism([(-w / 2, 0), (w / 2, 0), (w / 2, h * 0.8), (w * 0.36, h), (-w * 0.36, h), (-w / 2, h * 0.8)],
+                    -thick / 2, thick / 2, "Z", 0.02, mat, tint)
         for i in range(ribs):
             y = h * (i + 0.7) / (ribs + 0.4)
             ww = w * (0.94 if y < h * 0.78 else 0.74)

@@ -26,7 +26,7 @@ LIGHTS, GLASS, GLOW = "Lights", "Canopy_Glass", "Engine_Glow"
 
 NODES = []      # MB instances in creation order
 MARKERS = []    # (name, matrix, props, parent)
-COLS = []       # (name, verts, faces)
+COLS = []       # (name, verts, faces, parent node name or None)
 
 
 def reset(seed=1):
@@ -71,6 +71,7 @@ class MB:
         self.matrix = Matrix.Translation(Vector(origin)) @ (rot.to_4x4() if rot is not None else Matrix.Identity(4))
         self.M = Matrix.Identity(4)
         self.uv_scale = uv_scale
+        self._plain = False
         self.v, self.f, self.uv, self.m, self.c, self.sm = [], [], [], [], [], []
         NODES.append(self)
 
@@ -88,6 +89,13 @@ class MB:
         yield self
         self.M = old
 
+    @contextlib.contextmanager
+    def plain(self):
+        """Solids made inside use a featureless panel of the texture (radiators, blades): no greeble noise."""
+        self._plain = True
+        yield self
+        self._plain = False
+
     # ---- low level
     def emit(self, verts, faces, uvs=None, mat=PAINT, tint=WHITE, smooth=True, mats=None):
         """verts in the local frame, outward-wound faces, optional per-corner uvs (0..1 space)."""
@@ -96,12 +104,21 @@ class MB:
         self.v += [self.M @ Vector(p) for p in verts]
         off = (random.random(), random.random())
         k = self.uv_scale / METERS.get(mat, 10.0)
+        if self._plain and mat in PLAIN:
+            vs = [Vector(p) for p in verts]
+            c = sum(vs, Vector()) / len(vs)
+            ext = max((p - c).length for p in vs)
+            pu, pv, ps = PLAIN[mat]
+            verts, k, off = vs, ps / (2 * ext), (pu, pv)
+            self._shift = c
+        else:
+            self._shift = Vector()
         for fi, f in enumerate(faces):
             fmat = mats[fi] if mats else mat
             if uvs is not None and uvs[fi] is not None:
                 uv = list(uvs[fi])
             elif isinstance(fmat, str) and fmat in METERS:
-                uv = self._box_uv([verts[i] for i in f], self.uv_scale / METERS[fmat] if mats else k, off)
+                uv = self._box_uv([Vector(verts[i]) - self._shift for i in f], self.uv_scale / METERS[fmat] if mats else k, off)
             else:
                 uv = [(0.0, 0.0)] * len(f)
             idx = [base + i for i in f]
@@ -489,14 +506,14 @@ def marker(name, pos, direction=(0, 1, 0), props=None, parent=None):
     MARKERS.append((name, m, props or {}, parent))
 
 
-def col_box(name, c, s, rot=None):
+def col_box(name, c, s, rot=None, parent=None):
     x, y, z = (q / 2 for q in s)
     r = rot.to_3x3() if rot is not None else Matrix.Identity(3)
     v = [Vector(c) + r @ Vector((a * x, b * y, d * z)) for d in (-1, 1) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
-    COLS.append((name, v, [(3, 2, 1, 0), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]))
+    COLS.append((name, v, [(3, 2, 1, 0), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)], parent))
 
 
-def col_hull(name, pts):
+def col_hull(name, pts, parent=None):
     bm = bmesh.new()
     for p in pts:
         bm.verts.new(p)
@@ -504,7 +521,7 @@ def col_hull(name, pts):
     junk = [g for g in r["geom_interior"] + r["geom_unused"] if isinstance(g, bmesh.types.BMVert)]
     bmesh.ops.delete(bm, geom=list(set(junk)), context="VERTS")
     bm.verts.index_update()
-    COLS.append((name, [v.co.copy() for v in bm.verts], [[v.index for v in f.verts] for f in bm.faces]))
+    COLS.append((name, [v.co.copy() for v in bm.verts], [[v.index for v in f.verts] for f in bm.faces], parent))
     bm.free()
 
 
@@ -515,6 +532,16 @@ def col_cyl(name, p0, p1, r, n=10, r1=None):
     k = 1 / math.cos(math.pi / n)
     col_hull(name, [p + q @ Vector((rr * k * math.cos(TAU * i / n), rr * k * math.sin(TAU * i / n), 0))
                     for p, rr in ((p0, r), (p1, r1)) for i in range(n)])
+
+
+def transform_all(rot):
+    """Turn the finished model (root nodes, markers, collision) about the origin."""
+    r = rot.to_4x4()
+    for node in NODES:
+        if node.parent is None:
+            node.matrix = r @ node.matrix
+    MARKERS[:] = [(n, r @ m, p, q) for n, m, p, q in MARKERS]
+    COLS[:] = [(n, [r @ Vector(p) for p in v], f, q) for n, v, f, q in COLS]
 
 
 # ---------------------------------------------------------------------------- finishing
@@ -652,13 +679,18 @@ def to_objects(ao=None):
         else:
             e.matrix_local = m
         objs[name] = e
-    for name, v, f in COLS:
+    for name, v, f, parent in COLS:
+        if parent:
+            inv = objs[parent].matrix_world.inverted()
+            v = [inv @ Vector(p) for p in v]
         assert name not in objs, name
         me = bpy.data.meshes.new(name)
         me.from_pydata([tuple(p) for p in v], [], f)
         me.materials.append(bpy.data.materials["Collision"])
         ob = bpy.data.objects.new(name, me)
         bpy.context.scene.collection.objects.link(ob)
+        if parent:
+            ob.parent = objs[parent]
         objs[name] = ob
     return objs
 
