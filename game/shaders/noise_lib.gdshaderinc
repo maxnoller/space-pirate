@@ -42,3 +42,35 @@ float fbm(vec3 p, int octaves) {
 	}
 	return v / norm;
 }
+
+// Gradient noise in about [-1, 1]. Smoother than value_noise (no blocky blobs), for soft clouds.
+float gradient_noise(vec3 p) {
+	vec3 i = floor(p);
+	vec3 f = fract(p);
+	vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+	float n[8];
+	for (int c = 0; c < 8; c++) {
+		vec3 o = vec3(float(c & 1), float((c >> 1) & 1), float(c >> 2));
+		n[c] = dot(hash33(i + o) * 2.0 - 1.0, f - o);
+	}
+	return 1.2 * mix(
+		mix(mix(n[0], n[1], u.x), mix(n[2], n[3], u.x), u.y),
+		mix(mix(n[4], n[5], u.x), mix(n[6], n[7], u.x), u.y),
+		u.z);
+}
+
+// Every octave is rotated, which hides the noise lattice.
+float gradient_fbm(vec3 p, int octaves) {
+	const mat3 turn = mat3(vec3(0.0, 0.8, 0.6), vec3(-0.8, 0.36, -0.48), vec3(-0.6, -0.48, 0.64));
+	float v = 0.0;
+	float a = 0.5;
+	float norm = 0.0;
+	p = turn * p;
+	for (int i = 0; i < octaves; i++) {
+		v += a * gradient_noise(p);
+		norm += a;
+		p = turn * p * 2.03 + vec3(11.7, 9.2, 3.1);
+		a *= 0.5;
+	}
+	return v / norm;
+}
