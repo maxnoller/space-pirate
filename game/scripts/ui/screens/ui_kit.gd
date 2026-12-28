@@ -35,6 +35,21 @@ static func button(content: String, on_press: Callable, variation: StringName = 
 	return b
 
 
+## A quiet left-aligned line that leads somewhere, for lists of places.
+static func link(content: String, on_press: Callable) -> Button:
+	var b := button(content, on_press, UiTheme.FLAT)
+	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	return b
+
+
+## Lets the value of a fact() take several lines instead of being cut.
+static func wrap(value: Label) -> Label:
+	value.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
+	value.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	(value.get_parent().get_child(0) as Label).size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	return value
+
+
 static func vbox(gap := 8) -> VBoxContainer:
 	var b := VBoxContainer.new()
 	b.add_theme_constant_override("separation", gap)

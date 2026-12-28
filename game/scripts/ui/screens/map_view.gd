@@ -60,6 +60,9 @@ var _pad_cursor := false
 var _routes: Array[Dictionary] = []  # {path, color}
 var _routes_age := INF
 var _taken: Array[Rect2] = []
+## Where buttons lie on top of the map: no label goes there.
+var keep_clear := Rect2()
+var _ship_labels: Array[Rect2] = []
 var _points := PackedVector2Array()
 var _colors := PackedColorArray()
 var _indices := PackedInt32Array()
@@ -155,7 +158,8 @@ func show_galaxy(instant := false) -> void:
 
 
 func show_sector(sector_id: int, instant := false) -> void:
-	_fly_to(_sector_point(sim.sectors[sector_id]), size.y * 0.46 / _disc, instant)
+	# The title stands above the disc and needs its own room.
+	_fly_to(_sector_point(sim.sectors[sector_id]), (size.y * 0.5 - 42.0) / _disc, instant)
 
 
 func show_place(sector_id: int, pos: Vector3, instant := false) -> void:
@@ -474,6 +478,7 @@ func _draw_static() -> void:
 	if sim == null:
 		return
 	_taken.clear()
+	_taken.append(keep_clear)
 	var r := sector_radius_px()
 	var view := Rect2(Vector2.ZERO, size).grow(r)
 	for sector: SectorState in sim.sectors.values():
@@ -692,6 +697,7 @@ func _draw_ships() -> void:
 	var tints: Dictionary[StringName, Color] = {}
 	var any_filter := filter_faction != &"" or filter_role != &"" or not show_ships or _known.values().has(false)
 	var used := 0
+	_ship_labels.clear()
 	for ship: ShipState in sim.ships.values():
 		var sector_id := ship.sector_id
 		if ship.docked_at >= 0 or not origins.has(sector_id) or ship.id == sim.player_ship_id:
@@ -741,14 +747,33 @@ func _draw_ships() -> void:
 		_colors[used + 2] = color
 		used += 3
 		if names or (own and r > LOD_NAMES):
-			_live.draw_string(get_theme_default_font(), p + Vector2(m + 6.0, 4.0), ship.name, HORIZONTAL_ALIGNMENT_LEFT, -1,
-				ScreenTheme.FONT_SMALL, UiTheme.ACCENT if own else Color(UiTheme.TEXT_DIM, 0.8))
+			_ship_label(p, m + 6.0, ship.name, UiTheme.ACCENT if own else Color(UiTheme.TEXT_DIM, 0.8))
 	if used == 0:
 		return
 	while _indices.size() < _points.size():
 		_indices.append(_indices.size())
 	RenderingServer.canvas_item_add_triangle_array(_live.get_canvas_item(), _indices.slice(0, used), _points.slice(0, used),
 		_colors.slice(0, used))
+
+
+## A ship's name goes where no other name stands, or is left out: hovering still shows it.
+func _ship_label(p: Vector2, gap: float, content: String, color: Color) -> void:
+	var font := get_theme_default_font()
+	var extent := Vector2(font.get_string_size(content, HORIZONTAL_ALIGNMENT_LEFT, -1, ScreenTheme.FONT_SMALL).x, 15.0)
+	for spot: Vector2 in [p + Vector2(gap, -7.0), p + Vector2(-gap - extent.x, -7.0), p + Vector2(-extent.x * 0.5, -gap - 15.0), p + Vector2(-extent.x * 0.5, gap)]:
+		var rect := Rect2(spot, extent)
+		var free := true
+		for list: Array[Rect2] in [_taken, _ship_labels]:
+			for other in list:
+				if other.intersects(rect):
+					free = false
+					break
+			if not free:
+				break
+		if free:
+			_ship_labels.append(rect)
+			_live.draw_string(font, spot + Vector2(0, 12), content, HORIZONTAL_ALIGNMENT_LEFT, -1, ScreenTheme.FONT_SMALL, color)
+			return
 
 
 func _is_blunt(ship_class: StringName) -> bool:
@@ -876,6 +901,8 @@ func _draw_placing() -> void:
 		_live.draw_rect(Rect2(chosen - Vector2(7, 7), Vector2(14, 14)), UiTheme.ACCENT)
 		_live.draw_arc(chosen, 16.0, 0.0, TAU, 32, UiTheme.ACCENT, 1.5, true)
 	var at := size * 0.5 if _pad_cursor else _mouse
+	if not _pad_cursor and not get_global_rect().has_point(get_global_mouse_position()):
+		return
 	var place := place_at(at)
 	if place.is_empty():
 		_card(at + Vector2(14, 10), "Choose a place inside a sector", "")

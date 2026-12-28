@@ -13,6 +13,7 @@ var _ware: StringName = &""
 var _to: OptionButton
 var _name: Label
 var _hint: Label
+var _transfer := UiKit.vbox(8)
 var _amount_text: Label
 var _fly: Button
 var _sell: Button
@@ -48,7 +49,7 @@ func _init(screen: StationScreen) -> void:
 	_sell = UiKit.button("Sell ship", _sell_ship, UiTheme.DANGER)
 	right.add_child(_sell)
 	right.add_child(HSeparator.new())
-	right.add_child(UiKit.section("Move cargo to another ship"))
+	right.add_child(UiKit.section("Cargo"))
 	cargo.setup([{title = "Ware", width = 120, expand = 1.0}, {title = "Units", width = 70, right = true}, {title = "Space", width = 80, right = true}])
 	cargo.empty_text = "The hold is empty."
 	cargo.row_selected.connect(func(key: Variant) -> void:
@@ -56,18 +57,19 @@ func _init(screen: StationScreen) -> void:
 		amount.value = 0
 		refresh())
 	right.add_child(cargo)
+	right.add_child(_transfer)
 	var row := UiKit.hbox(8)
-	right.add_child(row)
+	_transfer.add_child(row)
 	row.add_child(UiKit.label("To", UiTheme.DIM))
 	_to = UiKit.option([], func(_id: Variant) -> void: refresh())
 	row.add_child(_to)
 	_amount_text = UiKit.label("")
-	right.add_child(_amount_text)
+	_transfer.add_child(_amount_text)
 	amount.step = 1
 	amount.value_changed.connect(func(_v: float) -> void: _update_amount())
-	right.add_child(amount)
+	_transfer.add_child(amount)
 	move_button = UiKit.button("Move", _move)
-	right.add_child(move_button)
+	_transfer.add_child(move_button)
 	_hint = UiKit.text("", ScreenTheme.SMALL)
 	right.add_child(_hint)
 
@@ -102,7 +104,7 @@ func refresh() -> void:
 			var volume := float(GameData.WARES[ware].volume) * int(ship.cargo[ware])
 			cargo_rows.append({key = ware, cells = [GameData.ware_name(ware), [UiKit.num(ship.cargo[ware]), ship.cargo[ware]], ["%s m³" % UiKit.num(volume), volume]]})
 	UiKit.set_options(_to, others)
-	_to.disabled = others.is_empty()
+	_transfer.visible = not others.is_empty()
 	cargo.set_rows(cargo_rows)
 	if not cargo.has_key(_ware):
 		_ware = ship.cargo.keys()[0] if ship != null and not ship.cargo.is_empty() else &""

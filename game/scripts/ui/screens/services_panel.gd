@@ -56,11 +56,15 @@ func refresh() -> void:
 		rows.append({key = p.id, cells = [p.name, [SimAdapter.skill_text(p.skill), p.skill], [UiKit.num(p.wage), p.wage], [UiKit.num(p.get("fee", 0)), p.get("fee", 0)]]})
 		if p.id == _pilot_id:
 			chosen = p
+	if chosen.is_empty() and not rows.is_empty():
+		_pilot_id = rows[0].key
+		chosen = SimAdapter.pilots_for_hire(sim)[0]
 	pilots.set_rows(rows)
+	pilots.select_silent(_pilot_id)
 	var ships: Array = []
 	for ship in sim.ships_of(&"player"):
 		if SimAdapter.pilot_needed(sim, ship):
-			ships.append([ship.id, "%s (%s)" % [ship.name, SimAdapter.location(sim, ship)]])
+			ships.append([ship.id, "%s, %s" % [ship.name, SimAdapter.location(sim, ship)]])
 	UiKit.set_options(_ship, ships)
 	_ship.disabled = ships.is_empty()
 	var why := ""
@@ -69,7 +73,7 @@ func refresh() -> void:
 	elif ships.is_empty():
 		why = "All your ships have a pilot. Buy a ship at a shipyard first."
 	elif chosen.is_empty():
-		why = "Choose a pilot."
+		why = "Nobody to hire here."
 	elif not _screen.is_docked_here():
 		why = "Dock here to hire someone."
 	elif int(chosen.get("fee", 0)) > sim.credits:

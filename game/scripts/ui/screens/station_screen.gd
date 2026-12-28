@@ -91,7 +91,6 @@ func _opened(args: Dictionary) -> void:
 	_show_page(args.get("page", &"market" if changed else _page))
 	if args.has("ware"):
 		_market.pick(args.ware)
-	manager.set_hint("Double click a row  Trade the maximum" if is_docked_here() else "Prices are live. Dock here to trade")
 
 
 func is_docked_here() -> bool:
@@ -108,6 +107,7 @@ func _show_page(id: StringName) -> void:
 	for other: StringName in _pages:
 		_pages[other].visible = other == id
 	UiKit.show_tab(_tabs, id)
+	manager.set_hint("Prices are live. Dock here to trade" if not is_docked_here() else "Double click a row  Trade the maximum" if id == &"market" else "")
 	refresh()
 
 

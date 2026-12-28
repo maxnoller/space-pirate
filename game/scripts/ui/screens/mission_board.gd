@@ -34,7 +34,7 @@ func _init(screen: GameScreen) -> void:
 	var left := UiKit.panel(self, 0, 10)
 	UiKit.expand(left.get_parent())
 	table.setup([{title = "Mission", width = 200, expand = 2.0}, {title = "Kind", width = 90, expand = 0.5}, {title = "For", width = 120, expand = 0.8},
-		{title = "Where", width = 120, expand = 0.9}, {title = "Time", width = 80, right = true}, {title = "Reward", width = 90, right = true}])
+		{title = "Where", width = 120, expand = 0.9}, {title = "Time", width = 100, right = true}, {title = "Reward", width = 90, right = true}])
 	table.row_selected.connect(func(key: Variant) -> void:
 		_id = key
 		_abandon_armed = false
@@ -114,6 +114,7 @@ func refresh() -> void:
 	var left := time_left(chosen)
 	_time.text = "No limit" if left < 0.0 else UiKit.duration(left)
 	_where.text = where(chosen)
+	_where.get_parent().visible = not _where.text.is_empty()
 	_offer.get_parent().visible = chosen.state == &"offered" and float(chosen.get("expires", 0.0)) > 0.0
 	_offer.text = UiKit.duration(float(chosen.get("expires", 0.0)) - sim.time)
 	_standing.get_parent().visible = float(chosen.get("rep", 0.0)) > 0.0 and chosen.get("faction", &"") != &""

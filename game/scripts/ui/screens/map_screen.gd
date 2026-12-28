@@ -30,7 +30,7 @@ func _build() -> void:
 	var row := UiKit.hbox(12)
 	row.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(row)
-	_build_left(UiKit.panel(row, 252, 8))
+	_build_left(UiKit.panel(row, 300, 8))
 	var well := PanelContainer.new()
 	well.theme_type_variation = UiTheme.WELL
 	var frame := UiTheme.box(Color(0.0, 0.004, 0.008, 0.5), ScreenTheme.HAIRLINE, 3, 1.0)
@@ -86,7 +86,7 @@ func _build_left(box: VBoxContainer) -> void:
 			view.set(pair[1], on)
 			view.refresh())
 		toggles.add_child(check)
-	_list.setup([{title = "Name", width = 120, expand = 1.0}, {title = "Where", width = 84, expand = 0.8}])
+	_list.setup([{title = "Name", width = 138, expand = 1.0}, {title = "Where", width = 114}])
 	_list.empty_text = "Nothing found."
 	_list.row_selected.connect(_on_list_picked)
 	_list.row_activated.connect(_on_list_picked)
@@ -100,6 +100,7 @@ func _build_view_buttons() -> void:
 	for side: String in ["left", "right", "top", "bottom"]:
 		margin.add_theme_constant_override("margin_" + side, 10)
 	view.add_child(margin)
+	view.keep_clear = Rect2(8, 8, 264, 36)
 	var column := UiKit.vbox()
 	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	margin.add_child(column)
@@ -319,7 +320,7 @@ func _info_ship(id: int) -> void:
 	_facts.add(_info, "Hull", func() -> Array: return [UiKit.percent(ship.hull), UiKit.health_color(ship.hull)])
 	_facts.add(_info, "Shield", func() -> String: return UiKit.percent(ship.shield))
 	if id != sim.player_ship_id:
-		_facts.add(_info, "Doing", func() -> String: return SimAdapter.task_text(sim, ship))
+		UiKit.wrap(_facts.add(_info, "Doing", func() -> String: return SimAdapter.task_text(sim, ship)))
 	var own := ship.owner == &"player"
 	if own:
 		_facts.add(_info, "Cargo", func() -> String: return "%s of %s m³" % [UiKit.num(GameData.cargo_volume(ship.cargo)), UiKit.num(ship.def().cargo)])
@@ -337,7 +338,7 @@ func _info_ship(id: int) -> void:
 			_orders.set_ship(id)
 			_info.add_child(UiKit.button("Open in fleet list", func() -> void: manager.open(&"company", {ship = id})))
 	else:
-		_facts.add(_info, "Order", func() -> String: return SimAdapter.current_order_text(sim, ship))
+		UiKit.wrap(_facts.add(_info, "Order", func() -> String: return SimAdapter.current_order_text(sim, ship)))
 		_facts.add(_info, "Attitude to you", func() -> Array:
 			return ["Hostile", UiTheme.bad()] if sim.is_hostile(ship.owner, &"player") else ["Peaceful", UiTheme.TEXT])
 	if id != sim.player_ship_id:
@@ -381,8 +382,8 @@ func _info_sector(sector: SectorState) -> void:
 	else:
 		_facts.add(_info, "Stations", func() -> String: return str(sim.stations_in_sector(sector.id).size()))
 		_facts.add(_info, "Ships", func() -> String: return str(sim.ships_in_sector(sector.id).size()))
-	_facts.add(_info, "Gates to", func() -> String:
-		return ", ".join(sector.gates.map(func(g: Dictionary) -> String: return SimAdapter.sector_name(sim, g.to))))
+	UiKit.wrap(_facts.add(_info, "Gates to", func() -> String:
+		return ", ".join(sector.gates.map(func(g: Dictionary) -> String: return SimAdapter.sector_name(sim, g.to)))))
 	_facts.add(_info, "Fields", func() -> String:
 		return ", ".join(sector.resources.map(func(f: Dictionary) -> String: return GameData.ware_name(f.ware))) if not sector.resources.is_empty() else "None")
 	_facts.add(_info, "Distance", func() -> String: return _distance_to(sector.id, Vector3.ZERO))

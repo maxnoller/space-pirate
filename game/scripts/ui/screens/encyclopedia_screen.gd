@@ -123,7 +123,8 @@ static func _stage(tier: int) -> String:
 
 func _head(title: String, sub: String, color := Color.TRANSPARENT) -> void:
 	_detail.add_child(UiKit.label(title, UiTheme.HEADING))
-	_detail.add_child(UiKit.label(sub, UiTheme.DIM, color))
+	if not sub.is_empty():
+		_detail.add_child(UiKit.label(sub, UiTheme.DIM, color))
 
 
 # --- Wares -----------------------------------------------------------------------------------
@@ -167,7 +168,7 @@ func _refresh_ware(id: StringName) -> void:
 			if (station.sells(id) if selling else station.buys(id)) and SimAdapter.sector_known(sim.sectors[station.sector_id]):
 				var units := station.units(id) if selling else int(station.capacity[id]) - station.units(id)
 				found.append({key = station.id, tip = "Double click to see this station", price = station.price(id),
-					cells = [[station.name, null, null, null, SimAdapter.faction_color(station.owner)], SimAdapter.sector_name(sim, station.sector_id), [UiKit.num(units), units], [str(station.price(id)), station.price(id)]]})
+					cells = [[station.name, null, null, null, SimAdapter.faction_color(station.owner)], SimAdapter.sector_name(sim, station.sector_id), [UiKit.num(units), units], [UiKit.num(station.price(id)), station.price(id)]]})
 		found.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.price < b.price if selling else a.price > b.price)
 		(_makers if selling else _users).set_rows(found.slice(0, 12))
 
@@ -192,8 +193,8 @@ func _build_ships(id: StringName) -> void:
 		if SimAdapter.is_shipyard(station) and SimAdapter.sector_known(sim.sectors[station.sector_id]) and not SimAdapter.is_hostile_station(sim, station):
 			if SimAdapter.ships_for_sale(sim, station).any(func(o: Dictionary) -> bool: return o.ship_class == id):
 				yards += 1
-				_detail.add_child(UiKit.button("%s, %s" % [station.name, SimAdapter.sector_name(sim, station.sector_id)],
-					func() -> void: manager.show_on_map({station = station.id}), UiTheme.FLAT))
+				_detail.add_child(UiKit.link("%s, %s" % [station.name, SimAdapter.sector_name(sim, station.sector_id)],
+					func() -> void: manager.show_on_map({station = station.id})))
 	if yards == 0:
 		_detail.add_child(UiKit.text("No shipyard you know sells it."))
 
@@ -213,14 +214,14 @@ func _build_stations(id: StringName) -> void:
 	for station: StationState in sim.stations.values():
 		if station.type == id and SimAdapter.sector_known(sim.sectors[station.sector_id]) and shown < 12:
 			shown += 1
-			_detail.add_child(UiKit.button("%s, %s" % [station.name, SimAdapter.sector_name(sim, station.sector_id)],
-				func() -> void: manager.show_on_map({station = station.id}), UiTheme.FLAT))
+			_detail.add_child(UiKit.link("%s, %s" % [station.name, SimAdapter.sector_name(sim, station.sector_id)],
+				func() -> void: manager.show_on_map({station = station.id})))
 	if shown == 0:
 		_detail.add_child(UiKit.text("None that you know of."))
 
 
 func _build_factions(id: StringName) -> void:
-	_head(SimAdapter.faction_name(id), "", SimAdapter.faction_color(id))
+	_head(SimAdapter.faction_name(id), "")
 	if GameData.FACTIONS[id].has("text"):
 		_detail.add_child(UiKit.text(GameData.FACTIONS[id].text, &""))
 	_facts.add(_detail, "Your standing", func() -> Array:
@@ -243,6 +244,6 @@ func _build_factions(id: StringName) -> void:
 	for sector: SectorState in sim.sectors.values():
 		if sector.owner == id:
 			owned += 1
-			_detail.add_child(UiKit.button(sector.name, func() -> void: manager.show_on_map({sector = sector.id}), UiTheme.FLAT))
+			_detail.add_child(UiKit.link(sector.name, func() -> void: manager.show_on_map({sector = sector.id})))
 	if owned == 0:
 		_detail.add_child(UiKit.text("They hold no sector."))

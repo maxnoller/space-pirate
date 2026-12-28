@@ -74,7 +74,7 @@ static func location(sim: GalaxySim, ship: ShipState) -> String:
 static func cargo_text(cargo: Dictionary) -> String:
 	var parts: PackedStringArray = []
 	for ware: StringName in cargo:
-		parts.append("%d %s" % [cargo[ware], GameData.ware_name(ware)])
+		parts.append("%s %s" % [UiKit.num(cargo[ware]), GameData.ware_name(ware)])
 	return ", ".join(parts) if not parts.is_empty() else "Empty"
 
 

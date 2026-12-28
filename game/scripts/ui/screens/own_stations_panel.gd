@@ -11,6 +11,8 @@ var _facts := LiveFacts.new()
 var _detail: VBoxContainer
 var _stock: DataTable
 var _budget: SpinBox
+var _chain_title := UiKit.section("Production")
+var _chain := ChainView.new()
 
 
 func _init(screen: GameScreen) -> void:
@@ -25,6 +27,8 @@ func _init(screen: GameScreen) -> void:
 	table.row_selected.connect(func(key: Variant) -> void: select(key))
 	table.row_activated.connect(func(key: Variant) -> void: _screen.manager.show_on_map({station = key}))
 	left.add_child(table)
+	left.add_child(_chain_title)
+	left.add_child(_chain)
 	_detail = UiKit.side(UiKit.panel(self, 380, 9))
 
 
@@ -51,6 +55,8 @@ func refresh() -> void:
 	if not table.has_key(_id):
 		_id = stations[0].id if not stations.is_empty() else -1
 	table.select_silent(_id)
+	_chain_title.visible = _id >= 0
+	_chain.visible = _id >= 0
 	_detail.get_parent().visible = _id >= 0
 	if _id >= 0:
 		_show_station(sim.stations[_id])
@@ -89,6 +95,8 @@ func _show_station(station: StationState) -> void:
 	var sim := Game.sim
 	if _built_for != station.id:
 		_built_for = station.id
+		_chain.show_type(station.type, station)
+		_chain_title.text = "Production of %s" % station.name
 		_facts.clear()
 		_budget = SpinBox.new()
 		UiKit.clear(_detail)
@@ -100,7 +108,7 @@ func _show_station(station: StationState) -> void:
 		row.add_child(UiKit.button("Station page", func() -> void: _screen.manager.open(&"station", {station = station.id, page = &"info"})))
 		_detail.add_child(UiKit.section("Stock and prices"))
 		_stock = DataTable.new()
-		_stock.setup([{title = "Ware", width = 120, expand = 1.0}, {title = "Trade", width = 56}, {title = "In store", width = 90, right = true}, {title = "Price", width = 60, right = true}])
+		_stock.setup([{title = "Ware", width = 120, expand = 1.0}, {title = "Trade", width = 56}, {title = "In store", width = 116, right = true}, {title = "Price", width = 60, right = true}])
 		_detail.add_child(_stock)
 		_detail.add_child(HSeparator.new())
 		_detail.add_child(UiKit.section("Money"))
@@ -133,6 +141,7 @@ func _show_station(station: StationState) -> void:
 		if not can_set:
 			_detail.add_child(UiKit.text(SimAdapter.MISSING, ScreenTheme.SMALL))
 	_facts.refresh()
+	_chain.queue_redraw()
 	var rows: Array[Dictionary] = []
 	var needs: Dictionary = SimAdapter.construction(station).get("needs", {})
 	for ware: StringName in station.capacity:
