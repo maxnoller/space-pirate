@@ -31,6 +31,11 @@ const FREE_LOOK := &"free_look"
 const ZOOM_IN := &"zoom_in"
 const ZOOM_OUT := &"zoom_out"
 const TOGGLE_MOUSE_CAPTURE := &"toggle_mouse_capture"
+const TRAVEL_DRIVE := &"travel_drive"
+const DOCK := &"dock"
+const OPEN_MAP := &"open_map"
+const OPEN_COMPANY := &"open_company"
+const OPEN_MISSIONS := &"open_missions"
 const TOGGLE_HELP := &"toggle_help"
 const TOGGLE_PERF := &"toggle_perf"
 const CYCLE_QUALITY := &"cycle_quality"
@@ -63,6 +68,11 @@ static func register_defaults() -> void:
 	_bind(ZOOM_IN, [_mouse(MOUSE_BUTTON_WHEEL_UP), _button(JOY_BUTTON_DPAD_RIGHT)])
 	_bind(ZOOM_OUT, [_mouse(MOUSE_BUTTON_WHEEL_DOWN), _button(JOY_BUTTON_DPAD_LEFT)])
 	_bind(TOGGLE_MOUSE_CAPTURE, [_key(KEY_ESCAPE, true)])
+	_bind(TRAVEL_DRIVE, [_key(KEY_J)])
+	_bind(DOCK, [_key(KEY_F)])
+	_bind(OPEN_MAP, [_key(KEY_M, true)])
+	_bind(OPEN_COMPANY, [_key(KEY_K, true)])
+	_bind(OPEN_MISSIONS, [_key(KEY_L, true)])
 	_bind(TOGGLE_HELP, [_key(KEY_F1, true), _button(JOY_BUTTON_BACK)])
 	_bind(TOGGLE_PERF, [_key(KEY_F2, true)])
 	_bind(CYCLE_QUALITY, [_key(KEY_F3, true)])
