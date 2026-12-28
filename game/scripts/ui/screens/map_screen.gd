@@ -457,7 +457,7 @@ func build_menu(target: Dictionary, sector_id: int, pos: Vector3, append := fals
 			&"field":
 				var field := sim.sectors[target.id].resources[target.index]
 				_menu_order("Mine %s here" % GameData.ware_name(field.ware), {type = &"mine", sector = target.id, ware = field.ware})
-		if kind != &"station" and kind != &"ship":
+		if kind != &"station":
 			_menu_order("Fly here", {type = &"move", sector = sector_id, pos = pos})
 		_menu_order("Patrol %s" % where, {type = &"patrol", sector = sector_id})
 		_menu_order("Trade automatically", {type = &"auto_trade"})

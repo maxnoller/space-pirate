@@ -75,7 +75,6 @@ func _init(screen: StationScreen) -> void:
 			_set_mode(false)
 			slider.value = slider.max_value)
 	left.add_child(_runs)
-	resized.connect(_fit)
 
 	var right := UiKit.side(UiKit.panel(self, 320, 8), 0.34)
 	_name = UiKit.label("", UiTheme.HEADING)
@@ -129,7 +128,7 @@ func _init(screen: StationScreen) -> void:
 
 ## The extras only appear when the window has room for them.
 func _fit() -> void:
-	var tall := size.y > 640.0
+	var tall := get_parent_control().size.y > 640.0
 	for extra: Control in [_runs, _runs_title, _trend, _trend_title]:
 		extra.visible = tall
 
@@ -170,6 +169,7 @@ func _survey() -> void:
 func refresh() -> void:
 	var sim := Game.sim
 	var station := _screen.station
+	_fit()
 	_age += _screen.refresh_interval
 	if _age > 3.0:
 		_survey()

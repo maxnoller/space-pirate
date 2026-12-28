@@ -51,6 +51,7 @@ var _static := Control.new()
 var _live := Control.new()
 var _known: Dictionary[int, bool] = {}
 var _hover: Dictionary = {}
+var _hover_stale := false
 var _mouse := Vector2.ZERO
 var _press_at := Vector2.INF
 var _dragging := false
@@ -62,7 +63,7 @@ var _taken: Array[Rect2] = []
 var _points := PackedVector2Array()
 var _colors := PackedColorArray()
 var _indices := PackedInt32Array()
-var _used := 0
+var _blunt: Dictionary[StringName, bool] = {}
 
 
 func _init() -> void:
@@ -76,7 +77,9 @@ func _init() -> void:
 	_static.draw.connect(_draw_static)
 	_live.draw.connect(_draw_live)
 	resized.connect(_static.queue_redraw)
-	mouse_exited.connect(func() -> void: _hover = {})
+	mouse_exited.connect(func() -> void:
+		_hover = {}
+		_hover_stale = false)
 
 
 func setup(galaxy: GalaxySim) -> void:
@@ -189,6 +192,9 @@ func _process(delta: float) -> void:
 	if sim == null or not is_visible_in_tree():
 		return
 	_poll_pad(delta)
+	if _hover_stale and not _dragging:
+		_hover_stale = false
+		_hover = target_at(_mouse)
 	if not center.is_equal_approx(_goal_center) or not is_equal_approx(zoom, _goal_zoom):
 		var k := 1.0 - exp(-14.0 * delta)
 		# Zoom moves on a log scale and drags the centre along, so the anchor under the cursor stays put.
@@ -235,36 +241,49 @@ func station_matches(station: StationState) -> bool:
 
 func target_at(at: Vector2) -> Dictionary:
 	var best := {}
-	var best_d := PICK_RADIUS
+	var point := to_map(at)
 	var icons := sector_radius_px() > LOD_ICONS * 0.5
-	if icons:
-		for ship: ShipState in sim.ships.values():
-			if ship.docked_at >= 0 or not ship_visible(ship):
-				continue
-			# Small and moving things win over the big ones below them; own ships over all.
-			var d := screen_pos(ship.sector_id, ship.pos).distance_to(at) - (4.0 if ship.owner == &"player" else 1.0)
-			if d < best_d:
-				best_d = d
-				best = {kind = &"ship", id = ship.id}
-	if show_stations and icons:
-		for station: StationState in sim.stations.values():
-			var d := screen_pos(station.sector_id, station.pos).distance_to(at)
-			if d < best_d and station_visible(station):
-				best_d = d
-				best = {kind = &"station", id = station.id}
-	if not best.is_empty():
-		return best
+	var reach := PICK_RADIUS / zoom
 	for sector: SectorState in sim.sectors.values():
+		var offset := point - _sector_point(sector)
+		if offset.length() > _disc * 1.1 + reach:
+			continue
 		if icons:
+			# Compared in sector space, so a ship costs one subtraction and not a projection.
+			var metres := sector.radius / _disc
+			var x := offset.x * metres
+			var y := offset.y * metres
+			var px := zoom / metres
+			var best_d := PICK_RADIUS
+			for ship: ShipState in sim.ships.values():
+				if ship.sector_id != sector.id or ship.docked_at >= 0:
+					continue
+				var d := Vector2(ship.pos.x - x, ship.pos.z - y).length() * px
+				if d > PICK_RADIUS + 4.0 or not ship_visible(ship):
+					continue
+				# Small and moving things win over the big ones below them; own ships over all.
+				d -= 4.0 if ship.owner == &"player" else 1.0
+				if d < best_d:
+					best_d = d
+					best = {kind = &"ship", id = ship.id}
+			for station: StationState in sim.stations.values():
+				if station.sector_id == sector.id:
+					var d := Vector2(station.pos.x - x, station.pos.z - y).length() * px
+					if d < best_d and station_visible(station):
+						best_d = d
+						best = {kind = &"station", id = station.id}
+			if not best.is_empty():
+				return best
 			for gate in sector.gates:
-				if screen_pos(sector.id, gate.pos).distance_to(at) < PICK_RADIUS:
+				if Vector2(gate.pos.x - x, gate.pos.z - y).length() * px < PICK_RADIUS:
 					return {kind = &"gate", id = sector.id, to = gate.to}
 			if show_fields and _known.get(sector.id, true):
 				for i in sector.resources.size():
-					if screen_pos(sector.id, sector.resources[i].pos).distance_to(at) < 16.0:
+					if Vector2(sector.resources[i].pos.x - x, sector.resources[i].pos.z - y).length() * px < 16.0:
 						return {kind = &"field", id = sector.id, index = i}
-	var place := place_at(at)
-	return {kind = &"sector", id = place.sector_id} if not place.is_empty() else {}
+		if offset.length() <= _disc * 1.02:
+			best = {kind = &"sector", id = sector.id}
+	return best
 
 
 ## Sector and position of any target, {} if it is gone.
@@ -318,8 +337,7 @@ func _gui_input(event: InputEvent) -> void:
 			center = _goal_center
 			zoom = _goal_zoom
 			_static.queue_redraw()
-		if not _dragging:
-			_hover = target_at(_mouse)
+		_hover_stale = true  # looked up once per frame; a fast mouse sends many of these
 	elif event is InputEventMouseButton:
 		_mouse_button(event)
 	elif event is InputEventPanGesture:
@@ -654,7 +672,6 @@ func _draw_ships() -> void:
 	var r := sector_radius_px()
 	var s := clampf(r * 0.013, 1.6, 6.5)
 	var detail := s > 2.6
-	_used = 0
 	# At most two triangles per ship; the arrays keep their size between frames.
 	var need := sim.ships.size() * 6
 	if _points.size() < need or _points.size() > need * 2 + 600:
@@ -664,62 +681,80 @@ func _draw_ships() -> void:
 	var w := size.x + 10.0
 	var h := size.y + 10.0
 	var names := r > LOD_SHIP_NAMES
-	var origins := {}
+	var origins: Dictionary[int, Vector2] = {}
+	var scales: Dictionary[int, float] = {}
 	for sector: SectorState in sim.sectors.values():
-		origins[sector.id] = [(_sector_point(sector) - center) * zoom + half, r / sector.radius]
-	var tints := {}
+		var origin := (_sector_point(sector) - center) * zoom + half
+		# Whole sectors off screen are skipped with one lookup per ship.
+		if origin.x > -r and origin.y > -r and origin.x < w + r and origin.y < h + r:
+			origins[sector.id] = origin
+			scales[sector.id] = r / sector.radius
+	var tints: Dictionary[StringName, Color] = {}
 	var any_filter := filter_faction != &"" or filter_role != &"" or not show_ships or _known.values().has(false)
+	var used := 0
 	for ship: ShipState in sim.ships.values():
-		if ship.docked_at >= 0 or ship.id == sim.player_ship_id:
+		var sector_id := ship.sector_id
+		if ship.docked_at >= 0 or not origins.has(sector_id) or ship.id == sim.player_ship_id:
 			continue
 		if any_filter and not ship_visible(ship):
 			continue
-		var origin: Array = origins[ship.sector_id]
-		var k: float = origin[1]
-		var p := Vector2(ship.pos.x * k, ship.pos.z * k) + (origin[0] as Vector2)
+		var k := scales[sector_id]
+		var pos := ship.pos
+		var p := origins[sector_id] + Vector2(pos.x * k, pos.z * k)
 		if p.x < -10.0 or p.y < -10.0 or p.x > w or p.y > h:
 			continue
-		var color: Color
-		if tints.has(ship.owner):
-			color = tints[ship.owner]
-		else:
-			color = SimAdapter.faction_color(ship.owner)
-			color.a = 1.0 if ship.owner == &"player" else 0.85 if detail else 0.6
-			tints[ship.owner] = color
-		var dir := Vector2(ship.vel.x, ship.vel.z)
-		dir = dir.normalized() if dir.length_squared() > 1.0 else Vector2.UP
-		var side := Vector2(-dir.y, dir.x)
-		var m := s * 1.35 if ship.owner == &"player" else s
-		match ship.def().role:
-			&"freighter", &"miner":
+		var faction := ship.owner
+		var own := faction == &"player"
+		if not tints.has(faction):
+			tints[faction] = Color(SimAdapter.faction_color(faction), 1.0 if own else 0.85 if detail else 0.6)
+		var color := tints[faction]
+		var m := s * 1.35 if own else s
+		# Far out every ship is a speck; its class and heading appear when there is room for them.
+		var a := p + Vector2(0.0, -m)
+		var b := p + Vector2(-m, m)
+		var c := p + Vector2(m, m)
+		if detail or own:
+			var dir := Vector2(ship.vel.x, ship.vel.z)
+			dir = dir.normalized() * m if dir.length_squared() > 1.0 else Vector2(0.0, -m)
+			var side := Vector2(-dir.y, dir.x)
+			if _is_blunt(ship.ship_class):
 				# Blunt hull for the workers, dart for the fighters.
-				_quad(p + dir * m * 1.3 + side * m * 0.45, p + dir * m * 1.3 - side * m * 0.45, p - dir * m - side * m * 0.8, p - dir * m + side * m * 0.8, color)
-			_:
-				_triangle(p + dir * m * 1.7, p - dir * m - side * m * 0.9, p - dir * m + side * m * 0.9, color)
-		if names or (ship.owner == &"player" and r > LOD_NAMES):
+				a = p + dir * 1.3 + side * 0.45
+				b = p - dir - side * 0.8
+				c = p - dir + side * 0.8
+				_points[used] = a
+				_points[used + 1] = p + dir * 1.3 - side * 0.45
+				_points[used + 2] = b
+				_colors[used] = color
+				_colors[used + 1] = color
+				_colors[used + 2] = color
+				used += 3
+			else:
+				a = p + dir * 1.7
+				b = p - dir - side * 0.9
+				c = p - dir + side * 0.9
+		_points[used] = a
+		_points[used + 1] = b
+		_points[used + 2] = c
+		_colors[used] = color
+		_colors[used + 1] = color
+		_colors[used + 2] = color
+		used += 3
+		if names or (own and r > LOD_NAMES):
 			_live.draw_string(get_theme_default_font(), p + Vector2(m + 6.0, 4.0), ship.name, HORIZONTAL_ALIGNMENT_LEFT, -1,
-				ScreenTheme.FONT_SMALL, UiTheme.ACCENT if ship.owner == &"player" else Color(UiTheme.TEXT_DIM, 0.8))
-	if _used == 0:
+				ScreenTheme.FONT_SMALL, UiTheme.ACCENT if own else Color(UiTheme.TEXT_DIM, 0.8))
+	if used == 0:
 		return
 	while _indices.size() < _points.size():
 		_indices.append(_indices.size())
-	RenderingServer.canvas_item_add_triangle_array(_live.get_canvas_item(), _indices.slice(0, _used), _points.slice(0, _used),
-		_colors.slice(0, _used))
+	RenderingServer.canvas_item_add_triangle_array(_live.get_canvas_item(), _indices.slice(0, used), _points.slice(0, used),
+		_colors.slice(0, used))
 
 
-func _triangle(a: Vector2, b: Vector2, c: Vector2, color: Color) -> void:
-	_points[_used] = a
-	_points[_used + 1] = b
-	_points[_used + 2] = c
-	_colors[_used] = color
-	_colors[_used + 1] = color
-	_colors[_used + 2] = color
-	_used += 3
-
-
-func _quad(a: Vector2, b: Vector2, c: Vector2, d: Vector2, color: Color) -> void:
-	_triangle(a, b, c, color)
-	_triangle(a, c, d, color)
+func _is_blunt(ship_class: StringName) -> bool:
+	if not _blunt.has(ship_class):
+		_blunt[ship_class] = GameData.SHIP_CLASSES[ship_class].role in [&"freighter", &"miner"]
+	return _blunt[ship_class]
 
 
 ## The needle marks the player, always and on every zoom level.
