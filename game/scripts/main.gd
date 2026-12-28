@@ -132,13 +132,13 @@ func _setup_world() -> void:
 	session.transition = transition
 	session.effects = combat_effects
 	session.audio = combat_audio
-	session.setup(sim)
-	session.ship_changed.connect(_on_ship_changed)
-	hud.setup(sim, session, sector_view, target_tracker)
 	screens = _find_or_add("Screens", SCREENS)
 	session.screens = screens
 	if screens != null and screens.has_signal("closed"):
 		screens.connect("closed", _on_screen_closed)
+	session.setup(sim)
+	session.ship_changed.connect(_on_ship_changed)
+	hud.setup(sim, session, sector_view, target_tracker)
 	_find_or_add("PauseMenu", PAUSE_MENU)
 	var state := sim.player_ship()
 	if state == null:

@@ -17,7 +17,6 @@ const GRUDGE_TIME := 14.0
 const HELP_RANGE := 4500.0
 const ENGAGE_RANGE := 2600.0
 const GIMBAL_ANGLE := deg_to_rad(6.0)
-const MINE_TIME := 20.0
 
 var ship: ShipController
 var state: ShipState
@@ -81,6 +80,10 @@ func _init(body: ShipController, ship_state: ShipState, view: SectorView) -> voi
 	_think_wait = (ship_state.id % 11) * 0.03
 	var roll := float((ship_state.id * 7919) % 1000) / 1000.0
 	skill = lerpf(0.5, 0.8, roll) if role == &"escort" else lerpf(0.3, 0.7, roll)
+	# The simulation may know how good this pilot is: 0 (rookie) .. 5 (ace).
+	var rank: Variant = ship_state.get(&"pilot_skill")
+	if rank is float:
+		skill = clampf(lerpf(skill, 0.2 + 0.15 * float(rank), 0.6), 0.2, 0.9)
 
 
 func task() -> Dictionary:
@@ -227,7 +230,16 @@ func _work(delta: float) -> void:
 	var t := task()
 	match t.get("kind", &"idle"):
 		&"goto", &"flee":
-			if _fly_to(t.pos, 0.0, 120.0 + _half) and not _done:
+			if t.get("follow", false):
+				# Escort duty: stay with the leader, whose place is refreshed all the time.
+				var leader := world.get_ship_body(int(t.get("target_id", -1)))
+				if leader != null:
+					_follow(leader)
+				else:
+					_fly_to(t.pos, ship.stats.max_speed_forward * 0.7, 300.0)
+			elif t.kind == &"flee" and world.get_station(int(t.get("target_id", -1))) != null:
+				_dock(int(t.target_id), delta)
+			elif _fly_to(t.pos, 0.0, 120.0 + _half) and not _done:
 				_done = true
 				world.finish_task(self)
 		&"dock":
@@ -248,6 +260,29 @@ func _work(delta: float) -> void:
 			_mine(t.pos, delta)
 		_:
 			_hold()
+
+
+## Formation flying: a place beside and behind the leader, at the leader's speed.
+func _follow(leader: ShipController) -> void:
+	var gap := 70.0 + _half + leader.get_half_length() * 1.5
+	var side := 1.0 if phase % 2 else -1.0
+	var spot := leader.global_transform * Vector3(gap * side, 12.0 * (phase - 3), gap * 0.8)
+	var to := spot - ship.global_position
+	var distance := to.length()
+	if distance > 1500.0 and not leader.is_travelling():
+		_fly_to(spot, leader.get_speed(), 100.0)
+		return
+	if ship.travel_state == ShipController.Travel.OFF and leader.travel_state == ShipController.Travel.ACTIVE \
+			and (-ship.global_basis.z).dot(-leader.global_basis.z) > 0.99:
+		ship.engage_travel()
+	elif ship.travel_state != ShipController.Travel.OFF and leader.travel_state != ShipController.Travel.ACTIVE:
+		ship.stop_travel()
+	var nose := -leader.global_basis.z
+	_steer(_clear_dir((nose * 260.0 + to).normalized()))
+	var speed := leader.get_speed() + to.dot(-ship.global_basis.z) * 0.4
+	ship.throttle = clampf(speed / ship.stats.max_speed_forward, 0.0, 1.0)
+	ship.command.translation = Vector3.ZERO
+	ship.command.boost = speed > ship.stats.max_speed_forward * 1.2 and not ship.boost_locked
 
 
 func _hold() -> void:
@@ -398,10 +433,6 @@ func _mine(pos: Vector3, delta: float) -> void:
 	_work_time += delta
 	if int(_work_time * 3.0) != before and world.is_near_player(_rock, 1500.0):
 		world.effects.impact(_rock, _rock_normal, Vector3.ZERO, Color(1.0, 0.7, 0.35))
-	if _work_time > MINE_TIME:
-		_work_time = 0.0
-		_done = true
-		world.finish_task(self)
 
 
 # --- Fight and flight ----------------------------------------------------------------------
@@ -485,15 +516,17 @@ func _fight(delta: float) -> void:
 	# steadily: dodging is worth it, sitting still is not.
 	var dodge := (enemy.linear_velocity - _enemy_velocity).length() / maxf(delta, 0.001)
 	_enemy_velocity = enemy.linear_velocity
-	_settle = clampf(_settle + (0.4 if dodge < 25.0 else -0.5) * delta, 0.0, 1.0)
+	_settle = clampf(_settle + (0.4 if dodge < 45.0 else -0.6) * delta, 0.0, 1.0)
 	var lead := Ballistics.lead_offset(to, enemy.linear_velocity - ship.linear_velocity, gun.muzzle_speed, gun.lifetime)
 	var aim := lead.normalized() if lead.is_finite() else toward
-	var error := lerpf(0.026, 0.008, skill) * lerpf(1.0, 0.2, _settle)
+	var error := lerpf(0.013, 0.004, skill) * lerpf(1.0, 0.25, _settle)
 	aim = (aim + ship.global_basis.x * sin(_time * 1.7 + phase) * error
 		+ ship.global_basis.y * sin(_time * 2.3 + phase * 2.0) * error).normalized()
 	_steer(_clear_dir(aim))
 	var stay := 280.0 + _half * 4.0 + enemy.get_half_length() * 3.0
-	var pace := enemy.linear_velocity.dot(-ship.global_basis.z) + (distance - stay) * 0.3
+	# As fast as it can still brake to the target's speed at gun distance.
+	var gap := distance - stay
+	var pace := enemy.linear_velocity.dot(-ship.global_basis.z) + (sqrt(2.0 * _brake * gap) if gap > 0.0 else gap * 0.3)
 	var top := ship.stats.max_speed_forward
 	ship.throttle = clampf(pace / top, 0.18, 1.0)
 	ship.command.boost = pace > top * 1.15 and distance > 900.0 and not ship.boost_locked and ship.boost_energy > 20.0
@@ -501,7 +534,7 @@ func _fight(delta: float) -> void:
 	var off := (-ship.global_basis.z).angle_to(aim)
 	_burst -= delta
 	if _burst < -lerpf(1.1, 0.35, skill):
-		_burst = lerpf(0.5, 1.6, skill) * randf_range(0.7, 1.3)
+		_burst = lerpf(0.8, 1.8, skill) * randf_range(0.7, 1.3)
 	if off < GIMBAL_ANGLE and lead.is_finite() and distance < gun.get_range() * 0.8 and _avoid_time <= 0.0:
 		ship.weapon.gimbal_direction = aim
 		ship.command.fire = _burst > 0.0

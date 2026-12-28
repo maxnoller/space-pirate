@@ -83,6 +83,11 @@ func _refresh() -> void:
 		var c := _next(Kind.WAYPOINT, point.label, HudOverlay.COLOR_PLASMA, point.pos, 100, eye)
 		c.edge = true
 		c.always_named = true
+	var goal := session.mission_point()
+	if not goal.is_empty() and (point.is_empty() or point.pos.distance_to(goal.pos) > 50.0):
+		var c := _next(Kind.WAYPOINT, goal.label, HudOverlay.COLOR_GOOD, goal.pos, 90, eye)
+		c.edge = true
+		c.always_named = true
 	for station in view.stations:
 		var c := _next(Kind.STATION, station.station.name, _faction_color(station.station.owner), station.global_position, 60, eye)
 		c.always_named = true

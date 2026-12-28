@@ -123,14 +123,27 @@ func _draw_place(font: Font, ui: float) -> void:
 		Color(owner_def.get("color", UiTheme.TEXT_DIM), 0.85), -1)
 	_text(font, Vector2(x, 88 * ui), _credits_text, int(17 * ui), HudOverlay.COLOR_WARN, -1)
 	var y := 122.0 * ui
-	for mission in sim.missions:
-		if mission.get("state") == &"active":
-			_text(font, Vector2(x, y), String(mission.get("title", "Mission")), int(16 * ui), HudOverlay.COLOR_GOOD, -1)
-			var objective := String(mission.get("objective", mission.get("text", "")))
-			if objective.length() > 60:
-				objective = objective.left(58).strip_edges() + "..."
-			_text(font, Vector2(x, y + 19 * ui), objective, int(13 * ui), UiTheme.TEXT_DIM, -1)
-			break
+	var mission := session.current_mission()
+	if mission.is_empty():
+		return
+	_text(font, Vector2(x, y), String(mission.get("title", "Mission")), int(16 * ui), HudOverlay.COLOR_GOOD, -1)
+	draw_multiline_string_outline(font, Vector2(x, y + 19 * ui), _objective(mission), HORIZONTAL_ALIGNMENT_LEFT,
+		340 * ui, int(13 * ui), 3, 2, Color(HudOverlay.COLOR_SHADOW, 0.5))
+	draw_multiline_string(font, Vector2(x, y + 19 * ui), _objective(mission), HORIZONTAL_ALIGNMENT_LEFT,
+		340 * ui, int(13 * ui), 3, UiTheme.TEXT_DIM)
+
+
+## What is left to do, in one line if the numbers say it, else the mission's own words.
+func _objective(mission: Dictionary) -> String:
+	var goal := int(mission.get("goal", 0))
+	var progress := int(mission.get("progress", 0))
+	var station: StationState = sim.stations.get(mission.get("station", -1))
+	var ware: StringName = mission.get("ware", &"")
+	if goal > 1 and station != null and GameData.WARES.has(ware):
+		return "%s: %d / %d to %s" % [GameData.WARES[ware].name, progress, goal, station.name]
+	if mission.get("type") == &"patrol" and goal > 0:
+		return "%d:%02d left on patrol" % [(goal - progress) / 60, (goal - progress) % 60]
+	return String(mission.get("objective", mission.get("text", "")))
 
 
 func _draw_log(font: Font, vp: Vector2, ui: float) -> void:

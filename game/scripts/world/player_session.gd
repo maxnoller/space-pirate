@@ -34,7 +34,8 @@ var screens: Node
 var dock_state := Dock.NONE
 var dock_station: WorldStation
 var dock_index := -1
-## Where the player wants to go: {sector, pos, station (-1 = none), label}. Empty = nowhere.
+## Where the player wants to go: {sector, pos, station (-1 = none), ship (-1 = none), label}.
+## Empty = nowhere.
 var nav: Dictionary = {}
 var autopilot: AiPilot
 var is_dead := false
@@ -62,6 +63,10 @@ func setup(galaxy: GalaxySim) -> void:
 	sim.ship_undocked.connect(_on_sim_undocked)
 	sim.ship_orders_changed.connect(_on_orders_changed)
 	view.docked.connect(_on_pilot_docked)
+	if screens != null and screens.has_signal(&"waypoint_set"):
+		screens.connect(&"waypoint_set", _on_waypoint_set)
+	if screens != null and screens.has_signal(&"undock_requested"):
+		screens.connect(&"undock_requested", undock)
 	view.pilot_arrived.connect(_on_pilot_arrived)
 
 
@@ -168,14 +173,32 @@ func is_screen_open() -> bool:
 
 # --- Navigation and autopilot --------------------------------------------------------------------
 
-func set_nav(sector_id: int, pos: Vector3, station_id: int, label: String) -> void:
-	nav = {sector = sector_id, pos = pos, station = station_id, label = label}
+func set_nav(sector_id: int, pos: Vector3, station_id: int, label: String, ship_id := -1) -> void:
+	nav = {sector = sector_id, pos = pos, station = station_id, label = label, ship = ship_id}
+
+
+## The player picked a place on the map. Only marks it; the autopilot is a separate decision.
+func _on_waypoint_set(sector_id: int, pos: Vector3, target_id: int) -> void:
+	if autopilot != null:
+		stop_autopilot()
+	if not sim.sectors.has(sector_id):
+		nav = {}
+	elif sim.stations.has(target_id):
+		set_nav(sector_id, pos, target_id, sim.stations[target_id].name)
+	elif sim.ships.has(target_id):
+		set_nav(sector_id, pos, -1, sim.ships[target_id].name, target_id)
+	else:
+		set_nav(sector_id, pos, -1, "Waypoint")
 
 
 ## The point to fly to next in this sector: {pos, label}, or {} without a destination.
 func nav_point() -> Dictionary:
 	if nav.is_empty() or view.sector == null:
 		return {}
+	var followed: ShipState = sim.ships.get(nav.ship)
+	if followed != null:
+		nav.sector = followed.sector_id
+		nav.pos = followed.pos
 	if nav.sector != view.sector.id:
 		var route := sim.find_route(view.sector.id, nav.sector)
 		if route.size() < 2:
@@ -183,6 +206,35 @@ func nav_point() -> Dictionary:
 		var gate := view.get_gate(route[1])
 		return {pos = gate.global_position, label = nav.label} if gate != null else {}
 	return {pos = nav.pos, label = nav.label}
+
+
+## The mission the player follows, else the first active one, else {}.
+func current_mission() -> Dictionary:
+	var tracked: Variant = sim.get(&"tracked_mission_id")
+	var first := {}
+	for mission in sim.missions:
+		if mission.get("state") != &"active":
+			continue
+		if mission.get("id") == tracked:
+			return mission
+		if first.is_empty():
+			first = mission
+	return first
+
+
+## Where the current mission leads, as a point in this sector: {pos, label}, or {}.
+func mission_point() -> Dictionary:
+	var mission := current_mission()
+	if mission.is_empty() or not sim.has_method(&"mission_target") or view.sector == null:
+		return {}
+	var target: Dictionary = sim.call(&"mission_target", mission.id)
+	if target.is_empty():
+		return {}
+	if target.sector == view.sector.id:
+		return {} if target.station < 0 and target.ship < 0 else {pos = target.pos, label = mission.title}
+	var route := sim.find_route(view.sector.id, target.sector)
+	var gate := view.get_gate(route[1]) if route.size() > 1 else null
+	return {pos = gate.global_position, label = mission.title} if gate != null else {}
 
 
 func toggle_autopilot() -> void:
@@ -193,6 +245,9 @@ func toggle_autopilot() -> void:
 		return
 	if nav.is_empty():
 		_pick_destination()
+	if nav.is_empty() and not mission_point().is_empty():
+		var goal: Dictionary = sim.call(&"mission_target", current_mission().id)
+		set_nav(goal.sector, goal.pos, goal.station, current_mission().title, goal.ship)
 	if nav.is_empty():
 		notice.emit("NO DESTINATION: POINT AT A STATION OR GATE")
 		return
@@ -393,7 +448,7 @@ func request_dock(station: WorldStation) -> void:
 		notice.emit("NO STATION WITHIN %d KM" % int(REQUEST_RANGE / 1000.0))
 		return
 	if sim.is_hostile(&"player", station.station.owner):
-		notice.emit("DOCKING DENIED")
+		notice.emit("DOCKING DENIED: %s IS HOSTILE" % String(GameData.FACTIONS[station.station.owner].name).to_upper())
 		return
 	var dock := station.reserve_dock(ship.sim_id, ship.global_position)
 	if dock < 0:
@@ -491,6 +546,9 @@ func _settle_in_dock(arrived: bool) -> void:
 	sim.report_motion(ship.sim_id, ship.global_position, Vector3.ZERO, ship.global_basis.get_rotation_quaternion())
 	if arrived:
 		sim.report_docked(ship.sim_id, dock_station.station_id)
+		if not sim.player_ship().is_docked():
+			_launch()  # refused after all
+			return
 	_last_pos = ship.global_position
 	open_station_screen()
 

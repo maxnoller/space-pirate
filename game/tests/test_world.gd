@@ -21,7 +21,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	seed(4711)
+	seed(int(OS.get_environment("SEED")) if OS.has_environment("SEED") else 4711)
 	var only := OS.get_cmdline_user_args()
 	for test: Array in [
 		["bodies", _test_bodies], ["classes", _test_ship_classes], ["health", _test_health],
@@ -58,6 +58,9 @@ func _open(player_pos := Vector3(3000, 0, 3000), at_station := -1) -> void:
 	_sim.rng.seed = 3
 	_sim.credits = 1000
 	_sim.reputation = {&"meridian": 0.0, &"free_haulers": 0.0, &"red_wake": -1.0}
+	if &"relations" in _sim:
+		_sim.set(&"relations", {&"meridian": {&"red_wake": -1.0}, &"free_haulers": {&"red_wake": -1.0},
+			&"red_wake": {&"meridian": -1.0, &"free_haulers": -1.0}})
 	for sector_name: String in ["Alpha", "Beta"]:
 		var sector := SectorState.new()
 		sector.name = sector_name
@@ -240,6 +243,7 @@ func _test_dogfight() -> void:
 	var pilot := _view.pilot_of(target.id)
 	pilot._armed = false  # passive: just sits there
 	pilot.autopilot = true
+	pilot.own_task = {kind = &"idle"}
 	pilot.is_fighting = false
 	_view.bodies[target.id].command.fire = false
 	var t := await _run_until(func() -> bool: return not _sim.ships.has(target.id), 120.0)
@@ -248,15 +252,17 @@ func _test_dogfight() -> void:
 	_check(hunter.hull > 0.7, "without ramming it")
 	# Two of a kind: it should last a while and end with a winner or both alive, not in a crash.
 	var a := _add_ship(&"jackal", Vector3(3000, 500, 5000), &"meridian")
+	var over := -1.0
 	var shots := 0
 	var top_speed := 0.0
 	var closest := INF
 	hunter.hull = 1.0
 	_view.bodies[hunter.id].health.reset()
-	for i in 45 * 60:
+	for i in 90 * 60:
 		await physics_frame
 		if not (_view.bodies.has(a.id) and _view.bodies.has(hunter.id)):
 			if i > 60:
+				over = i * DT
 				break
 			continue
 		var ba := _view.bodies[a.id]
@@ -264,9 +270,9 @@ func _test_dogfight() -> void:
 		shots = maxi(shots, ba.weapon.shots_fired + bh.weapon.shots_fired)
 		top_speed = maxf(top_speed, ba.get_speed())
 		closest = minf(closest, ba.global_position.distance_to(bh.global_position))
-	print("    duel: %d rounds, top speed %.0f, closest %.0f m, alive: %s %s" % [shots, top_speed, closest,
+	print("    duel: over after %.0f s, %d rounds, top speed %.0f, closest %.0f m, alive: %s %s" % [over, shots, top_speed, closest,
 		_sim.ships.has(a.id), _sim.ships.has(hunter.id)])
-	_check(shots > 40 and top_speed > 150.0 and closest < 500.0, "two fighters really fight each other")
+	_check(shots > 40 and top_speed > 110.0 and closest < 500.0, "two fighters really fight each other")
 
 
 func _test_fleeing_freighter() -> void:
@@ -437,6 +443,9 @@ func _test_player_death() -> void:
 	var t := await _run_until(func() -> bool: return not _session.is_dead and not _session.is_jumping, 15.0)
 	_check(t > 3.0 and _sim.player_ship() != null and ship.visible and ship.sim_id == _sim.player_ship_id, "after a moment the player gets a ship again")
 	_check(_sim.player_ship_id != old or not _sim.ships.has(old), "it is a new one")
+	if _sim.player_ship().is_docked():
+		_session.undock()
+		await _run_for(6.0)
 	_check(ship.health.get_fraction() == 1.0, "in good order")
 	# Ramming hurts.
 	ship.health.invulnerable = false

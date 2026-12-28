@@ -58,9 +58,11 @@ func _ready() -> void:
 func setup(galaxy: GalaxySim, player_body: ShipController) -> void:
 	if sim != null:
 		sim.ship_destroyed.disconnect(_on_sim_destroyed)
+		sim.station_built.disconnect(_on_station_built)
 	sim = galaxy
 	player = player_body
 	sim.ship_destroyed.connect(_on_sim_destroyed)
+	sim.station_built.connect(_on_station_built)
 
 
 # --- Loading -------------------------------------------------------------------------------
@@ -96,6 +98,11 @@ func add_station(state: StationState) -> WorldStation:
 	add_child(node)
 	stations.append(node)
 	return node
+
+
+func _on_station_built(state: StationState) -> void:
+	if sector != null and state.sector_id == sector.id and get_station(state.id) == null:
+		add_station(state)
 
 
 func _clear() -> void:
@@ -401,9 +408,14 @@ func pilot_docked(pilot: AiPilot, station: WorldStation) -> void:
 		return
 	var ship := pilot.ship
 	var id := pilot.state.id
+	sim.report_docked(id, station.station_id)
+	if not pilot.state.is_docked():
+		# The station refused: leave again and see what the simulation wants next.
+		station.release_dock(id)
+		pilot.launch_time = 7.0
+		return
 	bodies.erase(id)
 	pilots.erase(pilot)
-	sim.report_docked(id, station.station_id)
 	pilot.state.in_world = false
 	_park(ship, station.occupant_dock(id), station)
 
