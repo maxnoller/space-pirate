@@ -91,9 +91,9 @@ pub fn Window.apply(mut w: Window, wanted: WindowSettings, gpu: Option<Gpu>) nee
     w.settings = settings
 }
 
-/// Hides the pointer and reports raw movement without acceleration instead.
+/// Hides the pointer and reports raw movement without acceleration instead. Without a window it is only noted.
 pub fn Window.capture(mut w: Window, on: bool) needs { sdl.Sdl } {
-    if w.captured != on && sdl.Sdl.capture_mouse(w.handle, on) { w.captured = on }
+    if w.captured != on && (w.handle == 0 || sdl.Sdl.capture_mouse(w.handle, on)) { w.captured = on }
 }
 
 /// While on, `Input.text` receives what is typed, with dead keys and input methods.
@@ -101,6 +101,29 @@ pub fn Window.type_text(mut w: Window, on: bool) needs { sdl.Sdl } {
     if w.typing == on { return }
     w.typing = on
     let _ = if on { sdl.Sdl.start_text(w.handle) } else { sdl.Sdl.stop_text(w.handle) }
+}
+
+/// Text that was copied, here or in another program.
+pub fn clipboard() -> str needs { sdl.Sdl } {
+    let at = sdl.Sdl.clipboard()
+    if at == 0 { return "" }
+    let text = taken_text(at)
+    sdl.Sdl.free(at)
+    text
+}
+
+pub fn set_clipboard(text: str) needs { sdl.Sdl } {
+    let bytes = std.bytes.of_str(text)
+    // SDL reads up to the zero.
+    bytes.push(0)
+    let _ = sdl.Sdl.set_clipboard(bytes)
+}
+
+priv fn taken_text(at: u64) -> str needs { sdl.Sdl } {
+    let size = sdl.Sdl.string_length(at)
+    let bytes: Vec<u8> = Vec.filled(size, 0u8)
+    let _ = sdl.Sdl.copy_out(mut bytes, at, size)
+    bytes.into_str_lossy()
 }
 
 pub fn Window.rumble(w: Window, low: f32, high: f32, seconds: f32) needs { sdl.Sdl } {
@@ -131,12 +154,7 @@ pub fn Window.poll(mut w: Window, mut input: Input) needs { sdl.Sdl } {
             for b in 0u32..32 { input.feed(.Up { key: .Pad(b) }) }
         } else if kind == sdl.EVENT_TEXT_INPUT {
             let at = e.words[6].to_u64() | (e.words[7].to_u64() << 32)
-            if at != 0 {
-                let size = sdl.Sdl.string_length(at)
-                let bytes: Vec<u8> = Vec.filled(size, 0u8)
-                let _ = sdl.Sdl.copy_out(mut bytes, at, size)
-                input.text.push(bytes.into_str_lossy())
-            }
+            if at != 0 { input.text.push(taken_text(at)) }
         } else if translate(e) is .Some(event) {
             input.feed(event)
             if kind == sdl.EVENT_MOUSE_MOTION {

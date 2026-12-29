@@ -310,6 +310,9 @@ pub shareable extern service Sdl {
     fn display_bounds(display: u32, mut area: Rect) -> bool = "SDL_GetDisplayBounds"
     fn display_name(display: u32) -> Option<std.ffi.CStr> = "SDL_GetDisplayName"
     fn capture_mouse(window: u64, on: bool) -> bool = "SDL_SetWindowRelativeMouseMode"
+    /// Text of the clipboard, to `free`.
+    fn clipboard() -> u64 = "SDL_GetClipboardText"
+    fn set_clipboard(@ptr text: [u8]) -> bool = "SDL_SetClipboardText"
     fn start_text(window: u64) -> bool = "SDL_StartTextInput"
     fn stop_text(window: u64) -> bool = "SDL_StopTextInput"
 
