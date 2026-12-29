@@ -1,4 +1,4 @@
 Workspace {
-    members: ["core", "data", "flight", "parity", "engine", "acceptance", "bake"]
+    members: ["core", "data", "flight", "parity", "engine", "acceptance", "bake", "game", "sector"]
     toolchain: "0.0.26"
 }

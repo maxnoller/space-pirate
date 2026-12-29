@@ -55,58 +55,15 @@ priv fn read_options(args: [str]) -> Options fails { std.Malformed, std.Overflow
     o
 }
 
-priv struct Rock { object: engine.Object, shape: u64, axis: math.Vec3, spin: f32, start: math.Quat }
-
 priv struct Scene {
     origin: math.DVec3
     marlin: u64
     hub: u64
     shapes: u64
-    rocks: Vec<Rock>
+    rocks: Vec<sector.Rock>
     /// Rocks of one shape, refilled every frame.
     group: Vec<engine.Object>
 }
-
-priv fn random(mut state: u64) -> f32 {
-    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
-    ((state >> 40) & 0xFFFFFF).to_f32() / 16777216.0
-}
-
-priv fn some_direction(mut state: u64) -> math.Vec3 {
-    let z = random(mut state) * 2.0 - 1.0
-    let (s, c) = std.f32.sin_cos(random(mut state) * std.f32.TAU)
-    let r = std.f32.sqrt(1.0 - z * z)
-    math.Vec3.new(r * c, r * s, z)
-}
-
-/// A belt that reaches from close by to several kilometres away.
-priv fn make_rocks(origin: math.DVec3) -> Vec<Rock> {
-    let state: u64 = 7
-    let out: Vec<Rock> = []
-    while out.len() < 1500 {
-        let near = out.len() % 3 == 0
-        let along = (random(mut state) - 0.5) * (if near { 1600.0 } else { 7000.0 })
-        let away = if near { 40.0 + random(mut state) * 900.0 } else { 700.0 + random(mut state) * 4500.0 }
-        let height = (random(mut state) + random(mut state) - 1.0) * (if near { 260.0 } else { 700.0 })
-        let at = math.Vec3.new(along * 0.9 + away * 0.25, height - 30.0, -away + along * 0.2)
-        let size = (if near { 3.0 } else { 9.0 }) * std.f32.pow(random(mut state) + 0.03, -0.6)
-        // Free space for the ship and the station.
-        if at.length() < size * 1.6 + 30.0 || at.sub(HUB).length() < 330.0 + size { continue }
-        let dark = 0.75 + random(mut state) * 0.45
-        let warm = (random(mut state) - 0.5) * 0.05
-        let start = math.Quat.from_axis_angle(some_direction(mut state), random(mut state) * std.f32.TAU)
-        out.push(Rock {
-            object: engine.Object { position: origin.add(math.DVec3.from_f32(at)), rotation: start, scale: size,
-                params: [size, (0.1470 + warm) * dark, 0.1262 * dark, (0.1070 - warm) * dark] },
-            shape: (out.len() * 5) % 8, axis: some_direction(mut state), spin: (0.02 + random(mut state) * 0.12) * 3.0 / std.f32.sqrt(size), start,
-        })
-    }
-    // Neighbours in the list are of one shape.
-    out.sort_by_key(|x: Rock| -> u64 { x.shape })
-    out
-}
-
-priv const HUB: math.Vec3 = math.Vec3.new(-330.0, 70.0, -900.0)
 
 priv fn seconds(ns: u64) -> f32 { (ns.to_f64() / 1e9).to_f32() }
 
@@ -117,7 +74,7 @@ priv fn ms(ns: u64) -> str {
 }
 
 priv fn trail(mut r: engine.Renderer, start: math.DVec3, back: math.Vec3, speed: f32, width: f32, time: f32) {
-    let color = math.Vec3.new(0.047, 0.147, 1.0).scale(1.6)
+    let color = math.Vec3.new(0.24, 0.42, 1.0).scale(0.3)
     for i in 0u32..25 {
         let t = i.to_f32() / 24.0
         let sway = std.f32.sin(time * 1.3 - t * 1.1) * t * t * 1.6
@@ -167,7 +124,7 @@ priv fn hud(mut c: engine.Canvas, font: engine.Font, view: engine.View, w: u32, 
     for i in 0u32..2 {
         c.box(cx - 130.0 * k, h.to_f32() - (110.0 - i.to_f32() * 12.0) * k, 260.0 * k, 7.0 * k, if i == 0 { cyan } else { green }, 1.0 * k)
     }
-    let hub = scene.origin.add(math.DVec3.from_f32(HUB))
+    let hub = scene.origin.add(math.DVec3.from_f32(sector.STATION))
     if view.project(hub, w, h) is .Some(p) {
         let s = 16.0 * k
         for (dx, dy) in [(-1.0f32, -1.0f32), (1.0f32, -1.0f32), (-1.0f32, 1.0f32), (1.0f32, 1.0f32)] {
@@ -193,12 +150,8 @@ priv fn draw(mut r: engine.Renderer, mut s: Scene, o: Options, t: f32, w: u32, h
         position: ship.position.add(math.DVec3.from_f32(offset)),
         rotation: math.Quat.from_axis_angle(math.Vec3.Y, yaw).mul(math.Quat.from_axis_angle(math.Vec3.X, pitch)), fov: 68.0 * down,
     }
-    let planet = engine.Planet {
-        direction: math.Vec3.new(-0.55, 0.12, -0.83).normalize_or_zero(), distance: 75000.0, radius: 22000.0,
-        rotation: math.Quat.from_axis_angle(math.Vec3.Y, 40.0 * down).mul(math.Quat.from_axis_angle(math.Vec3.X, 18.0 * down)).mul(math.Quat.from_axis_angle(math.Vec3.Z, -12.0 * down)),
-    }
-    r.begin(camera, .Some(planet), t)
-    r.draw(s.hub, .Solid, [engine.Object { position: s.origin.add(math.DVec3.from_f32(HUB)) }])
+    r.begin(camera, .Some(sector.planet()), t)
+    r.draw(s.hub, .Solid, [engine.Object { position: s.origin.add(math.DVec3.from_f32(sector.STATION)) }])
 
     s.group.clear()
     s.group.push(ship)
@@ -219,18 +172,7 @@ priv fn draw(mut r: engine.Renderer, mut s: Scene, o: Options, t: f32, w: u32, h
         if i > 0 { r.glow(nozzle, 2.2, math.Vec3.new(0.1, 0.3, 1.0).scale(0.8)) }
     }
 
-    let k: u64 = 0
-    for shape in 0..8 {
-        s.group.clear()
-        while k < s.rocks.len() && s.rocks[k].shape == shape {
-            let rock = s.rocks[k]
-            let object = rock.object
-            object.rotation = math.Quat.from_axis_angle(rock.axis, rock.spin * t).mul(rock.start)
-            s.group.push(object)
-            k = k + 1
-        }
-        r.draw(s.shapes + shape, .Rock, s.group)
-    }
+    sector.draw_belt(mut r, s.rocks, s.shapes, t, mut s.group)
     if o.hud {
         let c = std.mem.replace(mut r.canvas, engine.Canvas {})
         hud(mut c, r.font, r.view, w, h, s, lines)
@@ -259,27 +201,15 @@ priv fn run(o: Options) needs { engine.sdl.Sdl, std.sys.Fs, std.sys.Stdio, std.t
         if !engine.sdl.Sdl.supports_present(gpu.device, window, o.mode) || !engine.sdl.Sdl.set_swapchain(gpu.device, window, 0, o.mode) { fail engine.failure("present mode") }
     }
     let opened = engine.now()
-    let sun = math.Vec3.new(1.0, 0.35, 0.15).normalize_or_zero()
-    let normal = math.Vec3.new(-0.45, 0.726, 0.386).normalize_or_zero()
-    let core = math.Vec3.new(0.22, 0.5, -0.8)
-    let env = engine.Environment {
-        sun: engine.Light { direction: sun, color: math.Vec3.new(1.0, 0.8903, 0.7484).scale(2.2) },
-        fill: engine.Light { direction: sun.scale(-1.0).sub(math.Vec3.new(0.0, 0.4, 0.0)).normalize_or_zero(), color: math.Vec3.new(0.1703, 0.2633, 0.6038).scale(0.22) },
-        ambient: math.Vec3.new(0.0176, 0.0227, 0.0395),
-    }
-    let galaxy = engine.Galaxy {
-        normal, core: core.sub(normal.scale(core.dot(normal))).normalize_or_zero(),
-        cool: math.Vec3.new(0.15, -0.35, 0.9).normalize_or_zero(), warm: math.Vec3.new(-0.95, -0.12, 0.2).normalize_or_zero(),
-    }
     let names: [str; 4] = ["marlin.pack", "trade_hub.pack", "rocks.pack", "font.sdf"]
     let (marlin, hub, rocks, font) = all {
         std.sys.Fs.read("${o.packs}/${names[0]}")?, std.sys.Fs.read("${o.packs}/${names[1]}")?, std.sys.Fs.read("${o.packs}/${names[2]}")?, std.sys.Fs.read("${o.packs}/${names[3]}")?
     }
     let read = engine.now()
-    let r = engine.Renderer.new(gpu, o.shaders, font, engine.Quality {}, env, galaxy, o.width, o.height)?
+    let r = engine.Renderer.new(gpu, o.shaders, font, engine.Quality {}, sector.environment(), sector.galaxy(), o.width, o.height)?
     let made = engine.now()
     let origin = math.DVec3.new(o.offset, o.offset * 0.25, -o.offset * 0.5)
-    let scene = Scene { origin, marlin: r.add_model(marlin)?, hub: r.add_model(hub)?, shapes: r.add_shapes(rocks)?, rocks: make_rocks(origin), group: [] }
+    let scene = Scene { origin, marlin: r.add_model(marlin, false)?, hub: r.add_model(hub, false)?, shapes: r.add_model(rocks, true)?, rocks: sector.make_belt(origin, 1500), group: [] }
     let sent = engine.now()
     let _ = engine.sdl.Sdl.wait_idle(gpu.device)
     let ready = engine.now()

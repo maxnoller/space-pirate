@@ -1,0 +1,8 @@
+/// A stand-in for the starting sector, shared by the game and the acceptance scene until `sim` replaces it.
+Package {
+    name: "sector"
+    deps: [
+        Dep { name: "core" }, Dep { name: "engine", allow_ffi: true, caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "math", source: .Blood },
+    ]
+}

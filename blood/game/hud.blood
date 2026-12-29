@@ -1,0 +1,39 @@
+/// The instruments of the first flight. A stand-in until the HUD of the first version is ported.
+namespace game
+
+@derive(Copy) pub struct Readings { pub speed: f32, pub set_speed: f32, pub throttle: f32, pub boost: f32, pub assist: bool, pub stopping: bool, pub travel: flight.Travel, pub charge: f32 }
+
+priv const WHITE: engine.Color = engine.Color { r: 0.86, g: 0.93, b: 0.97, a: 0.95 }
+priv const CYAN: engine.Color = engine.Color { r: 0.42, g: 0.80, b: 0.90, a: 0.9 }
+priv const FAINT: engine.Color = engine.Color { r: 0.42, g: 0.80, b: 0.90, a: 0.22 }
+priv const GREEN: engine.Color = engine.Color { r: 0.40, g: 0.95, b: 0.62, a: 0.95 }
+priv const AMBER: engine.Color = engine.Color { r: 0.98, g: 0.72, b: 0.30, a: 0.95 }
+
+/// `stick`: the point the mouse steers with; `circle`: its reach as a part of the height.
+pub fn draw_hud(mut c: engine.Canvas, font: engine.Font, w: f32, h: f32, x: Readings, stick: math.Vec2, circle: f32, message: str) {
+    let k = h / 1080.0
+    let (cx, cy) = (w * 0.5, h * 0.5)
+    let radius = circle * h
+    c.arc(cx, cy, radius, 1.2 * k, 0.0, 4.0, FAINT)
+    c.arc(cx, cy, 14.0 * k, 1.6 * k, 0.0, 4.0, WHITE)
+    if stick.length() > 0.01 {
+        let (sx, sy) = (cx + stick.x * radius, cy + stick.y * radius)
+        c.line(cx, cy, sx, sy, 1.0 * k, FAINT)
+        c.arc(sx, sy, 6.0 * k, 2.0 * k, 0.0, 4.0, CYAN)
+    }
+    let left = cx - 340.0 * k
+    c.box(left, cy - 120.0 * k, 5.0 * k, 240.0 * k, FAINT, 1.0 * k)
+    let up = std.f32.clamp(x.throttle, -1.0, 1.0) * 120.0 * k
+    c.box(left, if up > 0.0 { cy - up } else { cy }, 5.0 * k, std.f32.abs(up), CYAN, 1.0 * k)
+    let speed = "${(x.speed + 0.5).to_u32()}"
+    let _ = c.text(font, left - 24.0 * k - font.width(speed, 28.0 * k), cy + 4.0 * k, 28.0 * k, WHITE, speed)
+    let set = "SET ${std.f32.abs(x.set_speed).round().to_u32()}"
+    let _ = c.text(font, left - 24.0 * k - font.width(set, 14.0 * k), cy + 26.0 * k, 14.0 * k, CYAN, set)
+    let right = cx + 335.0 * k
+    c.box(right, cy - 120.0 * k, 8.0 * k, 240.0 * k, FAINT, 1.0 * k)
+    c.box(right, cy + 120.0 * k - 240.0 * k * x.boost, 8.0 * k, 240.0 * k * x.boost, if x.boost < 0.25 { AMBER } else { CYAN }, 1.0 * k)
+    let _ = c.text(font, right + 18.0 * k, cy - 108.0 * k, 14.0 * k, CYAN, "BOOST")
+    let state = if x.travel == .Charging { "TRAVEL DRIVE ${(x.charge * 100.0).to_u32()} %" } else if x.travel == .Active { "TRAVEL" } else if x.travel == .Braking { "BRAKING" } else if x.stopping { "FULL STOP" } else if x.assist { "FA ON" } else { "FA OFF" }
+    let _ = c.text(font, cx - font.width(state, 16.0 * k) * 0.5, h - 70.0 * k, 16.0 * k, if x.assist { GREEN } else { AMBER }, state)
+    let _ = c.text(font, cx - font.width(message, 18.0 * k) * 0.5, h * 0.22, 18.0 * k, WHITE, message)
+}
