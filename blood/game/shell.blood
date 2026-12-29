@@ -325,7 +325,11 @@ priv fn Shell.send(mut s: Shell, parcels: std.sync.Channel<ui.Parcel>) {
 /// Orders the picture of a saved game from the card. The game is saved when it is there, a few frames later:
 /// waiting for it would be a jerk in flight.
 priv fn Shell.begin_save(mut s: Shell, mut f: Flight, r: engine.Renderer, quick: bool) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
-    if s.waiting.is_some() { return }
+    if s.waiting is .Some((_, before)) {
+        if before || !quick { return }
+        // An automatic save is underway: it must not swallow what the player asked for.
+        s.finish_save(mut f, r, true)
+    }
     // On a page the picture is the flight from before.
     if s.is_reading() { s.save(mut f, s.view.clone(), quick); return }
     let ordered = r.order_snapshot(PICTURE.0, PICTURE.1) catch { engine.GpuError { .. } => { s.save(mut f, .None, quick); return } }
