@@ -1,0 +1,10 @@
+/// The running game without its picture: the player's sector of the galaxy as a world full of pilots, and the
+/// player in it. Joins `sim`, `world` and `ai`. Pure.
+Package {
+    name: "session"
+    deps: [
+        Dep { name: "core" }, Dep { name: "data" }, Dep { name: "flight" }, Dep { name: "combat" }, Dep { name: "collide" },
+        Dep { name: "shapes" }, Dep { name: "sim" }, Dep { name: "world" }, Dep { name: "ai" }, Dep { name: "math", source: .Blood },
+    ]
+    test_deps: [Dep { name: "parity", caps: [.Env, .Fs, .Stdio] }]
+}

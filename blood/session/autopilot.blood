@@ -1,0 +1,244 @@
+/// Where the player wants to go, and the autopilot that takes them there.
+namespace session
+
+pub struct Destination {
+    pub place: sim.Place
+    /// To dock there.
+    pub station: Option<u64> = .None
+    /// Follows that ship around.
+    pub ship: Option<u32> = .None
+    pub label: str
+}
+
+/// How far off the nose the autopilot's key looks for something to fly to.
+priv const PICK_ANGLE: f64 = 14.0 * std.f64.PI / 180.0
+
+pub fn Session.to_station(s: Session, station: u64) -> Destination {
+    let at = s.galaxy.stations[station]
+    Destination { place: sim.Place { sector: at.sector, position: at.position }, station: .Some(station), label: at.name.clone() }
+}
+
+pub fn Session.to_ship(s: Session, ship: u32) -> Option<Destination> {
+    let .Some(slot) = s.galaxy.slot(ship) else { return .None }
+    let at = s.galaxy.ships[slot]
+    .Some(Destination { place: sim.Place { sector: at.sector, position: at.position }, ship: .Some(ship), label: at.name.clone() })
+}
+
+/// Marks a place, or nothing. This ends the autopilot: it is switched on for the new goal, if at all.
+pub fn Session.set_destination(mut s: Session, move destination: Option<Destination>) {
+    stop_autopilot(mut s, "")
+    s.player.destination = destination
+}
+
+/// Where the destination is now.
+priv fn place_of(g: sim.Galaxy, d: Destination) -> sim.Place {
+    if d.ship is .Some(id) { if g.slot(id) is .Some(slot) { return sim.Place { sector: g.ships[slot].sector, position: g.ships[slot].position } } }
+    d.place
+}
+
+/// The point in this sector that leads to the destination: itself, or a gate.
+pub fn Session.next_point(s: Session) -> Option<math.Vec3> {
+    let .Some(d) = s.player.destination else { return .None }
+    s.point_towards(place_of(s.galaxy, d))
+}
+
+/// The mission the player follows, or else the first one they have.
+pub fn Session.current_mission(s: Session) -> Option<u32> {
+    let first: Option<u32> = .None
+    for mission in s.galaxy.missions {
+        if mission.state != .Active { continue }
+        if s.galaxy.tracked == .Some(mission.id) { return .Some(mission.id) }
+        if first is .None { first = .Some(mission.id) }
+    }
+    first
+}
+
+/// The point in this sector that leads to the goal of the current mission, if it has a place.
+pub fn Session.mission_point(s: Session) -> Option<math.Vec3> {
+    let .Some(id) = s.current_mission() else { return .None }
+    let .Some(goal) = s.galaxy.mission_target(id) else { return .None }
+    if goal.place.sector == s.sector && goal.station is .None && goal.ship is .None { return .None }
+    s.point_towards(goal.place)
+}
+
+priv fn Session.point_towards(s: Session, place: sim.Place) -> Option<math.Vec3> {
+    if place.sector == s.sector { return .Some(place.position) }
+    let route = s.galaxy.find_route(s.sector, place.sector)
+    if route.len() < 2 { return .None }
+    if s.world.gate_to(route[1]) is .Some(gate) { .Some(gate.pose.position) } else { .None }
+}
+
+/// The autopilot's key. Without a destination it takes what the nose points at, or the goal of the mission.
+pub fn Session.toggle_autopilot(mut s: Session) {
+    if !s.is_flying() { return }
+    if s.player.autopilot is .Some(_) {
+        stop_autopilot(mut s, "AUTOPILOT OFF")
+        return
+    }
+    if s.player.destination is .None { s.player.destination = s.pick_destination() }
+    if s.player.destination is .None && s.mission_point() is .Some(_) { s.player.destination = s.mission_destination() }
+    if s.player.destination is .None {
+        notice(mut s, "NO DESTINATION: POINT AT A STATION OR GATE")
+        return
+    }
+    start_autopilot(mut s)
+}
+
+priv fn Session.mission_destination(s: Session) -> Option<Destination> {
+    let .Some(id) = s.current_mission() else { return .None }
+    let .Some(goal) = s.galaxy.mission_target(id) else { return .None }
+    let .Some(mission) = s.galaxy.mission(id) else { return .None }
+    .Some(Destination { place: goal.place, station: goal.station, ship: goal.ship, label: mission.title.clone() })
+}
+
+/// The station or gate closest to the nose.
+priv fn Session.pick_destination(s: Session) -> Option<Destination> {
+    let .Some(i) = own_craft(s) else { return .None }
+    let nose = s.world.crafts[i].ahead()
+    let position = s.world.crafts[i].ship.position
+    let least = PICK_ANGLE
+    let best: Option<Destination> = .None
+    for station in s.world.stations {
+        let angle = core.angle_between(nose, station.position.sub(position)).to_f64()
+        if angle < least {
+            least = angle
+            best = .Some(s.to_station(station.id))
+        }
+    }
+    for gate in s.world.gates {
+        let angle = core.angle_between(nose, gate.pose.position.sub(position)).to_f64()
+        if angle < least {
+            least = angle
+            let back = s.galaxy.sectors[gate.to].gate_to(s.sector) ?? math.Vec3.ZERO
+            let place = sim.Place { sector: gate.to, position: world.arrival(back, 0.0).position }
+            best = .Some(Destination { place, label: s.galaxy.sectors[gate.to].name.clone() })
+        }
+    }
+    best
+}
+
+priv fn start_autopilot(mut s: Session) {
+    let .Some(d) = s.player.destination else { return }
+    let place = place_of(s.galaxy, d)
+    // The order tells the galaxy, and the map, where the ship is heading.
+    let order: sim.Order = if d.station is .Some(station) { .Dock { station } } else { .Move { sector: place.sector, position: place.position } }
+    let label = d.label.upper()
+    engage_autopilot(mut s)
+    order_own_ship(mut s, [order])
+    notice(mut s, "AUTOPILOT: $label")
+}
+
+priv fn engage_autopilot(mut s: Session) {
+    s.player.detour = .None
+    s.player.autopilot = new_autopilot(s)
+    // Still braking from a full stop is not a hand on the controls.
+    if own_craft(s) is .Some(i) { s.world.crafts[i].ship.full_stop = false }
+    s.news.push(.AutopilotOn)
+}
+
+priv fn new_autopilot(s: Session) -> Option<ai.Pilot> {
+    let .Some(i) = own_craft(s) else { return .None }
+    let .Some(slot) = s.galaxy.slot(s.player.ship) else { return .None }
+    let pilot = ai.Pilot.new(s.world.crafts[i], s.galaxy.ships[slot])
+    pilot.autopilot = true
+    .Some(pilot)
+}
+
+/// Gives the controls back. Says why, unless `text` is empty.
+priv fn stop_autopilot(mut s: Session, text: str) {
+    if s.player.autopilot is .None { return }
+    s.player.autopilot = .None
+    if own_craft(s) is .Some(i) {
+        s.world.crafts[i].command = flight.Command {}
+        s.world.crafts[i].ship.throttle = s.world.crafts[i].ship.throttle.min(0.5)
+        s.world.stop_travel(i, flight.Brake {})
+    }
+    order_own_ship(mut s, [])
+    if std.mem.replace(mut s.player.detour, .None) is .Some(before) { s.player.destination = before }
+    if text != "" { notice(mut s, text.clone()) }
+}
+
+/// Orders that need no answer from `follow_orders`.
+priv fn order_own_ship(mut s: Session, move orders: Vec<sim.Order>) {
+    heed(mut s)
+    // If the rules forbid it, the autopilot flies there without the galaxy knowing.
+    s.galaxy.set_orders(s.player.ship, orders) catch { sim.Refused { why } => notice(mut s, why.upper()) }
+    s.heard = s.galaxy.events.len()
+}
+
+/// Orders given on the map switch the autopilot on; clearing them switches it off.
+priv fn follow_orders(mut s: Session) {
+    if s.player.is_dead { return }
+    let .Some(slot) = s.galaxy.slot(s.player.ship) else { return }
+    if s.galaxy.ships[slot].orders.is_empty() {
+        if s.player.autopilot is .Some(_) {
+            s.player.autopilot = .None
+            if own_craft(s) is .Some(i) { s.world.stop_travel(i, flight.Brake {}) }
+        }
+        return
+    }
+    s.player.destination = match s.galaxy.ships[slot].orders[0] {
+        .Move { sector, position } => {
+            let label = if sector == s.sector { "Waypoint" } else { s.galaxy.sectors[sector].name.clone() }
+            .Some(Destination { place: sim.Place { sector, position }, label })
+        }
+        .Dock { station } => .Some(s.to_station(station))
+        // The galaxy says step by step where to go.
+        _ => .None
+    }
+    if s.is_flying() {
+        engage_autopilot(mut s)
+        notice(mut s, "AUTOPILOT ON")
+    }
+}
+
+/// Stick or keys beyond this mean that the player wants to fly.
+priv const FIRM: f32 = 0.5
+priv const FIRM_STICK: f32 = 0.27
+
+/// The autopilot's part of a step. `has_hands`: the player is not in a menu.
+priv fn run_autopilot(mut s: Session, i: u64, has_hands: bool, dt: f64) {
+    if s.player.autopilot is .None { return }
+    let command = s.world.crafts[i].command
+    let stick = (command.rotation.x * command.rotation.x + command.rotation.y * command.rotation.y).sqrt()
+    let is_firm = core.length(command.translation) > FIRM || command.rotation.z.abs() > FIRM || stick > FIRM_STICK
+    if has_hands && is_firm {
+        stop_autopilot(mut s, "MANUAL CONTROL")
+        return
+    }
+    let task = s.next_task()
+    let .Some(pilot) = std.mem.replace(mut s.player.autopilot, .None) else { return }
+    let report = pilot.update(mut s.world, s.galaxy, task, dt)
+    s.player.autopilot = .Some(pilot)
+    match report {
+        .Some(.Arrived) => {
+            s.player.destination = .None
+            s.player.autopilot = .None
+            if own_craft(s) is .Some(at) {
+                s.world.crafts[at].command = flight.Command {}
+                s.world.crafts[at].ship.throttle = 0.0
+            }
+            s.galaxy.report_task_done(s.player.ship)
+            order_own_ship(mut s, [])
+            notice(mut s, "ARRIVED")
+        }
+        .Some(.Docked { station, port }) => begin_capture(mut s, station, port)
+        // The gate itself is watched for every pilot, hand or automatic.
+        .Some(.Crossed(_)) | .None => {}
+    }
+}
+
+/// The step that brings the ship closer to its destination. Without one the galaxy knows what to do.
+priv fn Session.next_task(s: Session) -> sim.Task {
+    let .Some(d) = s.player.destination else {
+        return if s.galaxy.slot(s.player.ship) is .Some(slot) { s.galaxy.ships[slot].task } else { .Idle }
+    }
+    let place = place_of(s.galaxy, d)
+    if place.sector != s.sector {
+        let route = s.galaxy.find_route(s.sector, place.sector)
+        if route.len() < 2 { return .Idle }
+        return .Gate { to: route[1], position: s.galaxy.sectors[s.sector].gate_to(route[1]) ?? math.Vec3.ZERO }
+    }
+    if d.station is .Some(station) { return .Dock { station, position: place.position, landing: false } }
+    .Goto { position: place.position, follow: .None }
+}

@@ -11,6 +11,8 @@ pub struct Tracker {
     priv wait: u32 = 0
 }
 
+pub fn Tracker.new() -> Tracker { Tracker {} }
+
 /// Something that can be shot at.
 @derive(Copy)
 pub struct Target {

@@ -21,6 +21,8 @@ pub struct Port {
     pub pose: core.Pose
     /// For medium and large ships; the others take only small ones.
     pub large: bool
+    /// What the sign above it says.
+    pub sign: str
     /// The ship that is there or on its way.
     pub guest: Option<u32> = .None
 }
@@ -42,7 +44,7 @@ pub fn World.add_station(mut w: World, id: u64, kind: data.StationType, position
         part += 1
     }
     let ports = [
-        Port { pose: core.Pose { position: position.add(dock.position), basis: core.basis_of(dock.rotation) }, large: dock.large }
+        Port { pose: core.Pose { position: position.add(dock.position), basis: core.basis_of(dock.rotation) }, large: dock.large, sign: dock.name.clone() }
         for dock in shape.docks
     ]
     w.stations.push(Station { shape: k, radius: shape.reach.to_f64(), id, kind, position, ports })

@@ -1,0 +1,153 @@
+/// The other ships of the player's sector.
+namespace session
+
+test "near ships have a body and a pilot, the others stay in the galaxy" {
+    provide { std.sys.Host } {
+        let s = open(3000.0, 0.0, 3000.0)?
+        assert s.world.stations.len() == 3 && s.world.gates.len() == 1
+        assert s.world.stations.all({ station => station.ports.len() >= 2 && station.radius > 80.0 && station.radius < 600.0 })
+        let near = add_ship(mut s, .Mule, at(4000.0, 0.0, 3500.0), .FreeHaulers, .Move { sector: 0, position: core.vec3(5000.0, 0.0, 500.0) })
+        let far = add_ship(mut s, .Mule, at(-20_000.0, 0.0, 3500.0), .FreeHaulers, .Hold)
+        if s.galaxy.slot(near) is .Some(slot) { s.galaxy.ships[slot].hull = 0.5 }
+        run_for(mut s, 0.5)
+        assert has_body(s, near) && !has_body(s, far)
+        assert (s.world.crafts[body(s, near)].health.hull_share() - 0.5).abs() < 0.01
+        assert s.contacts.contains(near) && s.contacts.contains(far)
+
+        run_for(mut s, 8.0)
+        let flown = s.world.crafts[body(s, near)].ship
+        assert core.distance(flown.position, place_of_ship(s, near)) < 5.0
+        assert flown.speed() > 30.0
+
+        // One that leaves goes on without a body.
+        s.world.place(body(s, near), core.vec3(-25_000.0, 0.0, 0.0), math.Quat.IDENTITY, math.Vec3.ZERO)
+        run_for(mut s, 0.6)
+        assert !has_body(s, near) && ship_of(s, near) is .Some(_)
+        assert place_of_ship(s, near).x < -20_000.0
+    }
+}
+
+test "there are never more bodies than a computer can fly" {
+    provide { std.sys.Host } {
+        let s = open(3000.0, 0.0, 3000.0)?
+        for i in 0..60 {
+            let place = at(3000.0 + (i % 10).to_f64() * 120.0, 400.0 + (i / 10).to_f64() * 120.0, 4200.0)
+            let _ = add_ship(mut s, .Jackal, place, .Meridian, .Hold)
+        }
+        run_for(mut s, 1.5)
+        assert s.crew.len() == MOST_BODIES
+        assert s.world.crafts.len() == MOST_BODIES + 1
+        let gone = s.crew[0].ship
+        s.galaxy.report_destroyed(gone, .None)
+        idle(mut s)
+        assert !has_body(s, gone) && s.crew.len() == MOST_BODIES - 1
+        assert s.news.any({ n => n is .Exploded { .. } })
+    }
+}
+
+test "a freighter flies from station to station" {
+    provide { std.sys.Host } {
+        let s = open(3000.0, 0.0, -1500.0)?
+        // From next to the hub to the smelter, past the hub's far side.
+        let mule = add_ship(mut s, .Mule, at(-700.0, 0.0, 400.0), .FreeHaulers, .Dock { station: SMELTER })
+        let first = run_until(mut s, 180.0, { now => dock_of(now, mule) is .Some(_) }) ?? 0.0
+        std.sys.Stdio.eprintln("session: a freighter docked after $first s, hull ${hull_of(s, mule)}")
+        assert first > 0.0 && dock_of(s, mule) == .Some(SMELTER)
+        assert hull_of(s, mule) > 0.99
+        // It stands at its port, without a pilot.
+        assert has_body(s, mule) && pilot_of(s, mule) == s.crew.len()
+        assert s.world.crafts[body(s, mule)].held
+
+        if s.galaxy.slot(mule) is .Some(slot) { s.galaxy.ships[slot].orders = [.Dock { station: GREENS }] }
+        let second = run_until(mut s, 300.0, { now => dock_of(now, mule) == .Some(GREENS) }) ?? 0.0
+        std.sys.Stdio.eprintln("session: and at the next station after $second s, hull ${hull_of(s, mule)}")
+        assert second > 0.0
+        assert hull_of(s, mule) > 0.99
+    }
+}
+
+test "ships use the travel drive for long ways" {
+    provide { std.sys.Host } {
+        let s = open(3000.0, 0.0, 3000.0)?
+        let goal = core.vec3(8000.0, 0.0, 6000.0)
+        let racer = add_ship(mut s, .Jackal, at(1200.0, 100.0, 900.0), .Meridian, .Move { sector: 0, position: goal })
+        let seconds = run_until(mut s, 90.0, { now => core.distance(place_of_ship(now, racer), goal) < 1600.0 }) ?? 90.0
+        std.sys.Stdio.eprintln("session: a fighter covered 7 km in $seconds s")
+        assert seconds < 45.0
+    }
+}
+
+test "a fighter shoots down what does not fight back" {
+    provide { std.sys.Host } {
+        let s = open(3000.0, 0.0, 3000.0)?
+        let target = add_ship(mut s, .Mule, at(3600.0, 0.0, 5200.0), .Meridian, .Hold)
+        let hunter = add_ship(mut s, .Jackal, at(3000.0, 0.0, 7000.0), .RedWake, .Attack { ship: target })
+        let seconds = run_until(mut s, 180.0, { now => ship_of(now, target) is .None }) ?? 0.0
+        std.sys.Stdio.eprintln("session: a freighter was shot down after $seconds s, the hunter's hull is ${hull_of(s, hunter)}")
+        assert seconds > 0.0
+        assert hull_of(s, hunter) > 0.7
+    }
+}
+
+test "two fighters fight each other" {
+    provide { std.sys.Host } {
+        let s = open(3000.0, 0.0, 3000.0)?
+        let a = add_ship(mut s, .Jackal, at(3000.0, 500.0, 5000.0), .Meridian, .Hold)
+        let b = add_ship(mut s, .Jackal, at(3000.0, 0.0, 7000.0), .RedWake, .Attack { ship: a })
+        let rounds: u64 = 0
+        let fastest: f64 = 0.0
+        let closest = std.f64.INFINITY
+        let seconds: f64 = 0.0
+        for _ in 0..90 * 60 {
+            idle(mut s)
+            seconds += DT
+            rounds += s.world.events.count({ e => e is .Gun { what: .Fired { .. }, .. } })
+            s.clear_events()
+            if !has_body(s, a) || !has_body(s, b) { if seconds > 1.0 { break } else { continue } }
+            let one = s.world.crafts[body(s, a)].ship
+            fastest = fastest.max(one.speed())
+            closest = closest.min(core.distance(one.position, s.world.crafts[body(s, b)].ship.position).to_f64())
+        }
+        let end = "alive: ${ship_of(s, a) is .Some(_)} ${ship_of(s, b) is .Some(_)}"
+        std.sys.Stdio.eprintln("session: duel of $seconds s, $rounds rounds, top speed $fastest m/s, closest $closest m, $end")
+        assert rounds > 40
+        assert fastest > 110.0 && closest < 500.0
+    }
+}
+
+test "a freighter that is shot at runs, and its faction helps" {
+    provide { std.sys.Host } {
+        let s = open(3000.0, 0.0, 3000.0)?
+        let victim = add_ship(mut s, .Mule, at(3000.0, 0.0, 5000.0), .Meridian, .Move { sector: 0, position: core.vec3(3000.0, 0.0, 12_000.0) })
+        let guard = add_ship(mut s, .Warden, at(4500.0, 0.0, 6500.0), .Meridian, .Hold)
+        let stranger = add_ship(mut s, .Jackal, at(2500.0, 0.0, 6500.0), .FreeHaulers, .Hold)
+        run_for(mut s, 1.0)
+        assert s.world.crafts[body(s, victim)].relation == .Neutral
+        let player = s.player.ship
+        let place = place_of_ship(s, player)
+        let start = core.distance(place_of_ship(s, victim), place)
+        hurt(mut s, victim, .Some(player), 50.0)
+        if ship_of(s, victim) is .Some(ship) { assert ship.shield < 1.0 }
+        run_for(mut s, 2.0)
+        assert s.crew[pilot_of(s, victim)].mood == .Fleeing
+        assert s.crew[pilot_of(s, guard)].mood == .Fighting && s.crew[pilot_of(s, guard)].enemy == .Some(player)
+        assert s.world.crafts[body(s, guard)].relation == .Hostile
+        assert s.crew[pilot_of(s, stranger)].mood == .Working
+        run_for(mut s, 10.0)
+        assert core.distance(place_of_ship(s, victim), place) > start + 500.0
+    }
+}
+
+test "a freighter leaves through the gate" {
+    provide { std.sys.Host } {
+        let s = open(10_500.0, 0.0, 1500.0)?
+        let mule = add_ship(mut s, .Mule, at(8000.0, 300.0, 800.0), .FreeHaulers, .Dock { station: WORKS })
+        let seconds = run_until(mut s, 120.0, { now => if ship_of(now, mule) is .Some(ship) { ship.sector == 1 } else { false } }) ?? 0.0
+        std.sys.Stdio.eprintln("session: through the gate after $seconds s, hull ${hull_of(s, mule)}")
+        assert seconds > 0.0 && hull_of(s, mule) > 0.99
+        assert !has_body(s, mule)
+        run_for(mut s, 0.5)
+        assert !has_body(s, mule)
+        if ship_of(s, mule) is .Some(ship) { assert !ship.in_world }
+    }
+}

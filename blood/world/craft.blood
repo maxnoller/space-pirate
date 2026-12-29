@@ -108,6 +108,15 @@ pub fn World.stop_travel(mut w: World, i: u64, brake: flight.Brake) {
     for event in told { w.events.push(.Ship(event)) }
 }
 
+/// Hands off, engines off.
+pub fn World.shut_down(mut w: World, i: u64) {
+    w.crafts[i].command = flight.Command {}
+    w.crafts[i].fire = false
+    w.crafts[i].fire_cannon = false
+    w.crafts[i].aim = .None
+    w.crafts[i].ship.shut_down()
+}
+
 /// Holds a ship where it is, or lets it go again.
 pub fn World.hold(mut w: World, i: u64, held: bool) {
     w.crafts[i].held = held

@@ -172,6 +172,19 @@ pub fn Ship.set_flight_assist(mut ship: Ship, on: bool, mut events: Vec<Event>) 
     ship.tell(.FlightAssist(on), mut events)
 }
 
+/// The controls as in a parked, cold ship.
+pub fn Ship.shut_down(mut ship: Ship) {
+    ship.flight_assist = true
+    ship.throttle = 0.0
+    ship.full_stop = false
+    ship.is_boosting = false
+    ship.boost_locked = false
+    ship.boost_energy = ship.stats.boost_energy_max
+    ship.travel = .Off
+    ship.travel_charge = 0.0
+    ship.engine_output = 0.0
+}
+
 /// Kills all velocity, also without flight assist. Any thrust command cancels it.
 pub fn Ship.request_full_stop(mut ship: Ship, mut events: Vec<Event>) {
     ship.throttle = 0.0

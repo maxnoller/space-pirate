@@ -1,0 +1,131 @@
+/// Who runs a `Session` calls `step` 60 times a second with what the player's hands do, shows what `world` and
+/// `galaxy` hold, reads the events, and then forgets them with `clear_events`.
+namespace session
+
+pub struct Session {
+    /// The single source of truth. Commands go to it directly.
+    pub galaxy: sim.Galaxy
+    /// The loaded sector.
+    pub world: world.World
+    pub sector: u64
+    /// The pilots of the ships in the world; the player's autopilot is not among them.
+    pub crew: Vec<ai.Pilot> = []
+    /// Everybody else who flies in the sector, the closest first: `Ship.id`. Refreshed a few times a second.
+    /// Those further away are not in `world`.
+    pub contacts: Vec<u32> = []
+    pub player: Player
+    /// What happened, besides `world.events` and `galaxy.events`.
+    pub news: Vec<News> = []
+    /// The change that happens as soon as the screen is covered.
+    pub cover: Option<Cover> = .None
+
+    steps: u64 = 0
+    /// How many of the galaxy's events it has acted on.
+    heard: u64 = 0
+}
+
+pub enum News {
+    /// A line for the HUD.
+    Notice(str)
+    /// Another sector is loaded: everything in `world` is new.
+    SectorEntered(u64)
+    /// The player sits in another ship, or in the same one somewhere else: the camera starts anew.
+    Boarded
+    /// The autopilot took over. Whatever keeps the mouse's stick position puts it back in the middle.
+    AutopilotOn
+    /// Time to show the station's screen.
+    Docked(u64)
+    Launched
+    /// The player's ship was hit from there. `share`: of the hull; `on_shield`: the shield still holds.
+    Hurt { from: math.Vec3, share: f64, on_shield: bool }
+    /// The player's ship is lost, to this ship if it was one.
+    Died { killer: str }
+    /// A ship blew up. `size`: 1 for a fighter.
+    Exploded { position: math.Vec3, velocity: math.Vec3, size: f64 }
+    /// A ship went through a gate, or came out of one.
+    Jumped { position: math.Vec3, velocity: math.Vec3, size: f64 }
+}
+
+/// What the player's hands do during one step.
+@derive(Copy)
+pub struct Hands {
+    pub command: flight.Command = flight.Command {}
+    pub fire: bool = false
+    /// Held to charge the cannon, released to fire.
+    pub fire_cannon: bool = false
+}
+
+/// The screen darkens while something happens that nobody should see.
+@derive(Copy)
+pub struct Cover {
+    pub change: Change
+    /// Seconds until it is covered, and in all.
+    pub left: f64
+    pub duration: f64
+}
+
+@derive(Copy, Eq, Show)
+pub enum Change {
+    /// Through a gate to this sector, with rushing lights.
+    Jump(u64)
+    /// Into the replacement of a lost ship.
+    Respawn
+    /// Into another ship of the company.
+    TakeOver
+}
+
+/// Starts or continues a game.
+pub fn Session.new(move galaxy: sim.Galaxy, move shapes: shapes.Library) -> Session {
+    let s = Session { world: world.World.new(shapes, galaxy.seed), sector: 0, player: Player { ship: galaxy.player }, galaxy }
+    s.heard = s.galaxy.events.len()
+    let sector = if s.galaxy.player_slot() is .Some(slot) { s.galaxy.ships[slot].sector } else { 0 }
+    s.player.position = if s.galaxy.player_slot() is .Some(slot) { s.galaxy.ships[slot].position } else { math.Vec3.ZERO }
+    load_sector(mut s, sector)
+    board(mut s)
+    s
+}
+
+/// One step of the game. Without `hands` the player is in a menu.
+pub fn Session.step(mut s: Session, hands: Option<Hands>, dt: f64) {
+    s.steps += 1
+    heed(mut s)
+    s.world.steer(dt)
+    run_player(mut s, hands, dt)
+    run_sector(mut s, dt)
+    s.galaxy.advance(dt)
+    heed(mut s)
+    let seen = s.world.events.len()
+    s.world.act(dt)
+    settle_damage(mut s, seen)
+}
+
+/// After reading `news`, `world.events` and `galaxy.events`.
+pub fn Session.clear_events(mut s: Session) {
+    heed(mut s)
+    s.news.clear()
+    s.world.events.clear()
+    s.galaxy.events.clear()
+    s.heard = 0
+}
+
+/// Acts on what the galaxy tells, from its own steps and from commands of the player.
+priv fn heed(mut s: Session) {
+    while s.heard < s.galaxy.events.len() {
+        let event = s.galaxy.events[s.heard].clone()
+        s.heard += 1
+        match event {
+            .ShipDestroyed { ship } => vanish(mut s, ship)
+            .StationBuilt { station } => { if s.galaxy.stations[station].sector == s.sector { show_station(mut s, station) } }
+            .ShipUndocked { ship } => {
+                if ship == s.player.ship { if s.player.docking is .Docked { station, port } { launch(mut s, station, port) } }
+            }
+            .OrdersChanged { ship } => { if ship == s.player.ship { follow_orders(mut s) } }
+            .Message { .. } | .CreditsChanged { .. } => {}
+        }
+    }
+}
+
+priv fn notice(mut s: Session, move text: str) { s.news.push(.Notice(text)) }
+
+/// The player's craft, if it is in the world.
+priv fn own_craft(s: Session) -> Option<u64> { s.world.find(s.player.ship) }
