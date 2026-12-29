@@ -180,7 +180,7 @@ priv fn Hud.target_panel(h: Hud, mut c: engine.Canvas, font: engine.Font, s: ses
             if s.world.find(id) is .Some(i) { hull = s.world.crafts[i].health.hull_share(); shield = .Some(s.world.crafts[i].health.shield_share()) }
         }
         .Drone(i) => hull = s.world.drones[i.to_u64()].health.hull_share()
-        .Station(_) | .Gate(_) | .Rock(_) => return
+        .Station(_) | .Gate(_) | .Rock(_) | .Lump(_) => return
     }
     let color = relation_color(target.relation)
     h.text(mut c, font, x, y, name, 20.0, color, .Right)

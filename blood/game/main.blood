@@ -156,6 +156,7 @@ pub fn Flight.hear(mut f: Flight, mut scene: Scene, mut n: Noises, mut s: engine
             .Impact(i) => { f.effects.impact_of(i); n.impact(mut s, i) }
             .Hit { target, by, harm, .. } => f.hear_hit(target, by == .Some(own), harm, mut n, mut s)
             .Drill { point, normal, .. } => f.effects.impact(point, normal, math.Vec3.ZERO, math.Vec3.new(1.0, 0.7, 0.35))
+            .Rock(_) => {}                                       // rocks are not drawn from the world yet
         }
     }
     let news = std.mem.replace(mut f.session.news, [])
@@ -212,7 +213,7 @@ priv fn Flight.hear_hit(mut f: Flight, target: collide.Of, by_player: bool, harm
             if harm == .Killed { f.effects.explosion(drone.position, drone.velocity.scale(0.5), 1.0); n.explosion(mut s, drone.position, 11.0) }
         }
         .Ship(id) => { if f.session.world.find(id) is .Some(k) { left = f.session.world.crafts[k].health.hull_share() } }
-        .Station(_) | .Gate(_) | .Rock(_) => return
+        .Station(_) | .Gate(_) | .Rock(_) | .Lump(_) => return
     }
     if !by_player { return }
     f.hud.hit(harm == .Killed)

@@ -233,7 +233,7 @@ priv fn Hud.bracket(h: Hud, mut c: engine.Canvas, r: engine.Renderer, s: session
             shield = .Some(other.health.shield_share())
         }
         .Drone(k) => hull = s.world.drones[k.to_u64()].health.hull_share()
-        .Station(_) | .Gate(_) | .Rock(_) => return
+        .Station(_) | .Gate(_) | .Rock(_) | .Lump(_) => return
     }
     let .Some(p) = r.view.project(place_of(at), r.width(), r.height()) else { return }
     let away = std.f32.max(place_of(at).sub(r.view.camera.position).length().to_f32(), 1.0)

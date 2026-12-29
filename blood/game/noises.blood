@@ -122,7 +122,7 @@ pub fn Noises.impact(mut n: Noises, mut s: engine.Sounds, i: world.Impact) {
     if data.WEAPONS[i.weapon.tag()].blast is .Some(_) { let _ = s.play(n.plasma_impact, there(i.point, 6.0, 1.0)); return }
     if n.impact_wait > 0.0 { return }
     n.impact_wait = 0.045
-    let on_hull = if i.on is .Some(of) { match of { .Ship(_) | .Drone(_) => true, .Station(_) | .Gate(_) | .Rock(_) => false } } else { false }
+    let on_hull = if i.on is .Some(of) { match of { .Ship(_) | .Drone(_) => true, .Station(_) | .Gate(_) | .Rock(_) | .Lump(_) => false } } else { false }
     let (clip, pitch) = if on_hull { n.metal.pick(mut n.rng) } else { n.rock.pick(mut n.rng) }
     let _ = s.play(clip, there(i.point, 2.0, pitch))
 }

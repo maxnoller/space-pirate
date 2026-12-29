@@ -159,7 +159,7 @@ pub fn Effects.impact_of(mut e: Effects, i: world.Impact) {
     if info.blast is .Some(_) { e.plasma_burst(i.point, i.normal, i.velocity, info.color, i.power.to_f32()) }
     else if i.shielded { e.shield_impact(i.point, i.normal, i.velocity) }
     else { e.impact(i.point, i.normal, i.velocity, info.color) }
-    let stands = if i.on is .Some(of) { match of { .Station(_) | .Gate(_) | .Rock(_) => true, .Ship(_) | .Drone(_) => false } } else { false }
+    let stands = if i.on is .Some(of) { match of { .Station(_) | .Gate(_) | .Rock(_) | .Lump(_) => true, .Ship(_) | .Drone(_) => false } } else { false }
     if stands { e.burn(i.point, i.normal, if info.blast is .Some(_) { 3.0 } else { 1.0 }) }
 }
 
