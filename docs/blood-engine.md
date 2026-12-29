@@ -1,0 +1,58 @@
+# The engine
+
+`blood/engine` draws with SDL 3's GPU interface (Vulkan below it) from plain Blood, without a line of C.
+SDL also opens the window and will deliver input and sound.
+
+## Why not Fletch
+
+Fletch (github.com/jonathanperis/fletch, read and ported to Blood 0.0.26 for this) has much of what is
+needed: glTF, PBR, shadows, HDR targets, instancing, audio, physics. Its native code opens no network
+connection. It was not taken because its renderer, 8,800 lines of C, would need replacing where it matters
+here:
+
+- It can only present with vsync: no frame limit, no mailbox or immediate mode.
+- Depth is conventional, near 0 and far 1: too coarse for a cockpit and a station 20 km away in one picture.
+- Two shadow cascades; positions are 32 bit throughout.
+- Shaders are compiled from source at every start and the driver's pipeline cache is not kept.
+- Uploads wait for the card on the main thread.
+
+## How a frame is made
+
+1. The game fills lists between `begin` and `end`: objects, plumes, trails, glows, flat drawing.
+2. `draw` drops what neither the camera nor a shadow map can see, picks the coarsest of four levels of
+   detail that is less than 0.7 pixels off, and writes one row of 16 numbers per object and view.
+3. `end` copies all of it to the card in one go, then records: 4 shadow maps, solid things, sky and stars,
+   transparent effects, bloom, tone mapping (AgX) with flat drawing on top.
+
+Rules that keep it cheap and exact:
+
+- World positions are `f64`. Only `Renderer` makes them `f32`, after subtracting the camera's position.
+- Depth is reversed (1 near, 0 at infinity) without a far plane.
+- All meshes share one vertex and one index buffer; the vertex shaders read them directly. A material is a
+  texture binding, never a buffer change.
+- The sky, the planet's surface and the sky's light are drawn once at the start.
+
+SDL's limits: no timestamps on the card (`--gpu` waits for the frame instead), no reading of multisampled
+textures (distance is therefore a second colour target that gets resolved).
+
+## Files
+
+`bake` turns GLB models, the asteroids and a font into packs that are uploaded as they are: BC7/BC5
+textures with mipmaps, four levels of detail. Packs are not in Git. In `blood/`, after
+`eval "$(./toolchain.sh)"`:
+
+    blood build bake.main --release -o build/bake
+    build/bake ../game/assets /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf build/packs
+    blood build acceptance.main --release -o build/acceptance
+    build/acceptance --window --frames 2000
+
+Shaders are GLSL in `engine/shaders`, compiled by `build.sh` there into `spv` (in Git).
+
+## Acceptance scene
+
+A Marlin with plumes and trail, 40 more, a trade hub, 1,500 asteroids, planet with atmosphere, nebula,
+8,000 stars, instruments. `--view 1` to `3` are other places to look from, `--offset 20000` moves
+everything away from the origin, `--validate` turns on Vulkan's validation layer, `--gpu` measures the card.
+
+Checked in software (lavapipe): no validation messages, with and without a window; moved by 20 km, 0.02 %
+of the pixels differ visibly. Times on the GTX 1080: not measured yet.
