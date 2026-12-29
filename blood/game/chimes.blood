@@ -1,6 +1,5 @@
 /// What menus and screens sound like, the music of the main menu with the engines of the ship that flies behind it,
 /// and samples for the volume settings.
-/// After `ui_runtime.gd`.
 namespace game
 
 /// Decibels, in the order of `ui.Sound`.

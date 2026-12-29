@@ -13,7 +13,7 @@ test "a packed game finds its files beside itself, one in the checkout where the
         let packed = Files.beside("/games/space/")
         assert packed.packs == "/games/space/data/packs" && packed.sounds == "/games/space/data/sounds" && packed.shaders == "/games/space/data/shaders"
         let made = Files.beside("/home/me/blood/build/")
-        assert made.packs == "/home/me/blood/build/packs" && made.sounds == "/home/me/blood/build/../../game/assets/audio"
+        assert made.packs == "/home/me/blood/build/packs" && made.sounds == "/home/me/blood/build/../../assets/audio"
     }
 }
 

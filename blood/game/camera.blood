@@ -1,5 +1,5 @@
 /// The player's camera: from the cockpit or from behind, with a smooth change between them, free look, zoom, and
-/// a head that feels acceleration. After `camera_rig.gd`; pure, driven by what the ship shows this frame.
+/// a head that feels acceleration. Pure, driven by what the ship shows this frame.
 namespace game
 
 @derive(Copy, Eq, Show) pub enum CameraMode { Cockpit, Chase }

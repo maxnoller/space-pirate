@@ -1,4 +1,4 @@
-/// Repeats the games that `parity/godot/sim.gd` played: the same steps, commands and reports of the world.
+/// Repeats the games that the first version of the game played: the same steps, commands and reports of the world.
 /// Every answer and, at each checkpoint, everything the simulation keeps has to be the same.
 namespace sim
 

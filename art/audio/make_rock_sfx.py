@@ -4,7 +4,7 @@
 """Synthesises the sounds of breaking rock from scratch (no samples, so no licences).
 
 Run from the repo root:  uv run art/audio/make_rock_sfx.py
-Writes 48 kHz 16-bit mono WAVs to game/assets/audio/rocks/. Deterministic (fixed seeds).
+Writes 48 kHz 16-bit mono WAVs to assets/audio/rocks/. Deterministic (fixed seeds).
 
 Stone breaks in many tiny events: every sound is a cloud of short grains whose rate and size change
 over time, on top of a dull body thump. The building blocks come from make_weapon_sfx.py.

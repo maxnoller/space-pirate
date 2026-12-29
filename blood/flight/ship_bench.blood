@@ -1,7 +1,6 @@
 namespace flight
 
 /// One step of 40 ships whose pilots keep changing their minds.
-/// The same in GDScript: `parity/speed.sh`.
 pub fn bench_40_ships(mut b: std.perf.Bencher) -> u64 {
     let rng = core.Rng.new(1)
     let ships: Vec<Ship> = []

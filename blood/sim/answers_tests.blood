@@ -1,4 +1,4 @@
-/// What the screens ask the galaxy for, in the order of `_dump_answers` in `parity/godot/sim.gd`.
+/// What the screens ask the galaxy for, in the order of the reference file.
 namespace sim
 
 priv fn dump_answers(g: Galaxy) -> parity.Dump {

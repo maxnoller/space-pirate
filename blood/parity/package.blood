@@ -1,5 +1,5 @@
-/// For tests only: reads what the GDScript game computed (written by `godot/*.gd`) and tallies how far
-/// the Blood results are from it.
+/// For tests only: reads what the first version of the game, in Godot, computed (`data`, see `docs/blood-port.md`) and
+/// tallies how far these results are from it.
 Package {
     name: "parity"
     deps: [Dep { name: "math", source: .Blood }]

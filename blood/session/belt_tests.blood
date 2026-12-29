@@ -1,4 +1,4 @@
-/// Rocks in the sectors of a game: after the last part of `game/tests/test_asteroids.gd`.
+/// Rocks in the sectors of a game.
 namespace session
 
 /// The small galaxy with ore in Alpha and ice in Beta.

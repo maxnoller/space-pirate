@@ -1,5 +1,4 @@
 /// Draws what is in the world: ships, stations, gates, drones, and the lights of everything far away.
-/// After `ship_model.gd`, `world_station.gd`, `jump_gate.gd` and `engine_glows.gd`.
 namespace game
 
 /// The models of a ship class.

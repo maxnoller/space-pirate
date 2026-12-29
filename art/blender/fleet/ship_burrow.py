@@ -122,7 +122,7 @@ def front(m, glass):
     # offset cab, starboard; sensor deck to port
     with m.at((3.3, 8.3, 3.36)):
         eye = crew_cab(m, glass, 3.6, 3.7, 2.35, YELLOW, DARK, 2, roof_tint=BONE)
-    marker("Cockpit_Eye", eye, (0, 1, 0), {"forward": "-Z (Godot)"})
+    marker("Cockpit_Eye", eye, (0, 1, 0), {"forward": "-Z (glTF)"})
     for x in (1.7, 4.9):                                             # rollover bar
         m.tube([(x, 10.0, 3.4), (x, 9.95, 4.3), (x, 9.0, 5.98), (x, 6.6, 6.02), (x, 6.45, 5.0)], 0.075, 6, tint=STEEL)
     for i in range(4):
@@ -178,8 +178,8 @@ def arm(m, s):
 
 
 def cutter(name, tip, ax):
-    """Roadheader-style cone: local +Z (Godot local +Y) is the drill axis."""
-    c = MB(name, tip, None, ax.to_track_quat("Z", "Y").to_matrix(), props={"spin_axis": "local +Y (Godot)"})
+    """Roadheader-style cone: local +Z (in the game: local +Y) is the drill axis."""
+    c = MB(name, tip, None, ax.to_track_quat("Z", "Y").to_matrix(), props={"spin_axis": "local +Y (glTF)"})
     c.lathe([(0.02, 0), (0.02, 1.05), (0.35, 1.75), (1.1, 1.95), (1.9, 1.55), (2.7, 0.95), (3.15, 0.45), (3.25, 0)], 18, axis=(0, 0, 1), mat=METAL, tint=GREY, plain=True)
     n = 54
     for i in range(n):                    # picks on three spiral ridges

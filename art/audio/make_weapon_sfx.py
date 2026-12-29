@@ -4,7 +4,7 @@
 """Synthesises every weapon sound of the game from scratch (no samples, so no licences).
 
 Run from the repo root:  uv run art/audio/make_weapon_sfx.py
-Writes 48 kHz 16-bit mono WAVs to game/assets/audio/weapons/. Deterministic (fixed seeds).
+Writes 48 kHz 16-bit mono WAVs to assets/audio/weapons/. Deterministic (fixed seeds).
 
 Each shot is layered: a click transient (crispness), a crack or zap (character), a pitched-down
 thump (weight) and a filtered noise tail (space). Variations avoid the "machine" repetition.
@@ -16,7 +16,7 @@ import numpy as np
 from scipy.signal import butter, fftconvolve, istft, sosfilt, stft
 
 SR = 48000
-OUT = pathlib.Path(__file__).resolve().parents[2] / "game/assets/audio/weapons"
+OUT = pathlib.Path(__file__).resolve().parents[2] / "assets/audio/weapons"
 
 
 def t_(dur):

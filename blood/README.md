@@ -1,7 +1,7 @@
-# The native game
+# The game
 
-In [Blood](https://github.com/anomalyco/blood) 0.0.26 (pinned in `workspace.blood`). What belongs where, the
-conventions and the porting order: [docs/blood-port.md](../docs/blood-port.md).
+In [Blood](https://github.com/anomalyco/blood) 0.0.26 (pinned in `workspace.blood`). What belongs where, and the
+conventions: [docs/blood-port.md](../docs/blood-port.md).
 
 ```sh
 eval "$(./toolchain.sh)"           # compiler and clang, below ~/.local/share/blood
@@ -13,10 +13,10 @@ blood build soak.main --release -o build/soak && build/soak      # plays by itse
 
 ## Start and play
 
-From this folder, with the models and sounds of `../game/assets` and SDL 3.4:
+From this folder, with the models and sounds of `../assets` and SDL 3.4:
 
 ```sh
-blood build bake.main --release -o build/bake && build/bake ../game/assets fonts/OpenSans-SemiBold.ttf build/packs   # once, and after changes to the models
+blood build bake.main --release -o build/bake && build/bake ../assets fonts/OpenSans-SemiBold.ttf build/packs   # once, and after changes to the models
 blood build game.main --release -o build/game
 build/game                         # its options are at the top of game/main.blood
 ```

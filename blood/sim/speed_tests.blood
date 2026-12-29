@@ -2,7 +2,7 @@ namespace sim
 
 priv const TICKS: u64 = 6000
 
-/// The counterpart of `game/tests/test_sim_perf.gd`: the same stretch is replayed from one save, and the fastest
+/// The same stretch is replayed from one save, and the fastest
 /// run of every tick counts, because whatever differs is other load on the machine. Print it with
 /// `blood test sim -k "tick is fast" --release --show-output`.
 test "every tick is fast" {

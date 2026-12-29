@@ -1,6 +1,6 @@
 # Asset contract: ship model ↔ game
 
-Both the Blender pipeline (`art/`) and the Godot project (`game/`) depend on this file.
+Both the Blender pipeline (`art/`) and the game (`blood/`, above all `bake` and `shapes`) depend on this file.
 Change it only deliberately, and update both sides.
 
 ## Ship: "Marlin" (working name)
@@ -10,14 +10,14 @@ compact rear engine block). Our own design and name: not a replica, and no logos
 
 | Item | Value |
 |---|---|
-| Export file | `game/assets/ships/marlin/marlin.glb` (glTF binary, +Y up) |
+| Export file | `assets/ships/marlin/marlin.glb` (glTF binary, +Y up) |
 | Source | `art/blender/build_marlin.py` (procedural, reproducible) → `art/blender/marlin.blend` |
 | Units | meters, real scale; overall length ≈ 9–11 m, wingspan ≈ 8–10 m |
-| Orientation in Blender | nose points **+Y**, top is **+Z** (the glTF exporter makes that Godot **-Z forward, +Y up**) |
+| Orientation in Blender | nose points **+Y**, top is **+Z** (the glTF exporter makes that **-Z forward, +Y up**, the axes of the game) |
 | Origin | roughly the center of mass (just behind the cockpit, on the centerline) |
 | Budget | < 150k triangles total (v2 build: ~89k), apply all modifiers on export, meshes exported triangulated with tangents |
 | Materials | Principled BSDF only (glTF-safe). Textured, opaque: `Hull_Paint`, `Wing_Paint`, `Metal_Parts`, `Cockpit_Interior` (double-sided). Flat: `Canopy_Glass` (alpha blend, also used by the HUD combiner), `Engine_Glow` (emissive, nozzle + pod discs), `Screen_Glow` (emissive, uses `Screen_Atlas`), `NavLight_Red`, `NavLight_Green`, `NavLight_White` (emissive) |
-| Textures | Embedded in the glb (Godot extracts them next to it as `marlin_<Material>_<Map>.*`). Per textured material: `_BaseColor` (sRGB JPEG, AO multiplied in), `_ORM` (JPEG, R = AO, G = roughness, B = metallic; glTF metallicRoughness), `_Normal` (PNG, tangent space, OpenGL/+Y). Sizes: Hull_Paint 4096², the other three 2048², Screen_Atlas 512². Import them as VRAM compressed (normal maps with the normal-map flag). Sources are regenerated into `art/blender/textures/` by the build |
+| Textures | Embedded in the glb. Per textured material: `_BaseColor` (sRGB JPEG, AO multiplied in), `_ORM` (JPEG, R = AO, G = roughness, B = metallic; glTF metallicRoughness), `_Normal` (PNG, tangent space, OpenGL/+Y). Sizes: Hull_Paint 4096², the other three 2048², Screen_Atlas 512². `bake` compresses them for the card. Sources are regenerated into `art/blender/textures/` by the build |
 
 ### Required named nodes (objects / empties; names are exact and case-sensitive)
 | Node | Purpose |
@@ -37,23 +37,23 @@ compact rear engine block). Our own design and name: not a replica, and no logos
 | `RCS_Wing_L_U`, `RCS_Wing_L_D`, `RCS_Wing_R_U`, `RCS_Wing_R_D` | RCS exits on the wingtip fins; children of the wings |
 
 All `RCS_*` empties are oriented so that their local +Y (Blender) points along the exhaust direction, the same
-convention as the `Thruster_*` empties (in Godot that is the node's local **−Z**). Each RCS/nav-light empty also
+convention as the `Thruster_*` empties (in the game that is the node's local **−Z**). Each RCS/nav-light empty also
 carries a glTF extra (`points` or `color`). The nav-light meshes are already emissive; the empties are there for
 optional light sources or blinking.
 
-The game finds these by name (`find_child("Cockpit_Eye")` and so on). If the glb is missing,
-the game falls back to a placeholder ship that provides the same node names.
+`shapes` and `bake` find these by name when they turn the models into the game's own files. After a change to a model, `bake` has
+to run again (`blood/README.md`); `pack.sh` does it by itself.
 
 ## Fleet: other ships, stations and the gate
 
 Built by `art/blender/build_fleet.py` from one module per model in `art/blender/fleet/`. Same units, orientation and
-empty convention as the Marlin: **an empty's Godot local −Z is its direction** (exhaust, line of fire, out of the dock).
+empty convention as the Marlin: **an empty's local −Z in the game is its direction** (exhaust, line of fire, out of the dock).
 
 | Kind | File | Models |
 |---|---|---|
-| Ships | `game/assets/ships/<id>/<id>.glb`, `game/resources/ships/<id>_stats.tres` | `mule` freighter 45 m, `burrow` miner 40 m, `jackal` pirate fighter 11 m, `warden` corvette 38 m |
-| Stations | `game/assets/stations/<type>.glb` | `solar_plant`, `refinery`, `farm`, `factory`, `shipyard`, `trade_hub` |
-| Gate | `game/assets/stations/gate.glb` | ring in the XY plane around the origin, 250 m free opening |
+| Ships | `assets/ships/<id>/<id>.glb`; how it flies: `blood/data/ship_stats.blood` | `mule` freighter 45 m, `burrow` miner 40 m, `jackal` pirate fighter 11 m, `warden` corvette 38 m |
+| Stations | `assets/stations/<type>.glb` | `solar_plant`, `refinery`, `farm`, `factory`, `shipyard`, `trade_hub` |
+| Gate | `assets/stations/gate.glb` | ring in the XY plane around the origin, 250 m free opening |
 
 ### Ship nodes
 Always present: `Hull`, `Canopy`, `Cockpit_Eye`, `Thruster_Main`, `Gun_Muzzle`, `NavLight_L/R/Tail`, `RCS_Nose_L/R/U/D`,
@@ -78,14 +78,14 @@ Always present: `Hull`, `Canopy`, `Cockpit_Eye`, `Thruster_Main`, `Gun_Muzzle`, 
 | `Gate_Portal` | centre of the ring, −Z through it, extra `radius` |
 
 ### Collision
-`Col_*` meshes are convex. The game must hide them and make a `ConvexPolygonShape3D` from each. They may sit
+`Col_*` meshes are convex. The game does not draw them and makes a solid part from each. They may sit
 below a `Spin_*` node. Dock bays and the gate opening stay free.
 
 ### Materials and textures
 Allowed: `Ship_Paint`, `Ship_Metal`, `Station_Hull`, `Station_Metal`, `Station_Solar`, `Lights` (all emissive details, one atlas),
 `Canopy_Glass` (the only transparent one), `Engine_Glow`, and `Collision` on `Col_*`. Textures are **external and shared**
-(`game/assets/ships/shared/`, `game/assets/stations/shared/`); the glb files refer to them by relative path. Liveries and
-ambient occlusion are vertex colours, so a model must be drawn with vertex colour as albedo (the glTF import sets this).
+(`assets/ships/shared/`, `assets/stations/shared/`); the glb files refer to them by relative path. Liveries and
+ambient occlusion are vertex colours, so a model must be drawn with vertex colour as albedo.
 Budgets (triangles): small ship 25k, medium ship 40k, station 60k, gate 25k.
 
 ### Build, check, look
@@ -93,6 +93,6 @@ Budgets (triangles): small ship 25k, medium ship 40k, station 60k, gate 25k.
 blender -b -t 4 --factory-startup --python art/blender/build_fleet.py              # everything, about 2 minutes
 blender -b -t 4 --factory-startup --python art/blender/build_fleet.py -- --only=mule --fast
 python3 art/blender/check_fleet.py [model ...]
-godot --path game -s "$PWD/art/blender/tools/preview.gd" -- --model=ships/mule/mule --out=/tmp/out --with-marlin
+(cd blood && build/game --demo 1 build/fleet.png --scene fleet)                     # in the game, after `bake`; stations: --scene stations
 ```
 Preview sheets are in `art/blender/previews/fleet/`.

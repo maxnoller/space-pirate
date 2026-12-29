@@ -1,7 +1,3 @@
-# Godot
-game/.godot/
-game/export/
-*.import.tmp
 # Blender backups
 *.blend1
 *.blend2

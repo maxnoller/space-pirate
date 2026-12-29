@@ -1,4 +1,4 @@
-"""Modular station kit: docks, habitats, tanks, arrays, lattice, beacons. Blender frame: Z up (Godot +Y)."""
+"""Modular station kit: docks, habitats, tanks, arrays, lattice, beacons. Blender frame: Z up (in the game: +Y)."""
 
 import math
 import random

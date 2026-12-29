@@ -1,5 +1,5 @@
 /// What is written at the edges of the picture: sector, credits, mission, own hull and shield, the target, and
-/// the log. After `hud_panels.gd`.
+/// the log.
 namespace game
 
 priv const LOG_LINES: u64 = 5

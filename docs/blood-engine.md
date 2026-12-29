@@ -136,7 +136,7 @@ textures with mipmaps, four levels of detail. Packs are not in Git. In `blood/`,
 `eval "$(./toolchain.sh)"`:
 
     blood build bake.main --release -o build/bake
-    build/bake ../game/assets fonts/OpenSans-SemiBold.ttf build/packs
+    build/bake ../assets fonts/OpenSans-SemiBold.ttf build/packs
     blood build acceptance.main --release -o build/acceptance
     build/acceptance --window --frames 2000
     blood build game.main --release -o build/game
@@ -145,7 +145,7 @@ textures with mipmaps, four levels of detail. Packs are not in Git. In `blood/`,
 `pack.sh` does all of this and makes one folder of it that runs from anywhere: `build/space-pirate/`, with SDL beside the program
 (rpath `$ORIGIN`) and the rest in `data`. `game --album --icon FILE.png` draws the game's picture, which is in `game/desktop`.
 
-The font is Open Sans SemiBold, Godot's own, under the SIL Open Font License: `fonts/OFL.txt` has to be
+The font is Open Sans SemiBold, under the SIL Open Font License: `fonts/OFL.txt` has to be
 shipped with the game.
 
 Shaders are GLSL in `engine/shaders`, compiled by `build.sh` there into `spv` (in Git).

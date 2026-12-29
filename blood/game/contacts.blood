@@ -1,5 +1,5 @@
 /// Markers for what is out there: stations, gates, ships, the waypoint and the docking approach, with arrows at
-/// the edge for the few things worth turning round for. After `hud_contacts.gd`.
+/// the edge for the few things worth turning round for.
 ///
 /// To stay readable, names are only written for stations, gates, enemies and whatever is near the crosshair, and
 /// never on top of each other. The list is rebuilt a few times a second; the markers follow every frame.

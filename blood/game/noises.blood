@@ -1,5 +1,4 @@
 /// The sounds of the game. The player's own guns are heard as they are, everything else from where it happens.
-/// After `combat_audio.gd`.
 namespace game
 
 /// Variants of one sound: a random one plays, never the same twice in a row.

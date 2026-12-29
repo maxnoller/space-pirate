@@ -2,7 +2,7 @@ namespace session
 
 priv const TICKS: u64 = 600
 
-/// The counterpart of "cost" in `game/tests/test_world.gd`, once in the small galaxy of the tests and once in a real
+/// What a step of the game costs, once in the small galaxy of the tests and once in a real
 /// one: 24 ships fight and 16 freighters fly between them to a station. The same stretch is replayed, and the
 /// fastest run of every step counts, because whatever differs is other load on the machine. Print it with
 /// `blood test session -k "step is fast" --release --show-output`.

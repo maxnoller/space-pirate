@@ -4,7 +4,7 @@
 """Synthesises the interface sounds, the menu music and the idle engine hum (no samples, so no licences).
 
 Run from the repo root:  uv run art/audio/make_ui_sfx.py
-Writes 16-bit WAVs to game/assets/audio/ui/. Deterministic (fixed seeds).
+Writes 16-bit WAVs to assets/audio/ui/. Deterministic (fixed seeds).
 
 The interface sounds are small mechanical things: a relay, a detent, a switch. They are short and
 quiet on purpose, because they are heard hundreds of times.
@@ -16,7 +16,7 @@ import numpy as np
 from scipy.signal import butter, sosfilt, sosfiltfilt
 
 SR = 48000
-OUT = pathlib.Path(__file__).resolve().parents[2] / "game/assets/audio/ui"
+OUT = pathlib.Path(__file__).resolve().parents[2] / "assets/audio/ui"
 
 
 def t_(dur, sr=SR):

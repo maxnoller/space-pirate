@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// Rock, after asteroid.gdshader. Weathered skin and freshly broken stone share one material; the vertices say how
+// Rock. Weathered skin and freshly broken stone share one material; the vertices say how
 // far below the old skin a point lies. Cracks, heat and veins of ore are worked out per pixel in the rock's own
 // space, so they stay sharp on a coarse mesh and go on inside cuts.
 #include "frame.glsl"

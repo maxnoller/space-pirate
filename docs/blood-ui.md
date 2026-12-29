@@ -16,8 +16,8 @@ scrolled, the open list, the dragged slider.
   remembers its focus. A widget that wants an arrow key for itself takes it with `u.take(.Left)`.
 - **Layers**: a dialog calls `u.raise()`; what lies below is drawn but no longer answers.
 - **Sounds** are events in `u.sounds`; `game/chimes.blood` plays them.
-- **Text in front of a picture** (`u.on_picture`) gets a dark edge. Dim text is lighter than in the Godot version:
-  contrast 10:1 instead of 8:1 on panels, 6:1 instead of 5:1 in the pause menu in front of something white.
+- **Text in front of a picture** (`u.on_picture`) gets a dark edge. Dim text has a contrast
+  of 10:1 on panels and of 6:1 in the pause menu in front of something white.
 - **Colours** are in `theme.blood`. Friend, warning and enemy come from `u.good()`, `u.warn()`, `u.bad()`, which follow the colour vision
   setting; never use fixed colours for them.
 - **Notes**: with `u.watch` on, every widget and text leaves a note of what it says and where. Tests and scripts find things by
@@ -128,15 +128,15 @@ has the old value.
 
 `--set display/fov_chase=80` changes a setting for one run: `Settings.lend` remembers what the file has, and `to_text` writes that.
 
-Left out from the Godot version, because the engine has nothing like it: a choice of upscalers, smoothing after the picture, sky
-reflections, adaptive vsync.
+Without a setting, because the engine has nothing like it: a choice of upscalers, smoothing after the picture, sky reflections,
+adaptive vsync.
 
 The **output device** is kept by its name, in the file as in `Settings.outputs`, a list of all names ever heard of; the setting's value is the place
 in it. So a headset that is not plugged in stays chosen, and the list says "not connected".
 
 ## Tests and pictures
 
-- `ui/*_tests.blood` play with keys, mouse and gamepad on a file system in memory, after `test_menus.gd`.
+- `ui/*_tests.blood` play with keys, mouse and gamepad on a file system in memory.
 - `game/menus_tests.blood` checks every page in six windows (1280x720 to 3440x1440) at 75, 100, 125 and 150 %: no text cut short, nothing beside the
   screen, no two widgets on top of each other.
 - `game --album DIR [--size W H] [--scale PERCENT] [--only PAGE] [--time]` draws every page to a JPG; `--time` measures instead.

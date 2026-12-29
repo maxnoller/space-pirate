@@ -1,4 +1,4 @@
-/// After the first part of `game/tests/test_asteroids.gd`.
+/// Holes, cuts and surfaces of single rocks.
 namespace rock
 
 priv const FRONT: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 2.2 }

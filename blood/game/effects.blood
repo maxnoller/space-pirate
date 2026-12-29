@@ -1,6 +1,5 @@
 /// Sparks, flashes, tracers, burn marks, dust and the lines of the travel drive: what lights up for a moment.
-/// After `combat_effects.gd`, `projectile_system.gd`, `ship_weapon.gd`, `rcs_jets.gd`, `space_dust.gd` and
-/// `travel_effect.gd`. Colours are light and may be brighter than 1.
+/// Colours are light and may be brighter than 1.
 namespace game
 
 @derive(Copy) priv struct Spark { at: math.Vec3, velocity: math.Vec3, color: math.Vec3, age: f32, life: f32 }

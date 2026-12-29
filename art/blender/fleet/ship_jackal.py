@@ -47,7 +47,7 @@ def body(m, glass):
     # cab: a shuttle's crew cab at 70 percent scale
     with m.at((0, 0.72, 0.13), None, (0.70, 0.70, 0.70)):
         eye = crew_cab(m, glass, 1.95, 3.5, 2.05, PRIMER, DARK, 1, roof_tint=SOOT)
-    marker("Cockpit_Eye", eye, (0, 1, 0), {"forward": "-Z (Godot)"})
+    marker("Cockpit_Eye", eye, (0, 1, 0), {"forward": "-Z (glTF)"})
     # weld-on cage over the windows
     for s in (-1, 1):
         m.tube([(s * 0.71, 2.00, 0.74), (s * 0.71, 1.98, 0.84), (s * 0.71, 1.33, 1.66), (s * 0.71, -0.42, 1.68), (s * 0.71, -0.55, 1.50)], 0.028, 6, tint=STEEL)

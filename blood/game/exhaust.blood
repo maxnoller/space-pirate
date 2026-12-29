@@ -1,5 +1,4 @@
 /// A ship's engines: plumes and glow at the nozzles, the ribbon behind them, and their sound.
-/// After `engine_exhaust.gd` and `exhaust_trail.gd`. The first version had no sound in flight; this one hums.
 namespace game
 
 @derive(Copy) priv struct Puff { at: math.DVec3, time: f64 }

@@ -20,9 +20,9 @@ sys.path.insert(0, HERE)
 import bpy  # noqa: E402
 
 from marlin import common  # noqa: E402
-from fleet import glb, godot_import, kit, tiles  # noqa: E402
+from fleet import glb, kit, tiles  # noqa: E402
 
-ASSETS = os.path.join(os.path.dirname(os.path.dirname(HERE)), "game", "assets")
+ASSETS = os.path.join(os.path.dirname(os.path.dirname(HERE)), "assets")
 SHIPS = ["mule", "jackal", "burrow", "warden"]
 STATIONS = ["solar_plant", "refinery", "farm", "factory", "shipyard", "trade_hub", "gate"]
 ARGS = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
@@ -65,8 +65,6 @@ def main():
     only = opt("only")
     if opt("textures") or not (opt("fast") or opt("no-textures") or only):
         tiles.write_all(os.path.join(ASSETS, "ships", "shared"), os.path.join(ASSETS, "stations", "shared"))
-    for d in ("ships", "stations"):
-        godot_import.write(os.path.join(ASSETS, d, "shared"), "res://assets/%s/shared" % d)
     if opt("textures"):
         return
     for m in only.split(",") if only else SHIPS + STATIONS:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks every fleet glb against docs/asset-contract.md. Plain Python 3, no Blender or Godot needed.
+"""Checks every fleet glb against docs/asset-contract.md. Plain Python 3, no Blender needed.
 
     python3 art/blender/check_fleet.py [model ...] [--allow-missing]
 
@@ -15,7 +15,7 @@ import re
 import struct
 import sys
 
-ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "game", "assets")
+ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "assets")
 ALLOWED = {"Ship_Paint", "Ship_Metal", "Station_Hull", "Station_Metal", "Station_Solar", "Lights", "Canopy_Glass",
            "Engine_Glow"}
 SHIP_NODES = ["Hull", "Cockpit_Eye", "Thruster_Main", "Gun_Muzzle", "NavLight_L", "NavLight_R", "NavLight_Tail",
@@ -34,7 +34,7 @@ MODELS = {
     "trade_hub": ("stations/trade_hub", (300, 950), 60000, {"Spin_": 1}),
     "gate": ("stations/gate", (300, 520), 25000, {"Gate_Portal": 1}),
 }
-# free box in dock space (Godot axes): half width, half height, behind the marker, ahead of it
+# free box in dock space (axes of the game: Y up, -Z forward): half width, half height, behind the marker, ahead of it
 DOCK_CLEAR = {"S": (13.0, 7.0, 14.0, 250.0), "M": (26.0, 14.0, 30.0, 500.0)}
 
 
@@ -217,8 +217,6 @@ def check(model):
                     bad.append("%s exhaust direction %s" % (n, tuple(round(c, 2) for c in fwd(n))))
             if abs(lo[0] + hi[0]) > 0.35 * size[0] or abs(lo[2] + hi[2]) > 0.25 * size[2]:
                 bad.append("origin is far from the centre")
-        if not os.path.exists(os.path.join(ASSETS, "..", "resources", "ships", model + "_stats.tres")):
-            bad.append("missing stats .tres")
     elif model == "gate":
         if tuple(round(c, 3) for c in pos("Gate_Portal")) != (0, 0, 0) or abs(fwd("Gate_Portal")[2] + 1) > 0.01:
             bad.append("Gate_Portal must sit at the origin facing -Z")

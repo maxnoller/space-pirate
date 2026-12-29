@@ -36,7 +36,7 @@ from marlin import cockpit, common, hull, livery, render, texturing, wings  # no
 from marlin.common import EYE, ENGINE_Z, GUN_Z, MUZZLE_Y, PARTS, empty, join, rot_to  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(HERE))
-GLB_PATH = os.path.join(ROOT, "game", "assets", "ships", "marlin", "marlin.glb")
+GLB_PATH = os.path.join(ROOT, "assets", "ships", "marlin", "marlin.glb")
 BLEND_PATH = os.path.join(HERE, "marlin.blend")
 PREVIEW_DIR = os.path.join(HERE, "previews")
 TEX_DIR = os.path.join(HERE, "textures")
@@ -83,8 +83,8 @@ def join_nodes():
 
 
 def make_markers(nodes):
-    empty("Cockpit_Eye", EYE, props={"forward": "+Y (Blender) / -Z (Godot)"})
-    back = (0, 0, math.pi)       # local +Y (Godot -Z) points backward
+    empty("Cockpit_Eye", EYE, props={"forward": "+Y (Blender) / -Z (glTF)"})
+    back = (0, 0, math.pi)       # local +Y (in the game: -Z) points backward
     empty("Thruster_Main", (0, -4.02, ENGINE_Z), rot=back, size=0.5, props={"points": "-Y (backward)"})
     empty("Thruster_L", (-1.30, -3.90, ENGINE_Z), rot=back, props={"points": "-Y (backward)"})
     empty("Thruster_R", (1.30, -3.90, ENGINE_Z), rot=back, props={"points": "-Y (backward)"})

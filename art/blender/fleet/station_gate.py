@@ -1,4 +1,4 @@
-"""Jump gate: 256 m opening, segmented ring in the Blender XZ plane (Godot XY), four pylons, inward field emitters."""
+"""Jump gate: 256 m opening, segmented ring in the Blender XZ plane (XY in the game), four pylons, inward field emitters."""
 
 import math
 

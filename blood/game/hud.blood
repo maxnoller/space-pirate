@@ -1,4 +1,4 @@
-/// The flight instruments, after `hud_overlay.gd`: crosshair, steering circle, target, speed, boost, heat and
+/// The flight instruments: crosshair, steering circle, target, speed, boost, heat and
 /// state. What is out there is in `contacts.blood`, what is written at the edges in `panels.blood`.
 namespace game
 

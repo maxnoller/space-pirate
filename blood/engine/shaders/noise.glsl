@@ -1,4 +1,4 @@
-// Shared hash and noise helpers, as in the first version (game/shaders/noise_lib.gdshaderinc).
+// Shared hash and noise helpers.
 
 float hash13(vec3 p3) {
 	p3 = fract(p3 * 0.1031);

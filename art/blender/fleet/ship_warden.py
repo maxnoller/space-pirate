@@ -106,7 +106,7 @@ def bridge(m, glass):
         for s in (-1, 1):
             m.box((s * 1.62, -0.1, 0.42), (0.26, 3.5, 0.92), 0.06, PAINT, SLATE2)                  # cheek armour
             m.box((s * 1.60, -1.25, 1.45), (0.22, 1.1, 1.2), 0.05, PAINT, SLATE2)
-    marker("Cockpit_Eye", eye, (0, 1, 0), {"forward": "-Z (Godot)"})
+    marker("Cockpit_Eye", eye, (0, 1, 0), {"forward": "-Z (glTF)"})
     m.box((0, -7.4, z + 2.35), (2.9, 2.6, 2.0), 0.14, PAINT, SLATE2, top=(0.84, 0.8))
     for s in (-1, 1):
         m.quad(*[(s * 1.47, -7.4 + s * a, z + 1.8 + b) for a, b in ((-0.9, 0), (0.9, 0), (0.9, 0.26), (-0.9, 0.26))], row=Row("win_warm", 0.26))
@@ -129,7 +129,7 @@ def bridge(m, glass):
 def turret(i, origin, flip, first):
     """Twin mount. Turret_<i> yaws about its local up axis, Barrel_<i> pitches about its local X axis at the trunnion."""
     q = ry(180) if flip else None
-    t = MB("Turret_%d" % i, origin, None, q.to_3x3() if flip else None, props={"yaw_axis": "local +Y (Godot)"})
+    t = MB("Turret_%d" % i, origin, None, q.to_3x3() if flip else None, props={"yaw_axis": "local +Y (glTF)"})
     t.cyl((0, 0, -0.3), (0, 0, 0.22), 1.32, n=24, tint=DARK)
     t.lathe([(0.10, 1.20), (0.30, 1.42), (0.42, 1.42), (0.42, 0)], 24, axis=(0, 0, 1), mat=METAL, tint=STEEL, plain=True)
     side = [(1.55, 0.44), (1.75, 0.70), (0.75, 1.42), (-1.35, 1.42), (-1.85, 1.05), (-1.70, 0.44)]
@@ -140,7 +140,7 @@ def turret(i, origin, flip, first):
     t.prism([(0.15, 0.44), (0.15, 1.30), (-1.45, 1.30), (-1.65, 0.44)], -0.46, 0.46, "X", 0.04, PAINT, SLATE2)
     t.box((0, -1.05, 1.52), (0.9, 0.7, 0.22), 0.05, METAL, DARK)
     t.lathe([(0, 0), (0, 0.17), (0.32, 0.19), (0.32, 0.13), (0.24, 0)], 12, (0.62, 0.05, 1.56), mat=METAL, tint=DARK, plain=True)      # sight
-    b = MB("Barrel_%d" % i, (0, 0.55, 0.92), "Turret_%d" % i, props={"pitch_axis": "local +X (Godot)"})
+    b = MB("Barrel_%d" % i, (0, 0.55, 0.92), "Turret_%d" % i, props={"pitch_axis": "local +X (glTF)"})
     b.cyl((-0.44, 0, 0), (0.44, 0, 0), 0.34, n=14, tint=GREY)
     b.box((0, 0.35, 0), (0.86, 0.9, 0.56), 0.08, METAL, DARK, top=(0.95, 0.9))
     full = Matrix.Translation(Vector(origin)) @ (q if flip else Matrix.Identity(4))

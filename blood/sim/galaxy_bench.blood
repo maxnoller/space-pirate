@@ -1,7 +1,6 @@
 namespace sim
 
-/// One tick of the game for a galaxy that has been busy for half an hour, with some 420 ships. The same in
-/// GDScript: `parity/speed.sh`.
+/// One tick of the game for a galaxy that has been busy for half an hour, with some 420 ships.
 pub fn bench_tick(mut b: std.perf.Bencher) -> u64 {
     let g = running_galaxy()
     while b.step() {

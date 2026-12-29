@@ -1,4 +1,4 @@
-/// The practice target, put together from simple solids as in `target_drone.gd`.
+/// The practice target, put together from simple solids.
 namespace bake
 
 priv struct Mesh { pack: Pack, indices: Vec<u32> }

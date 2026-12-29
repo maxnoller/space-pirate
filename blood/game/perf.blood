@@ -1,4 +1,4 @@
-/// The performance display (F2): how long pictures take and what they consist of. After `perf_overlay.gd`.
+/// The performance display (F2): how long pictures take and what they consist of.
 namespace game
 
 priv const KEPT: u64 = 240

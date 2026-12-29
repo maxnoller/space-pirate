@@ -1,5 +1,5 @@
 /// The live picture behind the main menu: the Marlin cruising past a planet while the camera drifts around it.
-/// After `menu_backdrop.gd`. One ship and the sky, so it costs little.
+/// One ship and the sky, so it costs little.
 namespace game
 
 pub struct Backdrop {

@@ -3,7 +3,7 @@ namespace bake
 /// `parity/data/shapes.bin` has the models as Godot reads them.
 test "shapes are those Godot finds in the models" {
     provide { std.sys.Host } {
-        let ours = read_shapes("../game/assets")?
+        let ours = read_shapes("../assets")?
         let theirs = shapes.read(std.sys.Fs.read("parity/data/shapes.bin")?)?
         assert ours.len() == theirs.len()
         for i in 0..ours.len() {

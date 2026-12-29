@@ -1,6 +1,5 @@
 /// Rocks, the lumps and the ore that come off them, chips and dust. What is where is in `World`; here are the
 /// meshes, which other threads make, and what flies about for a moment.
-/// After `asteroid_field.gd`, `asteroid_library.gd` and `asteroid_debris.gd`.
 namespace game
 
 /// Work for the helping threads.
@@ -529,7 +528,7 @@ priv fn Rocks.draw_debris(mut s: Rocks, mut r: engine.Renderer, dt: f32) {
     }
 }
 
-/// Shows and plays what a rock did. After the calls of `debris` in `asteroid_body.gd` and `asteroid_fragment.gd`.
+/// Shows and plays what a rock did.
 pub fn Rocks.tell(mut s: Rocks, mut e: Effects, mut n: Noises, mut sounds: engine.Sounds, what: world.RockEvent) {
     match what {
         .Reshaped { rock: id, first, last } => s.reshaped(id, first, last)

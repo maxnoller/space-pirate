@@ -4,7 +4,7 @@
 # SDL 3.4 or newer has to be installed. SDL3_LIBRARY=/path/to/libSDL3.so.0 takes another one.
 set -eu
 cd "$(dirname "$0")"
-assets=../game/assets
+assets=../assets
 packs=build/packs
 out=build/space-pirate
 
@@ -16,7 +16,7 @@ if [ ! -f "$sdl" ]; then
 fi
 
 # Models, rocks and the font, if they or what makes them have changed.
-if [ ! -f "$packs/font.sdf" ] || [ -n "$(find "$assets" bake engine/model.blood shapes rock fonts -newer "$packs/font.sdf" -type f ! -name '*.import' ! -name '*_tests.blood' | head -n 1)" ]; then
+if [ ! -f "$packs/font.sdf" ] || [ -n "$(find "$assets" bake engine/model.blood shapes rock fonts -newer "$packs/font.sdf" -type f ! -name '*_tests.blood' | head -n 1)" ]; then
 	blood build bake.main --release -o build/bake
 	build/bake "$assets" fonts/OpenSans-SemiBold.ttf "$packs"
 fi

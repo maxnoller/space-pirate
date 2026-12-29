@@ -1,4 +1,4 @@
-/// The sky of a sector: every one has its own sun, planet and view of the galaxy. After `sector_look.gd`.
+/// The sky of a sector: every one has its own sun, planet and view of the galaxy.
 namespace game
 
 /// Colours of the air of planets, sRGB.

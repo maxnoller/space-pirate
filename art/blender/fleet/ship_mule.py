@@ -72,7 +72,7 @@ def cab_module(m, glass):
     # crew cab on top, plinth behind it
     with m.at((0, 17.6, 1.42)):
         eye = crew_cab(m, glass, 4.0, 4.0, 2.4, BONE, DARK, 2, roof_tint=GREEN)
-    marker("Cockpit_Eye", eye, (0, 1, 0), {"forward": "-Z (Godot)"})
+    marker("Cockpit_Eye", eye, (0, 1, 0), {"forward": "-Z (glTF)"})
     m.box((0, 14.2, 2.35), (4.6, 2.8, 2.1), 0.16, PAINT, BONE, top=(0.86, 0.90))
     equipment(m, (0, 14.2, 3.40), (3.4, 2.0, 0.55), (0, 0, 1), 4, GREY)
     dish(m, (-1.4, 13.1, 4.6), (-0.5, 0.5, 0.75), 0.75, BONE)

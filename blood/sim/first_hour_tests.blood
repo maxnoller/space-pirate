@@ -1,4 +1,4 @@
-/// The income numbers of `docs/game-design.md`, after `game/tests/test_sim_first_hour.gd`: what a company freighter
+/// The income numbers of `docs/game-design.md`: what a company freighter
 /// earns, and how long a newcomer who trades, runs errands and fights a few pirates needs for their first 100,000 Cr.
 /// Whoever changes prices, rewards or ships sees here what that does to the game.
 namespace sim

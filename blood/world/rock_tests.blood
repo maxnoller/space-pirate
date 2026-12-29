@@ -1,4 +1,4 @@
-/// After the second part of `game/tests/test_asteroids.gd`.
+/// Rocks in the world: hit, broken, bumped into, collected.
 namespace world
 
 /// The ship that shoots in these tests; it is not in the world.

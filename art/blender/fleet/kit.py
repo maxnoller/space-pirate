@@ -501,7 +501,7 @@ def text_mesh(string):
 
 # ---------------------------------------------------------------------------- markers and collision
 def marker(name, pos, direction=(0, 1, 0), props=None, parent=None):
-    """Empty whose Blender local +Y (Godot local -Z) points along `direction`; world coordinates."""
+    """Empty whose Blender local +Y (in the game: local -Z) points along `direction`; world coordinates."""
     m = Matrix.Translation(Vector(pos)) @ rot_to(direction).to_matrix().to_4x4()
     MARKERS.append((name, m, props or {}, parent))
 
