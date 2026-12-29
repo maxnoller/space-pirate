@@ -104,7 +104,7 @@ func _draw() -> void:
 		return
 	if session.dock_state == PlayerSession.Dock.DOCKED:
 		if not session.is_screen_open():
-			var hint := "F  LAUNCH" if session.screens == null else "F  LAUNCH     ENTER  STATION"
+			var hint := "F  LAUNCH     ENTER  STATION"
 			_text(font, Vector2(vp.x * 0.5, vp.y * 0.9), "DOCKED AT " + session.dock_station.station.name.to_upper(), int(20 * ui), HudOverlay.COLOR_GOOD, 0)
 			_text(font, Vector2(vp.x * 0.5, vp.y * 0.9 + 24 * ui), hint, int(15 * ui), HudOverlay.COLOR_MAIN, 0)
 		return

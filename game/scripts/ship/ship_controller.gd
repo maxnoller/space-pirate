@@ -73,6 +73,8 @@ var model: ShipModel
 ## Optional guns (child nodes "Weapon" and "HeavyWeapon"); null when not fitted.
 var weapon: ShipWeapon
 var heavy_weapon: ShipWeapon
+## Null unless the model has turrets.
+var turrets: ShipTurrets
 
 var _boost_regen_timer := 0.0
 var _prev_velocity := Vector3.ZERO
@@ -124,6 +126,7 @@ func _ready() -> void:
 	health = Health.of(self) as ShipHealth
 	travel_speed = float(GameData.SHIP_CLASSES.get(ship_class, {}).get("travel_speed", travel_speed))
 	_build_collision()
+	turrets = ShipTurrets.attach(self)
 	if simple:
 		# The pilot sets the throttle directly and nobody sits in this cockpit.
 		set_physics_process(false)
@@ -440,14 +443,9 @@ func _build_collision() -> void:
 		mass / 12.0 * (s.y * s.y + s.z * s.z),
 		mass / 12.0 * (s.x * s.x + s.z * s.z),
 		mass / 12.0 * (s.x * s.x + s.y * s.y))
-	if length > 20.0:
-		var bulk := CollisionShape3D.new()
-		bulk.name = "HullShape"
-		var bulk_box := BoxShape3D.new()
-		bulk_box.size = aabb.size * Vector3(0.8, 0.85, 0.97)
-		bulk.shape = bulk_box
-		bulk.position = center
-		add_child(bulk)
+	var parts: Array = ShipHull.of(ship_class).collision if model != null and not model.is_placeholder else []
+	if not parts.is_empty():
+		ModelParts.add_shapes(self, parts)
 		return
 
 	var hull := CollisionShape3D.new()
@@ -488,7 +486,7 @@ func _attach_engine_effects() -> void:
 		var exhaust := EngineExhaust.new()
 		exhaust.name = "EngineExhaust"
 		exhaust.ship = self
-		exhaust.size_scale = 1.0 if i == 0 else 0.55
+		exhaust.size_scale = ModelParts.extra(nozzle, "radius", 0.62 if i == 0 else 0.341) / 0.62 * model.visual_root.scale.x
 		exhaust.with_trail = i == 0
 		nozzle.add_child(exhaust)
 		# Always exhaust along the ship's +Z, whatever the marker's own orientation/scale.

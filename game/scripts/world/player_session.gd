@@ -28,8 +28,7 @@ var camera_rig: CameraRig
 var transition: Transition
 var effects: CombatEffects
 var audio: CombatAudio
-## ScreenManager, once the screens package is in the scene.
-var screens: Node
+var screens: ScreenManager
 
 var dock_state := Dock.NONE
 var dock_station: WorldStation
@@ -63,10 +62,8 @@ func setup(galaxy: GalaxySim) -> void:
 	sim.ship_undocked.connect(_on_sim_undocked)
 	sim.ship_orders_changed.connect(_on_orders_changed)
 	view.docked.connect(_on_pilot_docked)
-	if screens != null and screens.has_signal(&"waypoint_set"):
-		screens.connect(&"waypoint_set", _on_waypoint_set)
-	if screens != null and screens.has_signal(&"undock_requested"):
-		screens.connect(&"undock_requested", undock)
+	screens.waypoint_set.connect(_on_waypoint_set)
+	screens.undock_requested.connect(undock)
 	view.pilot_arrived.connect(_on_pilot_arrived)
 
 
@@ -96,7 +93,7 @@ func adopt(state: ShipState) -> void:
 	var station := view.get_station(state.docked_at) if state.is_docked() else null
 	if station != null:
 		dock_station = station
-		dock_index = maxi(station.reserve_dock(state.id, station.position), 0)
+		dock_index = maxi(station.reserve_dock(state.id, station.position, SectorView.is_large(state.ship_class)), 0)
 		_settle_in_dock(false)
 	else:
 		ship.place(Transform3D(Basis(state.rot.normalized()), _free_spot(state.pos)), state.vel.limit_length(200.0))
@@ -168,7 +165,7 @@ func _physics_process(delta: float) -> void:
 
 
 func is_screen_open() -> bool:
-	return screens != null and screens.has_method("is_open") and screens.is_open()
+	return screens != null and screens.is_open()
 
 
 # --- Navigation and autopilot --------------------------------------------------------------------
@@ -210,12 +207,11 @@ func nav_point() -> Dictionary:
 
 ## The mission the player follows, else the first active one, else {}.
 func current_mission() -> Dictionary:
-	var tracked: Variant = sim.get(&"tracked_mission_id")
 	var first := {}
 	for mission in sim.missions:
 		if mission.get("state") != &"active":
 			continue
-		if mission.get("id") == tracked:
+		if mission.id == sim.tracked_mission_id:
 			return mission
 		if first.is_empty():
 			first = mission
@@ -225,9 +221,9 @@ func current_mission() -> Dictionary:
 ## Where the current mission leads, as a point in this sector: {pos, label}, or {}.
 func mission_point() -> Dictionary:
 	var mission := current_mission()
-	if mission.is_empty() or not sim.has_method(&"mission_target") or view.sector == null:
+	if mission.is_empty() or view.sector == null:
 		return {}
-	var target: Dictionary = sim.call(&"mission_target", mission.id)
+	var target := sim.mission_target(mission.id)
 	if target.is_empty():
 		return {}
 	if target.sector == view.sector.id:
@@ -246,7 +242,7 @@ func toggle_autopilot() -> void:
 	if nav.is_empty():
 		_pick_destination()
 	if nav.is_empty() and not mission_point().is_empty():
-		var goal: Dictionary = sim.call(&"mission_target", current_mission().id)
+		var goal := sim.mission_target(current_mission().id)
 		set_nav(goal.sector, goal.pos, goal.station, current_mission().title, goal.ship)
 	if nav.is_empty():
 		notice.emit("NO DESTINATION: POINT AT A STATION OR GATE")
@@ -450,7 +446,7 @@ func request_dock(station: WorldStation) -> void:
 	if sim.is_hostile(&"player", station.station.owner):
 		notice.emit("DOCKING DENIED: %s IS HOSTILE" % String(GameData.FACTIONS[station.station.owner].name).to_upper())
 		return
-	var dock := station.reserve_dock(ship.sim_id, ship.global_position)
+	var dock := view.request_port(station, ship, ship.sim_id)
 	if dock < 0:
 		notice.emit("ALL PORTS TAKEN")
 		return
@@ -554,7 +550,7 @@ func _settle_in_dock(arrived: bool) -> void:
 
 
 func open_station_screen() -> void:
-	if dock_state != Dock.DOCKED or screens == null or not screens.has_method("open"):
+	if dock_state != Dock.DOCKED:
 		return
 	flight_input.set_mouse_captured(false)
 	screens.open(&"station", {station = dock_station.station_id})
@@ -573,7 +569,7 @@ func _on_sim_undocked(state: ShipState, _station: StationState) -> void:
 
 
 func _launch() -> void:
-	if is_screen_open() and screens.has_method("close"):
+	if is_screen_open():
 		screens.close()
 	dock_state = Dock.NONE
 	dock_station.release_dock(ship.sim_id)
@@ -748,8 +744,6 @@ func _take_over() -> void:
 
 func _enter_player_ship() -> void:
 	var state := sim.player_ship()
-	if state == null:
-		state = _replacement_ship()
 	if state.sector_id != view.sector.id:
 		await view.load_sector(state.sector_id)
 		sector_entered.emit(view.sector)
@@ -762,20 +756,3 @@ func _enter_player_ship() -> void:
 	adopt(state)
 	_safe_time = 6.0
 	ship.health.invulnerable = true
-
-
-## The simulation decides what the player gets after losing a ship. Without such a rule: a new
-## Marlin at the nearest friendly station.
-func _replacement_ship() -> ShipState:
-	if sim.has_method("respawn_player"):
-		sim.call("respawn_player")
-		if sim.player_ship() != null:
-			return sim.player_ship()
-	var home: StationState = null
-	for station: StationState in sim.stations.values():
-		if not sim.is_hostile(&"player", station.owner) and (home == null or station.sector_id == view.sector.id and home.sector_id != view.sector.id):
-			home = station
-	var state := sim.add_ship(&"marlin", home.sector_id, home.pos, &"player", "Marlin")
-	sim.player_ship_id = state.id
-	sim.report_docked(state.id, home.id)
-	return state

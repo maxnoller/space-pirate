@@ -16,6 +16,7 @@
 [ext_resource type="Script" path="res://scripts/world/player_session.gd" id="16_session"]
 [ext_resource type="Script" path="res://scripts/world/travel_effect.gd" id="17_travel"]
 [ext_resource type="Script" path="res://scripts/world/transition.gd" id="18_transition"]
+[ext_resource type="Script" path="res://scripts/ui/screens/screen_manager.gd" id="19_screens"]
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1_main")
@@ -70,3 +71,7 @@ script = ExtResource("9_hud")
 ship_path = NodePath("../PlayerShip")
 input_path = NodePath("../PlayerInput")
 camera_rig_path = NodePath("../CameraRig")
+
+[node name="Screens" type="CanvasLayer" parent="."]
+layer = 10
+script = ExtResource("19_screens")

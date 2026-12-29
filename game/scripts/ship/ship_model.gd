@@ -9,7 +9,8 @@ extends Node3D
 
 signal model_loaded(is_placeholder: bool)
 
-@export_file("*.glb", "*.gltf") var model_path: String = "res://assets/ships/marlin/marlin.glb"
+const TURRET_RANGE := 900.0
+
 @export var force_placeholder: bool = false
 @export var ship_class: StringName = &"marlin"
 ## Use the merged mesh every ship of the class shares (ShipHull) instead of an own copy of the
@@ -17,6 +18,9 @@ signal model_loaded(is_placeholder: bool)
 @export var shared := false
 
 var is_placeholder := true
+var model_path: String:
+	get:
+		return ShipHull.model_path(ship_class)
 var visual_root: Node3D
 var cockpit_eye: Node3D
 var thruster_main: Node3D
@@ -24,6 +28,8 @@ var gun_muzzle: Node3D
 var canopy: Node3D
 
 var _bounds := AABB()
+var _hull_mesh: MeshInstance3D
+var _loaded := true
 var _engine_glow: Array[BaseMaterial3D] = []
 var _engine_glow_energy := PackedFloat32Array()
 
@@ -34,10 +40,10 @@ func _ready() -> void:
 		return
 	var root: Node3D = null
 	if not force_placeholder:
-		root = load_model(model_path)
+		root = ShipHull.load_scene(ship_class)
 	is_placeholder = root == null
 	if root == null:
-		root = PlaceholderShipBuilder.build_class(ship_class)
+		root = PlaceholderShipBuilder.build()
 	visual_root = root
 	add_child(root)
 	_strip_cameras_and_lights(root)
@@ -66,10 +72,12 @@ func _build_shared() -> void:
 	visual_root = Node3D.new()
 	visual_root.name = "SharedHull"
 	add_child(visual_root)
-	var mi := MeshInstance3D.new()
-	mi.name = "Hull"
-	mi.mesh = hull.mesh
-	visual_root.add_child(mi)
+	_hull_mesh = MeshInstance3D.new()
+	_hull_mesh.name = "Hull"
+	_hull_mesh.mesh = hull.mesh
+	visual_root.add_child(_hull_mesh)
+	if not hull.turrets.is_empty():
+		_build_turrets(hull)
 	for marker_name in hull.markers:
 		var marker := Marker3D.new()
 		marker.name = marker_name
@@ -81,16 +89,57 @@ func _build_shared() -> void:
 	model_loaded.emit(is_placeholder)
 
 
+## Up close the turrets are separate meshes that turn; far away they are part of the hull.
+func _build_turrets(hull: ShipHull) -> void:
+	_hull_mesh.visibility_range_begin = TURRET_RANGE
+	var body := MeshInstance3D.new()
+	body.name = "Body"
+	body.mesh = hull.body_mesh
+	body.visibility_range_end = TURRET_RANGE
+	visual_root.add_child(body)
+	for turret in hull.turrets:
+		var base := MeshInstance3D.new()
+		base.name = turret.label
+		base.mesh = turret.mesh
+		base.transform = turret.xf
+		base.visibility_range_end = TURRET_RANGE
+		visual_root.add_child(base)
+		var barrel := MeshInstance3D.new()
+		barrel.name = turret.barrel_label
+		barrel.mesh = turret.barrel_mesh
+		barrel.transform = turret.barrel_xf
+		barrel.visibility_range_end = TURRET_RANGE
+		base.add_child(barrel)
+		for muzzle_name in turret.muzzles:
+			var muzzle := Marker3D.new()
+			muzzle.name = muzzle_name
+			muzzle.transform = turret.muzzles[muzzle_name]
+			barrel.add_child(muzzle)
+
+
+## Freighters show their containers, miners their ore, only while something is in the hold.
+func set_loaded(loaded: bool) -> void:
+	if loaded == _loaded:
+		return
+	_loaded = loaded
+	if _hull_mesh != null:
+		var hull := ShipHull.of(ship_class)
+		_hull_mesh.mesh = hull.mesh if loaded else hull.empty_mesh
+	elif visual_root != null:
+		for node in visual_root.find_children("Cargo_*", "Node3D", true, false):
+			(node as Node3D).visible = loaded
+
+
 ## Bounds of the hull in ship space, measured once at load.
 func get_bounds() -> AABB:
 	return _bounds
 
 
-## Gun_Muzzle_L/R... for the primary guns when the model has them, else the nose muzzle.
+## Every Gun_Muzzle, Gun_Muzzle_2, ... for the primary guns, or only the first one.
 func get_gun_muzzles(nose_only := false) -> Array[Node3D]:
 	var out: Array[Node3D] = []
 	if not nose_only and visual_root != null:
-		for node in visual_root.find_children("Gun_Muzzle_*", "Node3D", true, false):
+		for node in visual_root.find_children("Gun_Muzzle*", "Node3D", true, false):
 			out.append(node as Node3D)
 	if out.is_empty():
 		out.append(gun_muzzle)

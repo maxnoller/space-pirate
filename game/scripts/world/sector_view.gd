@@ -198,6 +198,7 @@ func _report(pilot: AiPilot, elapsed: float) -> void:
 	var distance := ship.global_position.distance_squared_to(player.global_position)
 	var busy: bool = pilot.is_fighting or pilot.state.task.get("kind", &"idle") == &"dock"
 	update_relation(ship, pilot)
+	ship.model.set_loaded(not pilot.state.cargo.is_empty())
 	ship.tick_divisor = 1 if distance < 2.25e6 else 2 if distance < 1.6e7 or busy else 4
 
 
@@ -228,7 +229,9 @@ func _refresh_population() -> void:
 			_remove_body(id, true)
 	for id: int in parked.keys():
 		var state: ShipState = sim.ships.get(id)
-		if state == null or not state.is_docked():
+		if state != null and not state.is_docked() and state.sector_id == sector.id and not _faces_out(parked[id]):
+			state.in_world = true  # let it finish turning round in the bay
+		elif state == null or not state.is_docked():
 			_release_parked(id, state)
 		elif parked[id].global_position.distance_to(eye) > DESPAWN_RANGE:
 			_free_parked(id)
@@ -251,15 +254,16 @@ func spawn_ship(state: ShipState) -> ShipController:
 	for station in stations:
 		if state.pos.distance_to(station.position) < station.radius + half:
 			# It just left the station: start it from a port.
-			var dock := station.reserve_dock(state.id, player.global_position if state.id % 2 else Vector3.ZERO)
+			var dock := station.reserve_dock(state.id, player.global_position if state.id % 2 else Vector3.ZERO, is_large(state.ship_class))
 			if dock >= 0:
 				xf = Transform3D(station.docks[dock].basis, station.dock_position(dock, half))
+				pilot.launch_time = station.exit_distance(dock, half) / AiPilot.LAUNCH_SPEED + 1.0
 				station.release_dock(state.id)
 			else:
 				var out := Vector3(sin(state.id), 0.3, cos(state.id)).normalized()
 				xf = Transform3D(Basis.looking_at(out), station.position + out * (station.radius + half + 60.0))
+				pilot.launch_time = 3.0
 			velocity = -xf.basis.z * 15.0
-			pilot.launch_time = 7.0
 			break
 	for gate in gates:
 		if state.pos.distance_to(gate.position) < 200.0:
@@ -281,6 +285,7 @@ func _create_body(state: ShipState) -> ShipController:
 	add_child(ship)
 	ship.add_to_group(TargetTracker.GROUP)
 	ship.health.setup(state.def().hull, state.def().shield, state.hull, state.shield)
+	ship.model.set_loaded(not state.cargo.is_empty())
 	ship.health.damaged.connect(_on_damaged.bind(ship))
 	ship.health.died.connect(_on_died.bind(ship))
 	ship.crashed.connect(_on_crashed.bind(ship))
@@ -334,12 +339,32 @@ func _fill_docks() -> void:
 		if not state.is_docked() or state.id == sim.player_ship_id:
 			continue
 		var station := get_station(state.docked_at)
-		if station == null or station.occupants.count(-1) <= 1:
+		if station == null or station.count_free(is_large(state.ship_class)) <= 1:
 			continue
-		var dock := station.reserve_dock(state.id, Vector3(state.id * 37 % 11 - 5, 0, state.id * 53 % 13 - 6) * 1000.0)
+		var dock := station.reserve_dock(state.id, Vector3(state.id * 37 % 11 - 5, 0, state.id * 53 % 13 - 6) * 1000.0, is_large(state.ship_class))
 		var ship := _create_body(state)
 		ship.place(Transform3D(station.docks[dock].basis, station.dock_position(dock, ship.get_half_length())))
 		_park(ship, dock, station)
+
+
+static func is_large(ship_class: StringName) -> bool:
+	return GameData.SHIP_CLASSES[ship_class].size != "S"
+
+
+## A port for a ship on its way in, or -1. If all are taken, a docked ship that nobody is looking
+## at is moved into the hangar.
+func request_port(station: WorldStation, ship: ShipController, id: int) -> int:
+	var large := is_large(ship.ship_class)
+	var dock := station.reserve_dock(id, ship.global_position, large)
+	if dock >= 0:
+		return dock
+	for i in station.docks.size():
+		var guest := station.occupants[i]
+		if station.fits(i, large) and parked.has(guest) and (ship == player
+				or station.docks[i].origin.distance_to(player.global_position) > 700.0):
+			_free_parked(guest)
+			return station.reserve_dock(id, ship.global_position, large)
+	return -1
 
 
 func _park(ship: ShipController, dock: int, station: WorldStation) -> void:
@@ -365,6 +390,11 @@ func _turn_parked(ship: ShipController, delta: float) -> void:
 	ship.global_transform = Transform3D(basis.slerp(goal, step).orthonormalized(), ship.global_position)
 
 
+static func _faces_out(ship: ShipController) -> bool:
+	var goal: Basis = ship.get_meta(&"parked_basis")
+	return ship.global_basis.z.dot(goal.z) > 0.98
+
+
 func _free_parked(id: int) -> void:
 	var ship := parked[id]
 	parked.erase(id)
@@ -381,14 +411,18 @@ func _release_parked(id: int, state: ShipState) -> void:
 		return
 	var ship := parked[id]
 	parked.erase(id)
+	var way_out := 300.0
 	for station in stations:
+		var dock := station.occupant_dock(id)
+		if dock >= 0:
+			way_out = station.exit_distance(dock, ship.get_half_length())
 		station.release_dock(id)
 	ship.freeze = false
 	ship.health.setup(state.def().hull, state.def().shield, state.hull, state.shield)
 	ship.add_to_group(TargetTracker.GROUP)
 	ship.place(ship.global_transform, -ship.global_basis.z * 12.0)
 	var pilot := AiPilot.new(ship, state, self)
-	pilot.launch_time = 7.0
+	pilot.launch_time = way_out / AiPilot.LAUNCH_SPEED + 1.0
 	bodies[id] = ship
 	pilots.append(pilot)
 	state.in_world = true
@@ -411,8 +445,8 @@ func pilot_docked(pilot: AiPilot, station: WorldStation) -> void:
 	sim.report_docked(id, station.station_id)
 	if not pilot.state.is_docked():
 		# The station refused: leave again and see what the simulation wants next.
+		pilot.launch_time = station.exit_distance(station.occupant_dock(id), ship.get_half_length()) / AiPilot.LAUNCH_SPEED + 1.0
 		station.release_dock(id)
-		pilot.launch_time = 7.0
 		return
 	bodies.erase(id)
 	pilots.erase(pilot)
@@ -596,6 +630,10 @@ static func _around(center: Vector3, clearance: float, from: Vector3, to: Vector
 	var closest := Geometry3D.get_closest_point_to_segment(center, from, to)
 	var away := closest - center
 	var distance := away.length()
+	var inside := from - center
+	if inside.length() < clearance and (to - from).dot(inside) < 0.0 and to.distance_to(center) > clearance:
+		# Among the station's arms with the goal behind it: get clear first.
+		return center + inside.normalized() * clearance * 1.3
 	# Already leaving, or the goal itself is that close: fly straight.
 	if distance >= clearance or closest.is_equal_approx(from) or closest.is_equal_approx(to) \
 			or from.distance_to(center) > nearest:

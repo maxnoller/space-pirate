@@ -55,7 +55,7 @@ func set_mouse_captured(captured: bool) -> void:
 
 
 func is_free_looking() -> bool:
-	return not scripted and Input.is_action_pressed(GameInput.FREE_LOOK)
+	return enabled and not scripted and Input.is_action_pressed(GameInput.FREE_LOOK)
 
 
 func _unhandled_input(event: InputEvent) -> void:

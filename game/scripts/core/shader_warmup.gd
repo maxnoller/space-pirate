@@ -170,6 +170,17 @@ func _add_ship_hulls() -> void:
 		i += 1
 
 
+## A whole station, tiny: its materials are shared by all the others.
+func _add_model(path: String) -> void:
+	var model := ShipModel.load_model(path)
+	if model == null:
+		return
+	ModelParts.take_collision(model, path)
+	model.scale = Vector3.ONE * 0.0004
+	model.position = Vector3(0.6, -0.5, 0.0)
+	_warmup_rig.add_child(model)
+
+
 func _spawn_warmup_rig() -> void:
 	if camera_rig == null or camera_rig.camera == null:
 		return
@@ -186,11 +197,11 @@ func _spawn_warmup_rig() -> void:
 		for m in ship.model.get_warmup_materials():
 			if m not in mats:
 				mats.append(m)
-	for m: Material in StationBuilder.materials().values():
-		mats.append(m)
 	mats.append(JumpGate.get_portal_material())
 	if sector_view != null:
 		_add_ship_hulls()
+		_add_model("res://assets/stations/trade_hub.glb")
+		_add_model("res://assets/stations/solar_plant.glb")
 	if space_env != null and space_env.planet != null:
 		for m in space_env.planet.get_warmup_materials():
 			if m not in mats:

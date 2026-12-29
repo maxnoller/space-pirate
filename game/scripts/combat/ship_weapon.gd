@@ -139,11 +139,41 @@ func is_assist_engaged() -> bool:
 		tracker.target, stats.muzzle_speed, stats.lifetime)
 
 
+## Where turrets should point: at the target if the pilot has one, else ahead.
+func get_turret_direction() -> Vector3:
+	if gimbal_direction != Vector3.ZERO:
+		return gimbal_direction
+	var ahead := -ship.global_basis.z.normalized()
+	if tracker == null or tracker.target == null or not is_instance_valid(tracker.target):
+		return ahead
+	var velocity := Vector3.ZERO
+	if tracker.target is RigidBody3D:
+		velocity = (tracker.target as RigidBody3D).linear_velocity
+	var lead := Ballistics.lead_offset(tracker.target.global_position - ship.global_position,
+		velocity - ship.linear_velocity, stats.muzzle_speed, stats.lifetime)
+	return lead.normalized() if lead.is_finite() else ahead
+
+
+## The next barrel that has turned far enough towards `dir`, or -1.
+func _bearing_muzzle(dir: Vector3) -> int:
+	for i in muzzles.size():
+		var index := (_next_muzzle + i) % muzzles.size()
+		if ShipTurrets.bears(muzzles[index], dir):
+			return index
+	return -1
+
+
 func _fire(power: float) -> void:
 	var index := _next_muzzle
-	_next_muzzle = (_next_muzzle + 1) % muzzles.size()
+	var turreted := ship.turrets != null and not secondary
+	if turreted:
+		index = _bearing_muzzle(get_turret_direction())
+		if index < 0:
+			return
+	_next_muzzle = (index + 1) % muzzles.size()
 	var origin := muzzles[index].global_position
-	var dir := get_aim_direction(origin) if gimbal_direction == Vector3.ZERO else gimbal_direction
+	var dir := get_turret_direction() if turreted else gimbal_direction if gimbal_direction != Vector3.ZERO \
+		else get_aim_direction(origin)
 	if aim_assist != null and tracker != null:
 		dir = aim_assist.resolve_direction(origin, dir, ship.linear_velocity, tracker.target,
 			stats.muzzle_speed, stats.lifetime)

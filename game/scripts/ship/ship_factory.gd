@@ -93,7 +93,6 @@ static func _create(ship_class: StringName, simple: bool) -> ShipController:
 	var model := ShipModel.new()
 	model.name = "Model"
 	model.ship_class = ship_class
-	model.model_path = ShipHull.model_path(ship_class)
 	model.shared = simple
 	ship.add_child(model)
 	return ship

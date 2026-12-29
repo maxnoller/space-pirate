@@ -3,7 +3,6 @@ extends Node3D
 ## pieces together, drives the simulation, and starts capture mode if requested
 ## (`-- --capture=<dir>`).
 
-const SCREENS := ["res://scenes/ui/screens/screen_manager.tscn", "res://scripts/ui/screens/screen_manager.gd"]
 const PAUSE_MENU := ["res://scenes/ui/menus/pause_menu.tscn", "res://scripts/ui/menus/pause_menu.gd"]
 
 @onready var space_env: SpaceEnvironment = $SpaceEnvironment
@@ -21,13 +20,13 @@ const PAUSE_MENU := ["res://scenes/ui/menus/pause_menu.tscn", "res://scripts/ui/
 @onready var session: PlayerSession = $PlayerSession
 @onready var travel_effect: TravelEffect = $TravelEffect
 @onready var transition: Transition = $Transition
+## Map, station, company, missions, encyclopedia.
+@onready var screens: ScreenManager = $Screens
 
 var sim: GalaxySim
 var graphics_settings := GraphicsSettings.new()
 var warmup: ShaderWarmup
 var aim_assist := AimAssist.new()
-## ScreenManager (map, station, company...); null until that package is present.
-var screens: Node
 var asteroids: AsteroidField:
 	get:
 		return sector_view.asteroids if sector_view != null else null
@@ -132,17 +131,13 @@ func _setup_world() -> void:
 	session.transition = transition
 	session.effects = combat_effects
 	session.audio = combat_audio
-	screens = _find_or_add("Screens", SCREENS)
 	session.screens = screens
-	if screens != null and screens.has_signal("closed"):
-		screens.connect("closed", _on_screen_closed)
+	screens.closed.connect(_on_screen_closed)
 	session.setup(sim)
 	session.ship_changed.connect(_on_ship_changed)
 	hud.setup(sim, session, sector_view, target_tracker)
 	_find_or_add("PauseMenu", PAUSE_MENU)
 	var state := sim.player_ship()
-	if state == null:
-		state = session._replacement_ship()
 	ship.global_position = state.pos
 	sector_view.load_sector(state.sector_id, true)
 	session.adopt(state)

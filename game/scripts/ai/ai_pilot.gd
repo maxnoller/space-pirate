@@ -16,6 +16,7 @@ const TRAVEL_MIN_DISTANCE := 4500.0
 const GRUDGE_TIME := 14.0
 const HELP_RANGE := 4500.0
 const ENGAGE_RANGE := 2600.0
+const LAUNCH_SPEED := 60.0
 const GIMBAL_ANGLE := deg_to_rad(6.0)
 
 var ship: ShipController
@@ -64,6 +65,8 @@ var _rock := Vector3.INF
 var _rock_normal := Vector3.UP
 var _brake := 10.0
 var _half := 6.0
+var _stuck := 0.0
+var _backing := 0.0
 
 
 func _init(body: ShipController, ship_state: ShipState, view: SectorView) -> void:
@@ -80,10 +83,7 @@ func _init(body: ShipController, ship_state: ShipState, view: SectorView) -> voi
 	_think_wait = (ship_state.id % 11) * 0.03
 	var roll := float((ship_state.id * 7919) % 1000) / 1000.0
 	skill = lerpf(0.5, 0.8, roll) if role == &"escort" else lerpf(0.3, 0.7, roll)
-	# The simulation may know how good this pilot is: 0 (rookie) .. 5 (ace).
-	var rank: Variant = ship_state.get(&"pilot_skill")
-	if rank is float:
-		skill = clampf(lerpf(skill, 0.2 + 0.15 * float(rank), 0.6), 0.2, 0.9)
+	skill = clampf(lerpf(skill, 0.2 + 0.15 * ship_state.pilot_skill, 0.6), 0.2, 0.9)
 
 
 func task() -> Dictionary:
@@ -117,13 +117,30 @@ func update(delta: float) -> void:
 		return
 	if _think_wait <= 0.0:
 		_think()
-	if is_fleeing:
+	if _back_off(delta):
+		pass
+	elif is_fleeing:
 		_flee()
 	elif is_fighting:
 		_fight(delta)
 	else:
 		_work(delta)
 	_last_pos = ship.global_position
+
+
+## Pressed against something without moving: reverse out of it for a moment.
+func _back_off(delta: float) -> bool:
+	if _backing > 0.0:
+		_backing -= delta
+		ship.throttle = -1.0
+		ship.command.translation = Vector3(0.0, 1.0, 0.0)
+		ship.command.boost = false
+		return true
+	_stuck = _stuck + delta if ship.throttle > 0.3 and ship.get_speed() < 2.0 else 0.0
+	if _stuck > 4.0:
+		_stuck = 0.0
+		_backing = 3.0
+	return false
 
 
 # --- Decisions -----------------------------------------------------------------------------
@@ -299,7 +316,7 @@ func _hold() -> void:
 func _launch() -> void:
 	ship.command.rotation = Vector3.ZERO
 	ship.command.translation = Vector3.ZERO
-	ship.throttle = clampf(45.0 / ship.stats.max_speed_forward, 0.0, 1.0)
+	ship.throttle = clampf(LAUNCH_SPEED / ship.stats.max_speed_forward, 0.0, 1.0)
 
 
 ## Flies to a point, by travel drive when it is far. Returns true on arrival.
@@ -381,7 +398,7 @@ func _dock(station_id: int, delta: float) -> void:
 	var pos := ship.global_position
 	var dock := station.occupant_dock(state.id)
 	if dock < 0 and pos.distance_to(station.global_position) < station.radius + 3500.0:
-		dock = station.reserve_dock(state.id, pos)
+		dock = world.request_port(station, ship, state.id)
 	if dock < 0:
 		# Too far to ask for a port, or all are taken: wait outside.
 		var away := (pos - station.global_position).normalized()
@@ -391,7 +408,8 @@ func _dock(station_id: int, delta: float) -> void:
 	var target := station.dock_position(dock, _half)
 	if _dock_stage == 0:
 		_dock_time = 0.0
-		if _fly_to(gate, 25.0, 45.0):
+		# Heavy ships cannot hit a point exactly: close is enough, the thrusters do the rest.
+		if _fly_to(gate, 15.0, clampf(_half * 5.0, 45.0, 130.0)):
 			_dock_stage = 1
 		return
 	_dock_time += delta
@@ -399,15 +417,17 @@ func _dock(station_id: int, delta: float) -> void:
 	var offset := pos - target
 	var along := offset.dot(out)
 	var side := offset - out * along
-	if side.length() > 90.0 or _dock_time > 90.0:
+	if side.length() > 220.0 or _dock_time > 120.0:
 		_dock_stage = 0
 		return
 	_steer(-out, 1.0)
 	# Glide down the approach line; the side thrusters keep the ship on it.
 	var aligned := (-ship.global_basis.z).dot(-out)
-	var speed := clampf(along * 0.28, 5.0, 45.0) if aligned > 0.97 and side.length() < 12.0 + along * 0.12 else 0.0
+	var speed := clampf(along * 0.28, 5.0, 60.0) if aligned > 0.97 and side.length() < 3.0 + along * 0.08 else 0.0
 	ship.throttle = speed / ship.stats.max_speed_forward
-	var local := ship.global_basis.transposed() * (side * -0.5)
+	var drift := side.length()
+	var push := ship.stats.thrust_lateral / ship.stats.mass_kg
+	var local := ship.global_basis.transposed() * (side * -(minf(sqrt(push * drift), drift * 0.6) / maxf(drift, 0.01)))
 	ship.command.translation = Vector3(
 		clampf(local.x / ship.stats.max_speed_lateral, -1.0, 1.0),
 		clampf(local.y / ship.stats.max_speed_vertical, -1.0, 1.0), 0.0)
@@ -476,7 +496,6 @@ func _fight(delta: float) -> void:
 	var pos := ship.global_position
 	var to := enemy.global_position - pos
 	var distance := to.length()
-	var gun := ship.weapon.stats
 	var toward := to / maxf(distance, 0.01)
 	var closing := (ship.linear_velocity - enemy.linear_velocity).dot(toward)
 	var safe := _half + enemy.get_half_length() + 60.0
@@ -498,6 +517,7 @@ func _fight(delta: float) -> void:
 
 	ship.command.fire = false
 	ship.command.translation = Vector3.ZERO
+	var aim := _aim(to, distance, toward, delta)
 	match _combat:
 		Combat.BREAK:
 			# Out to the side and past the target, then come round again.
@@ -512,16 +532,6 @@ func _fight(delta: float) -> void:
 			ship.command.boost = not ship.boost_locked and ship.boost_energy > 40.0
 			return
 
-	# Chase: nose on the lead point. The aim wanders, less so the longer the target flies
-	# steadily: dodging is worth it, sitting still is not.
-	var dodge := (enemy.linear_velocity - _enemy_velocity).length() / maxf(delta, 0.001)
-	_enemy_velocity = enemy.linear_velocity
-	_settle = clampf(_settle + (0.4 if dodge < 45.0 else -0.6) * delta, 0.0, 1.0)
-	var lead := Ballistics.lead_offset(to, enemy.linear_velocity - ship.linear_velocity, gun.muzzle_speed, gun.lifetime)
-	var aim := lead.normalized() if lead.is_finite() else toward
-	var error := lerpf(0.013, 0.004, skill) * lerpf(1.0, 0.25, _settle)
-	aim = (aim + ship.global_basis.x * sin(_time * 1.7 + phase) * error
-		+ ship.global_basis.y * sin(_time * 2.3 + phase * 2.0) * error).normalized()
 	_steer(_clear_dir(aim))
 	var stay := 280.0 + _half * 4.0 + enemy.get_half_length() * 3.0
 	# As fast as it can still brake to the target's speed at gun distance.
@@ -531,15 +541,35 @@ func _fight(delta: float) -> void:
 	ship.throttle = clampf(pace / top, 0.18, 1.0)
 	ship.command.boost = pace > top * 1.15 and distance > 900.0 and not ship.boost_locked and ship.boost_energy > 20.0
 
+
+## Points the guns and pulls the trigger. Returns where the nose should go: the lead point.
+func _aim(to: Vector3, distance: float, toward: Vector3, delta: float) -> Vector3:
+	var gun := ship.weapon.stats
+	# The aim wanders, less so the longer the target flies
+	# steadily: dodging is worth it, sitting still is not.
+	var dodge := (enemy.linear_velocity - _enemy_velocity).length() / maxf(delta, 0.001)
+	_enemy_velocity = enemy.linear_velocity
+	_settle = clampf(_settle + (0.4 if dodge < 45.0 else -0.6) * delta, 0.0, 1.0)
+	var lead := Ballistics.lead_offset(to, enemy.linear_velocity - ship.linear_velocity, gun.muzzle_speed, gun.lifetime)
+	var aim := lead.normalized() if lead.is_finite() else toward
+	var error := lerpf(0.013, 0.004, skill) * lerpf(1.0, 0.25, _settle)
+	aim = (aim + ship.global_basis.x * sin(_time * 1.7 + phase) * error
+		+ ship.global_basis.y * sin(_time * 2.3 + phase * 2.0) * error).normalized()
 	var off := (-ship.global_basis.z).angle_to(aim)
 	_burst -= delta
 	if _burst < -lerpf(1.1, 0.35, skill):
 		_burst = lerpf(0.8, 1.8, skill) * randf_range(0.7, 1.3)
-	if off < GIMBAL_ANGLE and lead.is_finite() and distance < gun.get_range() * 0.8 and _avoid_time <= 0.0:
+	var in_range := lead.is_finite() and distance < gun.get_range() * 0.8
+	if ship.turrets != null:
+		# Turrets keep shooting whatever the ship itself is doing.
+		ship.weapon.gimbal_direction = aim
+		ship.command.fire = in_range and _burst > 0.0
+	elif off < GIMBAL_ANGLE and in_range and _avoid_time <= 0.0 and _combat == Combat.CHASE:
 		ship.weapon.gimbal_direction = aim
 		ship.command.fire = _burst > 0.0
 	else:
 		ship.weapon.gimbal_direction = Vector3.ZERO
+	return aim
 
 
 func _clear_dir(dir: Vector3) -> Vector3:

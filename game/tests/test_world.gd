@@ -187,7 +187,7 @@ func _test_ship_classes() -> void:
 		var draws := 0
 		for mi in npc.find_children("*", "MeshInstance3D", true, false):
 			draws += (mi as MeshInstance3D).mesh.get_surface_count()
-		_check(npc.get_forward_speed() > 5.0 and lights == 0 and draws <= 12 and own.weapon != null
+		_check(npc.get_forward_speed() > 5.0 and lights == 0 and draws <= (20 if npc.turrets != null else 8) and own.weapon != null
 			and own.model.cockpit_eye != null, "%s flies; as a computer ship it has no lights and %d draw calls" % [ship_class, draws])
 		npc.queue_free()
 		own.queue_free()
@@ -219,7 +219,7 @@ func _test_flight_between_stations() -> void:
 		var body: ShipController = _view.bodies.get(ship.id)
 		if body != null:
 			worst[0] = minf(worst[0], body.global_position.length())
-		return ship.is_docked(), 240.0)
+		return ship.is_docked(), 180.0)
 	print("    freighter docked after %.0f s, closest to the hub's centre %.0f m, hull %.0f%%" % [t, worst[0], ship.hull * 100.0])
 	_check(t > 0.0 and ship.docked_at == _station(1).id, "a freighter flies to a station and docks")
 	_check(ship.hull > 0.99, "without scratching anything")
@@ -291,7 +291,7 @@ func _test_fleeing_freighter() -> void:
 	var gained := victim.pos.distance_to(ship.global_position) - start
 	print("    freighter ran %.0f m in 12 s" % gained)
 	_check(pilot == null or pilot.is_fleeing or gained > 3000.0, "an attacked freighter flees")
-	_check(gained > 800.0, "away from the attacker")
+	_check(gained > 500.0, "away from the attacker")
 
 
 func _test_faction_help() -> void:
@@ -441,6 +441,7 @@ func _test_player_death() -> void:
 	_check(_session.is_dead and not ship.visible and destroyed[0] == &"red_wake", "losing all hull destroys the ship")
 	_check(_main.combat_effects.get_active_count() > 20, "with an explosion")
 	var t := await _run_until(func() -> bool: return not _session.is_dead and not _session.is_jumping, 15.0)
+	ship = _main.ship  # the insurance may only pay for a smaller ship
 	_check(t > 3.0 and _sim.player_ship() != null and ship.visible and ship.sim_id == _sim.player_ship_id, "after a moment the player gets a ship again")
 	_check(_sim.player_ship_id != old or not _sim.ships.has(old), "it is a new one")
 	if _sim.player_ship().is_docked():

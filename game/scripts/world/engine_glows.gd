@@ -6,6 +6,7 @@ extends Node3D
 const MAX_GLOWS := 420
 const MAX_FLAMES := 160
 const FLAME_RANGE := 5000.0
+const BEACON_RANGE := 7000.0
 const TINTS := {
 	&"player": Color(0.35, 0.75, 1.0), &"red_wake": Color(1.0, 0.32, 0.14),
 	&"free_haulers": Color(0.45, 1.0, 0.7), &"meridian": Color(1.0, 0.75, 0.4),
@@ -19,6 +20,7 @@ var _flame_material: ShaderMaterial
 var _glows: MultiMesh
 var _flames: MultiMesh
 var _drawn := 0
+var _time := 0.0
 ## Smoothed positions of ships the simulation moves in steps: ship id -> Vector3.
 var _smooth: Dictionary[int, Vector3] = {}
 
@@ -55,24 +57,43 @@ func _process(delta: float) -> void:
 		var tint: Color = TINTS.get(ship.faction, DEFAULT_TINT)
 		var travelling := ship.travel_state == ShipController.Travel.ACTIVE
 		var power := 2.4 if travelling else maxf(minf(ship.main_engine_output, 2.2), ship.throttle * 0.55)
-		var size := hull.nozzle_radius * (2.0 + 1.1 * power)
 		if distance > 1800.0:
 			# One light for all nozzles; never smaller than a pixel or two.
-			_glow(xf * Vector3(0.0, 0.0, hull.bounds.end.z), tint * (0.9 + 0.6 * power), maxf(size * 1.6, distance * 0.0042))
+			_glow(xf * Vector3(0.0, 0.0, hull.bounds.end.z), tint * (0.9 + 0.6 * power), maxf(hull.nozzle_radii[0] * (3.2 + 1.8 * power), distance * 0.0042))
 		else:
-			for nozzle in hull.nozzles:
-				_glow(xf * nozzle, tint * (0.22 + 0.8 * power), size)
+			for i in hull.nozzles.size():
+				_glow(xf * hull.nozzles[i], tint * (0.22 + 0.8 * power), hull.nozzle_radii[i] * (2.0 + 1.1 * power))
 		if distance < FLAME_RANGE and power > 0.08 and flames + hull.nozzles.size() <= MAX_FLAMES:
-			var length := hull.nozzle_radius * (3.0 + 9.0 * power) * (12.0 if travelling else 1.0)
-			var axis := xf.basis.z * length * randf_range(0.93, 1.07)
-			for nozzle in hull.nozzles:
+			for i in hull.nozzles.size():
+				var length := hull.nozzle_radii[i] * (3.0 + 9.0 * power) * (12.0 if travelling else 1.0)
+				var axis := xf.basis.z * length * randf_range(0.93, 1.07)
 				_flames.set_instance_transform(flames, CombatEffects.streak_transform(
-					xf * nozzle + axis * 0.42, axis, hull.nozzle_radius * (1.5 + 0.3 * power)))
+					xf * hull.nozzles[i] + axis * 0.42, axis, hull.nozzle_radii[i] * (1.5 + 0.3 * power)))
 				_flames.set_instance_color(flames, Color(tint * (0.6 + 1.1 * power), 1.0))
 				flames += 1
 	_far_lights(eye, delta)
+	_time += delta
+	for station in view.stations:
+		_blink(station.beacons, station.beacon_colors, eye)
+	for gate in view.gates:
+		_blink(gate.beacons, gate.beacon_colors, eye)
 	_glows.visible_instance_count = _drawn
 	_flames.visible_instance_count = flames
+
+
+## Signal lamps of stations and gates: red and amber ones blink, the others burn steadily.
+func _blink(lamps: Array[Node3D], colors: PackedColorArray, eye: Vector3) -> void:
+	for i in lamps.size():
+		var pos := lamps[i].global_position
+		var distance := pos.distance_to(eye)
+		if distance > BEACON_RANGE:
+			return
+		var color := colors[i]
+		var level := 1.0
+		if color.r > color.b * 2.0:
+			level = smoothstep(0.75, 1.0, sin(_time * 2.6 + i * 0.35)) * 2.2
+		if level > 0.02:
+			_glow(pos, color * level, maxf(2.2, distance * 0.003))
 
 
 func _far_lights(eye: Vector3, delta: float) -> void:

@@ -72,7 +72,8 @@ static func register_defaults() -> void:
 	_bind(TRAVEL_DRIVE, [_key(KEY_J)])
 	_bind(DOCK, [_key(KEY_F)])
 	_bind(AUTOPILOT, [_key(KEY_P, true)])
-	_bind(OPEN_MAP, [_key(KEY_M, true)])
+	# Share button on Xbox pads, touchpad click on PlayStation pads.
+	_bind(OPEN_MAP, [_key(KEY_M, true), _button(JOY_BUTTON_MISC1), _button(JOY_BUTTON_TOUCHPAD)])
 	_bind(OPEN_COMPANY, [_key(KEY_K, true)])
 	_bind(OPEN_MISSIONS, [_key(KEY_L, true)])
 	_bind(TOGGLE_HELP, [_key(KEY_F1, true), _button(JOY_BUTTON_BACK)])
