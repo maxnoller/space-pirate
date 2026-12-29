@@ -52,6 +52,8 @@ priv const INFO: [WareInfo; 19] = [
 ]
 
 pub fn Ware.name(w: Ware) -> str { INFO[w.tag()].name.clone() }
+/// "1,250 Hull Parts", "1 unit of Hull Parts".
+pub fn Ware.units(w: Ware, n: i64) -> str { if n == 1 { "1 unit of ${w.name()}" } else { "${core.grouped(n)} ${w.name()}" } }
 pub fn Ware.volume(w: Ware) -> f64 { INFO[w.tag()].volume }
 pub fn Ware.low(w: Ware) -> i64 { INFO[w.tag()].low }
 pub fn Ware.average(w: Ware) -> i64 { INFO[w.tag()].average }

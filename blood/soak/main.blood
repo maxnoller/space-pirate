@@ -86,6 +86,7 @@ priv fn play(o: Options, seed: i64, mut clock: StepClock) -> bool needs { std.sy
         clock.add(std.sys.Clock.now() - before, std.perf.heap_bytes() - memory, s, player)
         steps += 1
         if steps % 60 == 0 { watch.look(s, mut found) }
+        check_news(s, mut found)
         s.clear_events()
         if s.galaxy.time >= save_at {
             save_at += SAVE_TIME
@@ -107,7 +108,7 @@ priv fn play(o: Options, seed: i64, mut clock: StepClock) -> bool needs { std.sy
         }
     }
     let seconds = (std.sys.Clock.now() - start) / 1_000_000_000
-    std.sys.Stdio.eprintln("  $steps steps in $seconds s, sum ${checksum(s.galaxy.save())}; ${clock.text()}")
+    std.sys.Stdio.eprintln("  $steps steps in $seconds s, sum ${checksum(s.galaxy.save())}, ${found.sentences} sentences read; ${clock.text()}")
     std.sys.Stdio.eprintln("  ${player.tally.text()}")
     for (name, _) in player.tally.counts { if name == name.upper() { found.add(name, 0.0, "") } }
     for line in found.lines { std.sys.Stdio.eprintln("  FOUND $line") }

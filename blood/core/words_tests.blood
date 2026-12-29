@@ -1,0 +1,15 @@
+namespace core
+
+test "numbers and names in sentences" {
+    assert grouped(0) == "0" && grouped(999) == "999" && grouped(-1000) == "-1,000" && grouped(1234567) == "1,234,567"
+    assert with_article("Refinery") == "a Refinery" && with_article("Arsenal") == "an Arsenal" && with_article("") == "a "
+}
+
+test "sentences with a part missing or a word too many are found" {
+    for text in ["Fly to The Shoals", "Mule 2 sold 1 unit of Ore at Halden Greens for 1,250 Cr", "DOCKING GRANTED: PORT A 2", "O'Neill & Sons, late: 1 jump"] {
+        assert fault_in(text) == ""
+    }
+    for text in ["", " Fly", "Fly to in X", "Fly to", "Wanted: ", "Wanted:", "Sold  at X", "Jackal Jackal 475", "Deliver 1 units.", "is building a Arsenal", "Dock at\nX"] {
+        assert fault_in(text) != ""
+    }
+}

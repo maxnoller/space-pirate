@@ -196,7 +196,7 @@ priv fn dock(mut g: Galaxy, ship: u64, station: u64) {
     if g.ships[ship].docked is .Some(_) { return }
     let owner = g.ships[ship].owner
     if g.is_hostile(owner, g.stations[station].owner) {
-        if owner == .Player { tell(mut g, .Info, "${g.stations[station].owner.name()} refuses docking") }
+        if owner == .Player { tell(mut g, .Info, "${g.stations[station].owner.does("refuses", "refuse")} docking") }
         turn_away(mut g, ship)
         return
     }

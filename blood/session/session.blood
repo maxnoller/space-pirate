@@ -27,6 +27,8 @@ pub struct Session {
 pub enum News {
     /// A line for the HUD.
     Notice(str)
+    /// Asked for a port, but there is no station so near, in metres.
+    NoStation { within: f64 }
     /// Another sector is loaded: everything in `world` is new.
     SectorEntered(u64)
     /// The player sits in another ship, or in the same one somewhere else: the camera starts anew.

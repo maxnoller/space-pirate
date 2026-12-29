@@ -250,7 +250,7 @@ priv fn reward_kill(mut g: Galaxy, lost: Ship, killer: u64) {
     if lost.owner.is_pirate() && !g.sectors[lost.sector].owner.is_pirate() {
         let bounty = core.roundi(data.CLASSES[lost.class.tag()].price.to_f64() * BOUNTY_SHARE)
         book(mut g, bounty, "Bounty for ${lost.name}", .Bounties, .Some(.Ship(g.ships[killer].id)))
-        tell(mut g, .Combat, "${lost.name} destroyed. Bounty: $bounty Cr")
+        tell(mut g, .Combat, "${lost.name} destroyed. Bounty: ${money(bounty)}")
     }
     judge_kill(mut g, lost)
 }
@@ -263,7 +263,7 @@ priv fn loot(mut g: Galaxy, lost: Ship, killer: u64) {
         let units = std.num.min((load.units.to_f64() * 0.5).to_i64(), room)
         if units <= 0 { continue }
         stow(mut g.ships[killer], load.ware, units)
-        found.push("$units ${load.ware.name()}")
+        found.push(load.ware.units(units))
     }
     if is_player(g, killer) && !found.is_empty() { tell(mut g, .Combat, "Salvaged ${std.text.join(found, ", ")}") }
 }

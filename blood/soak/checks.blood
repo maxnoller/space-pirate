@@ -7,6 +7,7 @@ pub struct Watch {
     ships: Vec<Track> = []
     /// Rocks inside of each other.
     jams: Vec<Jam> = []
+    looks: u64 = 0
     /// The longest lists so far.
     pub most: Lengths = Lengths {}
 }
@@ -72,6 +73,39 @@ pub fn Watch.look(mut w: Watch, s: session.Session, mut f: Findings) {
     check_world(s, mut f)
     w.follow_ships(s, mut f)
     w.follow_rocks(s, mut f)
+    if w.looks % 60 == 0 { check_words(s.galaxy, mut f) }
+    w.looks += 1
+}
+
+/// Every step: what was said must read well.
+pub fn check_news(s: session.Session, mut f: Findings) {
+    let now = s.galaxy.time
+    for event in s.galaxy.events {
+        match event {
+            .Message { text, .. } => check_text(text, now, mut f)
+            .CreditsChanged { reason, .. } => check_text(reason, now, mut f)
+            _ => {}
+        }
+    }
+    for n in s.news { if n is .Notice(text) { check_text(text, now, mut f) } }
+}
+
+/// Once a minute.
+priv fn check_words(g: sim.Galaxy, mut f: Findings) {
+    for m in g.missions {
+        check_text(m.title, g.time, mut f)
+        check_text(m.text, g.time, mut f)
+    }
+    for slot in g.fleet {
+        check_text(g.ship_status(g.ships[slot].id), g.time, mut f)
+        for order in g.ships[slot].orders { check_text(g.order_text(order), g.time, mut f) }
+    }
+}
+
+priv fn check_text(text: str, now: f64, mut f: Findings) {
+    f.sentences += 1
+    let why = core.fault_in(text)
+    if why != "" { f.add("reads badly", now, "$why: $text") }
 }
 
 priv fn is_fine(v: math.Vec3, limit: f32) -> bool { v.x.is_finite() && v.y.is_finite() && v.z.is_finite() && core.length(v) < limit }

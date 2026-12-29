@@ -52,8 +52,8 @@ priv fn finish_order(mut g: Galaxy, ship: u64) {
 /// True once the ship is near that place; otherwise it is on its way.
 priv fn go_to(mut g: Galaxy, ship: u64, sector: u64, position: math.Vec3) -> bool {
     if !go_to_sector(mut g, ship, sector) { return false }
-    // Real pilots do not stop on a point.
-    let near = if g.ships[ship].in_world { 1500.0 } else { NEAR }
+    // Real pilots do not stop on a point, but the player's autopilot does, and tells when it is there.
+    let near = if !g.ships[ship].in_world { NEAR } else if is_player(g, ship) { 0.0 } else { 1500.0 }
     let distance = g.ships[ship].position.distance_sq(position).to_f64()
     if g.ships[ship].docked is .None && distance < near * near { return true }
     set_task(mut g, ship, .Goto { position, follow: .None })

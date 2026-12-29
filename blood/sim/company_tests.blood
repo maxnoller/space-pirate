@@ -98,6 +98,30 @@ test "a company station is supplied, finished, and sends money home" {
     assert g.ledger.any({ entry => entry.category == .Stations && entry.delta > 0 && entry.source == .Some(.Station(site)) })
 }
 
+test "building a station moves money into it and loses none" {
+    let g = peaceful_galaxy()
+    let place = Place { sector: HOME, position: free_spot(mut g, HOME, STATION_SPACING) }
+    let before = g.company_value()
+    let site = g.build_station(.Refinery, place)?
+    assert g.company_value() == before
+    // As if a freighter had come: the site pays the average price.
+    let paid: i64 = 0
+    for shelf in mut g.stations[site].shelves {
+        shelf.stock = (shelf.capacity * 0.5).floor()
+        paid += shelf.units() * shelf.ware.average()
+    }
+    g.stations[site].credits -= paid
+    assert paid > 0 && g.company_value() == before
+    for shelf in mut g.stations[site].shelves { shelf.stock = shelf.capacity }
+    let full = g.company_value()
+    // Nor does it fall when the material has become a station.
+    construct(mut g, site)
+    assert g.company_value() == full
+    g.time += 100_000.0
+    construct(mut g, site)
+    assert g.stations[site].is_built() && g.company_value() == full
+}
+
 test "the insurance brings a lost player back, whatever happens" {
     let g = peaceful_galaxy()
     let hub = hub_of(g)

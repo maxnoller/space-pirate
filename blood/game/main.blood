@@ -208,6 +208,7 @@ pub fn Flight.hear(mut f: Flight, mut scene: Scene, mut rocks: Rocks, mut n: Noi
     for e in news {
         match e {
             .Notice(text) => f.hud.say(text)
+            .NoStation { within } => f.hud.say("NO STATION WITHIN ${f.hud.contacts.units.distance(within.to_f32()).upper()}")
             .SectorEntered(k) => {
                 f.sky = sky_of(f.session.galaxy.sectors[k].look, k == 0)
                 f.sky_is_new = true

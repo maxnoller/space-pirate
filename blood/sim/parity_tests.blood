@@ -50,7 +50,7 @@ priv fn replay_games() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { 
                 }
                 op => {
                     answers += 1
-                    let why = repeat(mut g, op, mut r)
+                    let why = as_in_godot(repeat(mut g, op, mut r))
                     let want = r.text()
                     if why != want { std.sys.Stdio.eprintln("game $game, time ${g.time}, op ${op.tag()}: \"$why\", not \"$want\"") }
                     assert why == want
@@ -204,7 +204,7 @@ priv fn dump_events(events: [Event]) -> parity.Dump {
         d.thing()
         d.i("kind", kind)
         d.i("value", value)
-        d.s("text", text)
+        d.s("text", as_in_godot(text))
     }
     d
 }
@@ -479,7 +479,7 @@ priv fn dump_missions(g: Galaxy) -> parity.Dump {
         d.i("kind", m.kind.tag().to_i64())
         d.i("step", if m.kind is .Story(step) { step.tag().to_i64() } else { -1 })
         d.s("title", m.title)
-        d.s("text", m.text)
+        d.s("text", as_in_godot(m.text))
         d.i("state", m.state.tag().to_i64())
         d.i("reward", m.reward)
         d.i("client", if m.client is .Some(f) { f.tag().to_i64() } else { -1 })
@@ -506,7 +506,7 @@ priv fn dump_books(g: Galaxy) -> parity.Dump {
         d.thing()
         d.f("time", entry.time)
         d.i("delta", entry.delta)
-        d.s("reason", entry.reason)
+        d.s("reason", as_in_godot(entry.reason))
         d.i("category", entry.category.tag().to_i64())
     }
     for bucket in g.buckets {

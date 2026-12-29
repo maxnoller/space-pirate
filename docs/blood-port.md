@@ -19,11 +19,12 @@ writes the reference data the Blood tests compare with.
 | `world` | the loaded sector: crafts, stations, gates, drones, rounds, target trackers, rocks and the belt | `scripts/combat/`, `scripts/world/`, `scripts/environment/asteroid_*.gd` |
 | `ai` | computer pilots | `scripts/ai/` |
 | `session` | the running game without its picture: who is in the world, docks, damage, jumps, the player, the autopilot | `sector_view.gd`, `player_session.gd`, `player_flight_input.gd` |
+| `soak` | a program that plays the game by itself for hours and looks for mistakes, see below | |
 | `parity` | reads the reference files and counts differences; tests only | |
 | `engine` | window, renderer, input, sound, assets; built by somebody else | |
 
 Dependencies point one way: `engine` and the game's `main` know the others, none of them knows `engine`.
-Everything except `parity`, `engine` and `main` is pure: no `needs`, no clock, no files. Time and random numbers
+Everything except `parity`, `soak`, `engine` and `main` is pure: no `needs`, no clock, no files. Time and random numbers
 come in as arguments, so the same inputs always give the same galaxy.
 
 ## Conventions
@@ -194,7 +195,28 @@ Those stay when a rule is changed on purpose and the reference files no longer a
 
 `parity/make.sh` runs the scripts in `parity/godot/` against the real GDScript and engine and writes
 `parity/data/*.bin`: inputs and results, plain numbers in a fixed order. The tests read them in the same order and
-compare. The files in the repository are small; a thorough run is
+compare.
+
+**The data in the repository are frozen.** They come from the Godot game of commit `452d17b`, the last one that changed them;
+made again from there, all 12 files are the same to the byte. The tests need only the files, not Godot. So `parity/make.sh`,
+`parity/speed.sh` and `parity/godot/` can go together with `game/`, but `parity/data/` has to stay: `shapes.bin` in it is also what the
+tests of `world` and `session` and the program `soak` fly with. One test reads `game/` itself: `bake/shapes_tests.blood` takes the
+models from `game/assets`, wherever those move.
+
+To compare with Godot again after that, take the old game out of the history. The script needs `game/` next to `blood/`, Godot 4.6.2
+as `godot-standard-4.6.2` and no window:
+
+```sh
+git worktree add ../old-game 452d17b
+(cd ../old-game/blood && parity/make.sh 800 build/full sim)      # any number of cases, any of the files
+cd blood && PARITY_DIR=../../old-game/blood/build/full blood test sim -k "like in GDScript" --release --show-output
+```
+
+What has been changed on purpose since then is turned back in the tests as far as it is a matter of words and sums
+(`sim/godot_words_tests.blood`). One change of the rules shows in long runs only: beaten hunters look for shelter in other sectors
+(`seek_shelter` in `sim/thinking.blood`), for the first time after 4.6 hours of the first galaxy. Without that line, 3 galaxies are the same for 8 hours.
+
+The files in the repository are small; a thorough run is
 
 ```sh
 parity/make.sh 20000 build/parity && PARITY_DIR=build/parity blood test --show-output
@@ -258,6 +280,27 @@ PARITY_FULL=1 parity/make.sh 100 build/full sim && PARITY_DIR=build/full blood t
 
 The number of cases is simulated hours times 100, 12 hours at most; from 2000 on there are 10 galaxies instead of 3.
 
+## Playing by itself
+
+`soak` plays whole games without a picture: an automatic player with an aim for the next minutes (a mission, a trade, a yard, a
+hunt, a rock, a stroll, ramming a station) and now and then careless hands, who also asks for every screen and gives every order
+there is, sensible or not. It is not part of the tests; run it after changes to anything below `game`:
+
+```sh
+blood build soak.main --release -o build/soak && build/soak --hours 10 --seeds 4      # 35 s for each hour
+```
+
+- **Once a second** it checks numbers, lists that must agree, ships that stand still for too long or fly out into nothing, promises of
+  stations and ships that do not match, journeys that take three times as long as planned, and that a refused order changed nothing.
+- **Every 20 minutes** it saves and loads. The loaded galaxy must be the same, also ten minutes later; two sessions from one save, with the
+  same hands, must stay the same; and the player must be where they were. Half of the time it goes on with the loaded game.
+- **Every hour** it says how much memory, how big a save and how long the longest lists are.
+- The same options give the same game, up to the checksum at the end. So a finding can be looked at again, and a change that should
+  not change anything can be checked. `--passes 2` plays everything twice and counts the faster run of each step, because other load on the
+  machine makes single steps a hundred times longer.
+
+It ends with 1 if it found something. RESULTS
+
 ## Speed
 
 `blood bench` for one piece, `parity/speed.sh` for the same in GDScript. On the development server (built with
@@ -287,6 +330,24 @@ The number of cases is simulated hours times 100, 12 hours at most; from 2000 on
 ## What differs from the Godot game on purpose
 
 - Computer pilots stop shooting at a player who is docked.
+- The autopilot has flight assist, whatever the player's switch says. In Godot a ship without it tumbles and drifts away.
+- Whoever flees turns back 40 km from the middle of a sector. In Godot a pirate with somebody at its heels flies on for ever.
+- Who has been in front of a gate for 45 seconds without getting through goes in slowly. In Godot a ship that comes from the
+  side can swing through the line to the gate, and back, for ever.
+- Who has been wedged between the arms of a station for 15 seconds pushes sideways to where there is room.
+- A beaten hunter looks for a station that lets it in, also in other sectors. In Godot it can fly back and forth between two sectors
+  without one for ever.
+- A rock breaks into different pieces. In Godot a rock with hardly any place deep enough for the middle of a piece, a small or
+  hollow one, falls back on its centre for several of them, and each becomes the whole rock again: rocks and ore multiply, and the copies stay
+  stuck in each other. If there is no room for two pieces it flies apart into lumps.
+- A station that is founded in the sector where the player is appears at once, as a building site. In Godot it only does when it is
+  finished, and freighters with material for it wait in front of nothing.
+- The player's ship flies to a place that is closer than 1.5 km, and goes on with the next order when it is there. In Godot the
+  autopilot switches itself off without a word, and the other orders are lost.
+- Texts: "1 unit of Hull Parts" and "1,250 Hull Parts", "Free Haulers refuse", no "Jackal Jackal 475", no "Fly to in Helios", names of
+  lost ships and of ships without a pilot. `core.fault_in(text)` says what reads badly; tests and `soak` ask it about every text.
+- A company is also worth the material its stations are made of, and what a building site has got so far, at average prices. In Godot
+  its value falls while it builds. Cargo aboard ships is not counted in either.
 - The autopilot also gives way to the gamepad's stick, and an old destination no longer overrides orders given on the map.
 - The big wheel of the trade hub is there and solid. In Godot its nodes are called `*_Wheel*`, so the importer makes
   `VehicleWheel3D` of them: it is neither visible nor solid.

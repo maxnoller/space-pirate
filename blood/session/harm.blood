@@ -27,7 +27,7 @@ priv fn settle_damage(mut s: Session, seen: u64) {
 priv fn stow_ore(mut s: Session, ship: u32, ware: data.Ware, units: i64) {
     let taken = s.galaxy.report_collected(ship, ware, units)
     if ship != s.player.ship { return }
-    notice(mut s, if taken > 0 { "Picked up $taken ${ware.name()}" } else { "Cargo hold full, ${ware.name()} lost" })
+    notice(mut s, if taken > 0 { "Picked up ${ware.units(taken)}" } else { "Cargo hold full, ${ware.name()} lost" })
 }
 
 priv fn crash(mut s: Session, id: u32, change: f64) {

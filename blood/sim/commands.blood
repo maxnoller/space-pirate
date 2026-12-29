@@ -27,7 +27,7 @@ priv fn buy(mut g: Galaxy, ship: u64, ware: data.Ware, amount: i64) fails { Refu
     let cost = price * amount
     if g.ships[ship].owner == .Player {
         if cost > g.credits { fail Refused { why: "Not enough credits" } }
-        book(mut g, -cost, "Bought $amount ${ware.name()}", .Trade, .Some(.Ship(g.ships[ship].id)))
+        book(mut g, -cost, "Bought ${ware.units(amount)}", .Trade, .Some(.Ship(g.ships[ship].id)))
     }
     g.stations[station].credits += cost
     g.stations[station].earned += cost
@@ -51,7 +51,7 @@ priv fn sell(mut g: Galaxy, ship: u64, ware: data.Ware, amount: i64) fails { Ref
     g.stations[station].shelves[i].stock += amount.to_f64()
     unstow(mut g.ships[ship], ware, amount)
     if g.ships[ship].owner == .Player {
-        book(mut g, pay, "Sold $amount ${ware.name()}", .Trade, .Some(.Ship(g.ships[ship].id)))
+        book(mut g, pay, "Sold ${ware.units(amount)}", .Trade, .Some(.Ship(g.ships[ship].id)))
     }
     record_trade(mut g, ship, station, .Sell, ware, amount, price)
 }
@@ -68,7 +68,7 @@ pub fn Galaxy.check_dock(g: Galaxy, id: u32, station: u64) fails { Refused } {
     let .Some(ship) = g.slot(id) else { fail Refused { why: "No such station" } }
     if station >= g.stations.len() { fail Refused { why: "No such station" } }
     let host = g.stations[station].owner
-    if g.is_hostile(g.ships[ship].owner, host) { fail Refused { why: "${host.name()} refuses docking" } }
+    if g.is_hostile(g.ships[ship].owner, host) { fail Refused { why: "${host.does("refuses", "refuse")} docking" } }
 }
 
 // --- Orders -----------------------------------------------------------------------------------------------
@@ -133,30 +133,33 @@ pub fn Galaxy.check_order(g: Galaxy, id: u32, order: Order) fails { Refused } {
 
 // --- In words ---------------------------------------------------------------------------------------------
 
-/// One line for lists: "Mine: Ore in Cinder Reach".
+/// One line for lists: "Mine Ore in Cinder Reach".
 pub fn Galaxy.order_text(g: Galaxy, order: Order) -> str {
     match order {
         .Hold => "Hold position"
-        .Move { sector, .. } => "Fly to in ${g.sectors[sector].name}"
-        .Dock { station } => "Dock to ${g.stations[station].name}"
-        .Trade { ware, to, .. } => "Trade run: ${ware.name()}${station_text(g, to)}"
+        .Move { sector, .. } => "Fly to ${g.sectors[sector].name}"
+        .Dock { station } => "Dock at ${g.stations[station].name}"
+        .Trade { ware, from, to, .. } => "Trade run: ${ware.name()}${at_station(g, " from", from)}${at_station(g, " to", to)}"
         .AutoTrade(_) => "Trade automatically"
-        .Supply { station, .. } => "Supply station to ${g.stations[station].name}"
+        .Supply { station, .. } => "Supply ${g.stations[station].name}"
         .Mine { sector, ware, station, .. } => {
-            let what = if ware is .Some(w) { ": ${w.name()}" } else { "" }
-            "Mine$what${station_text(g, station)} in ${g.sectors[sector].name}"
+            let what = if ware is .Some(w) { " ${w.name()}" } else { "" }
+            "Mine$what in ${g.sectors[sector].name}${at_station(g, " for", station)}"
         }
         .Patrol { sector, .. } => "Patrol in ${g.sectors[sector].name}"
-        .Escort { ship, .. } => "Escort${ship_text(g, ship)}"
-        .Attack { ship } => "Attack${ship_text(g, .Some(ship))}"
+        .Escort { ship, .. } => "Escort ${ship_text(g, ship)}"
+        .Attack { ship } => "Attack ${ship_text(g, .Some(ship))}"
         .Raid { .. } => "Raid"
-        .WaitFor { ship, .. } => "Wait for escort${ship_text(g, .Some(ship))}"
+        .WaitFor { ship, .. } => "Wait for ${ship_text(g, .Some(ship))}"
     }
 }
 
-priv fn station_text(g: Galaxy, station: Option<u64>) -> str { if station is .Some(i) { " to ${g.stations[i].name}" } else { "" } }
+priv fn at_station(g: Galaxy, word: str, station: Option<u64>) -> str { if station is .Some(i) { "$word ${g.stations[i].name}" } else { "" } }
 
-priv fn ship_text(g: Galaxy, ship: Option<u32>) -> str { if slot_of(g, ship) is .Some(i) { " ${g.ships[i].name}" } else { "" } }
+priv fn ship_text(g: Galaxy, ship: Option<u32>) -> str { if slot_of(g, ship) is .Some(i) { g.ships[i].name.clone() } else { "a lost ship" } }
+
+/// "1,250 Cr"
+priv fn money(credits: i64) -> str { "${core.grouped(credits)} Cr" }
 
 /// What a ship is doing right now, one line.
 pub fn Galaxy.ship_status(g: Galaxy, id: u32) -> str {

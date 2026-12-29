@@ -198,7 +198,7 @@ priv fn construct(mut g: Galaxy, station: u64) {
                 g.stations[station].credits = credits
                 let budget = g.stations[station].budget
                 if credits < budget / 2 {
-                    tell(mut g, .Company, "$name needs working capital: transfer about ${budget - credits} Cr")
+                    tell(mut g, .Company, "$name needs working capital: transfer about ${money(budget - credits)}")
                 }
             }
             g.events.push(.StationBuilt { station })
