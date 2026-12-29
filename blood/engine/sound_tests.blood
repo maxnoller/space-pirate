@@ -40,7 +40,7 @@ priv fn jump(x: [f32]) -> f32 {
 /// A mixer with one tone playing as voice 1.
 priv fn with_tone(hertz: f32, size: f32, how: Play) -> Mixer {
     let m = Mixer {}
-    m.handle(.Add(tone(hertz, size)))
+    m.handle(.Fill { clip: ClipId { index: 0 }, sound: tone(hertz, size) })
     m.handle(.Play { voice: VoiceId { number: 1 }, clip: ClipId { index: 0 }, how })
     m
 }
@@ -110,7 +110,7 @@ test "groups have their own volume" {
 
 test "many sounds at once never clip, and too many are refused gently" {
     let m = Mixer {}
-    m.handle(.Add(tone(300.0, 0.9)))
+    m.handle(.Fill { clip: ClipId { index: 0 }, sound: tone(300.0, 0.9) })
     for i in 0..200 { m.handle(.Play { voice: VoiceId { number: i }, clip: ClipId { index: 0 }, how: Play {} }) }
     assert m.playing() == MOST_VOICES
     let (left, _) = listen(mut m, 100)
@@ -143,8 +143,9 @@ test "without a device the sound thread runs silently until the end" {
         let line: std.sync.Channel<Vec<SoundCommand>> = std.sync.Channel.new(64)
         let s = Sounds {}
         scope {
-            let mixing = fork { run_sound(line) }
-            let clip = s.add(tone(480.0, 0.5))
+            let mixing = fork { run_sound(line, true) }
+            let clip = s.new_clip()
+            s.fill(clip, tone(480.0, 0.5))
             let voice = s.play(clip, Play { looped: true })
             s.tune(voice, 0.5, 1.2)
             s.send(line)

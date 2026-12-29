@@ -99,7 +99,7 @@ pub fn db(decibels: f32) -> f32 { std.f32.pow(10.0, decibels / 20.0) }
 @derive(Copy, Eq, Show) pub struct VoiceId { number: u64 }
 
 pub enum SoundCommand {
-    Add(Clip)
+    Fill { clip: ClipId, sound: Clip }
     Play { voice: VoiceId, clip: ClipId, how: Play }
     Tune { voice: VoiceId, volume: f32, pitch: f32 }
     Place { voice: VoiceId, at: math.DVec3 }
@@ -144,7 +144,10 @@ pub fn Mixer.playing(m: Mixer) -> u64 { m.voices.len() }
 
 pub fn Mixer.handle(mut m: Mixer, move command: SoundCommand) {
     match move command {
-        .Add(clip) => m.clips.push(move clip)
+        .Fill { clip, sound } => {
+            while m.clips.len() <= clip.index { m.clips.push(Clip { samples: [], stereo: false, rate: RATE }) }
+            m.clips[clip.index] = move sound
+        }
         .Play { voice, clip, how } => {
             if clip.index >= m.clips.len() || m.clips[clip.index].frames() == 0 { return }
             if m.voices.len() >= MOST_VOICES { m.drop_quietest() }
@@ -266,11 +269,13 @@ pub fn Mixer.mix(mut m: Mixer, mut out: [f32]) requires out.len() == 512 {
 /// The game's side. Everything takes effect with the next `send`, within about 40 ms.
 pub struct Sounds { pending: Vec<SoundCommand> = [], clips: u64 = 0, voices: u64 = 0 }
 
-pub fn Sounds.add(mut s: Sounds, move clip: Clip) -> ClipId {
-    s.pending.push(.Add(move clip))
+/// A place for a sound that is loaded later; until then playing it does nothing.
+pub fn Sounds.new_clip(mut s: Sounds) -> ClipId {
     s.clips = s.clips + 1
     ClipId { index: s.clips - 1 }
 }
+
+pub fn Sounds.fill(mut s: Sounds, clip: ClipId, move sound: Clip) { s.pending.push(.Fill { clip, sound: move sound }) }
 
 pub fn Sounds.play(mut s: Sounds, clip: ClipId, how: Play) -> VoiceId {
     s.voices = s.voices + 1
@@ -309,12 +314,13 @@ priv fn take_all(line: std.sync.Channel<Vec<SoundCommand>>) -> (Vec<SoundCommand
     }
 }
 
-/// Mixes and plays until the channel is closed. Without a device time passes all the same, in silence.
-pub fn run_sound(line: std.sync.Channel<Vec<SoundCommand>>) needs { sdl.Sdl } {
+/// Mixes and plays until the channel is closed. Without a device time passes all the same, in silence;
+/// `audible` false does not even look for one: for tests and pictures without a window.
+pub fn run_sound(line: std.sync.Channel<Vec<SoundCommand>>, audible: bool) needs { sdl.Sdl } {
     let m = Mixer {}
     let _ = sdl.Sdl.set_hint(c"SDL_AUDIO_DEVICE_SAMPLE_FRAMES", c"512")
     let _ = sdl.Sdl.set_hint(c"SDL_AUDIO_DEVICE_STREAM_ROLE", c"game")
-    let stream = if sdl.Sdl.init(sdl.INIT_AUDIO) { sdl.Sdl.open_audio(sdl.DEFAULT_PLAYBACK, sdl.AudioSpec { format: sdl.AUDIO_F32, channels: 2, rate: RATE.to_i32() }, 0, 0) } else { 0 }
+    let stream = if audible && sdl.Sdl.init(sdl.INIT_AUDIO) { sdl.Sdl.open_audio(sdl.DEFAULT_PLAYBACK, sdl.AudioSpec { format: sdl.AUDIO_F32, channels: 2, rate: RATE.to_i32() }, 0, 0) } else { 0 }
     if stream != 0 { let _ = sdl.Sdl.resume_audio(stream) }
     // Late mixing is heard at once, so go before other work.
     let _ = sdl.Sdl.thread_priority(3)

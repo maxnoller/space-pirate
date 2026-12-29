@@ -30,6 +30,9 @@ pub fn Window.open(title: std.ffi.CStr, settings: WindowSettings) -> Window need
     Window { handle, settings: WindowSettings { mode: .Windowed, ..settings } }
 }
 
+/// No window, for drawing without one.
+pub fn Window.none() -> Window { Window { handle: 0, settings: WindowSettings {} } }
+
 /// Names of the monitors in the order of `WindowSettings.monitor`.
 pub fn monitors() -> Vec<str> needs { sdl.Sdl } {
     let out: Vec<str> = []
@@ -139,7 +142,7 @@ pub fn Window.poll(mut w: Window, mut input: Input) needs { sdl.Sdl } {
 
 pub fn Window.close(move w: Window) needs { sdl.Sdl } {
     for (_, pad) in w.pads { sdl.Sdl.close_pad(pad) }
-    sdl.Sdl.destroy_window(w.handle)
+    if w.handle != 0 { sdl.Sdl.destroy_window(w.handle) }
 }
 
 /// Both Shift, Ctrl, Alt and Super keys count as one.

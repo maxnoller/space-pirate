@@ -1,0 +1,105 @@
+/// Loads files on other threads: the game gets a number at once and uses it; until the file is there, nothing
+/// is drawn or heard for it.
+namespace engine
+
+pub enum Job {
+    Read { id: u64, count: u64, path: str }
+    Upload { id: u64, count: u64, path: str, place: Place, pack: Vec<u8> }
+    Hear { clip: ClipId, path: str }
+}
+
+pub enum Loaded {
+    Pack { id: u64, count: u64, path: str, pack: Vec<u8> }
+    Model { id: u64, count: u64, model: Model }
+    Sound { clip: ClipId, sound: Clip }
+    Failed { path: str, why: str }
+}
+
+/// What the loading threads need to know of the renderer.
+@derive(Copy) pub struct LoadInto { gpu: Gpu, vertices: u64, indices: u64, blank: [u64; 4] }
+
+pub fn Renderer.load_into(r: Renderer) -> LoadInto { LoadInto { gpu: r.gpu, vertices: r.geometry.vertices, indices: r.geometry.indices, blank: r.blank } }
+
+pub struct Loader {
+    /// Files that are still on their way, and all so far: for a progress bar.
+    pub waiting: u64 = 0
+    pub total: u64 = 0
+    /// What went wrong, for the log.
+    pub problems: Vec<str> = []
+}
+
+priv fn Loader.ask(mut l: Loader, jobs: std.sync.Channel<Job>, move job: Job) {
+    l.waiting = l.waiting + 1
+    l.total = l.total + 1
+    match jobs.try_send(move job) { .Ok(_) => {}, .Err(_) => { l.waiting = l.waiting - 1; l.problems.push("the loader is closed") } }
+}
+
+/// Loads a pack. `count` above 1: its parts are separate shapes and become as many models. Returns the first.
+pub fn Loader.model(mut l: Loader, jobs: std.sync.Channel<Job>, mut r: Renderer, path: str, count: u64) -> u64 {
+    let id = r.new_models(count)
+    l.ask(jobs, .Read { id, count, path: path.clone() })
+    id
+}
+
+pub fn Loader.sound(mut l: Loader, jobs: std.sync.Channel<Job>, mut s: Sounds, path: str) -> ClipId {
+    let clip = s.new_clip()
+    l.ask(jobs, .Hear { clip, path: path.clone() })
+    clip
+}
+
+/// Takes in what has finished. Call once per frame.
+pub fn Loader.poll(mut l: Loader, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Loaded>, mut r: Renderer, mut s: Sounds) {
+    loop {
+        let next = done.try_recv()
+        match move next {
+            .Err(_) => return
+            .Ok(news) => l.take(jobs, move news, mut r, mut s)
+        }
+    }
+}
+
+priv fn Loader.take(mut l: Loader, jobs: std.sync.Channel<Job>, move news: Loaded, mut r: Renderer, mut s: Sounds) {
+    match move news {
+        .Pack { id, count, path, pack } => {
+            let place = r.geometry.reserve(pack) catch { GpuError { what } => { l.waiting = l.waiting - 1; l.problems.push("$path: $what"); return } }
+            match jobs.try_send(.Upload { id, count, path: move path, place, pack: move pack }) { .Ok(_) => {}, .Err(_) => { l.waiting = l.waiting - 1 } }
+        }
+        .Model { id, count, model } => {
+            l.waiting = l.waiting - 1
+            if count == 1 { r.models[id] = move model; return }
+            let at = id
+            for shape in move model.split() {
+                if at < id + count { r.models[at] = move shape }
+                at = at + 1
+            }
+        }
+        .Sound { clip, sound } => { l.waiting = l.waiting - 1; s.fill(clip, move sound) }
+        .Failed { path, why } => { l.waiting = l.waiting - 1; l.problems.push("$path: $why") }
+    }
+}
+
+priv fn work(move job: Job, into: LoadInto) -> Loaded needs { sdl.Sdl, std.sys.Fs } {
+    match move job {
+        .Read { id, count, path } => {
+            let pack = std.sys.Fs.read(path) catch { _ => return .Failed { path: move path, why: "cannot be read" } }
+            .Pack { id, count, path: move path, pack: move pack }
+        }
+        .Upload { id, count, path, place, pack } => {
+            let model = upload_model(into.gpu, into.vertices, into.indices, place, pack, into.blank) catch { GpuError { what } => return .Failed { path: move path, why: what } }
+            .Model { id, count, model: move model }
+        }
+        .Hear { clip, path } => {
+            let file = std.sys.Fs.read(path) catch { _ => return .Failed { path: move path, why: "cannot be read" } }
+            let sound = Clip.from_wav(file) catch { SoundError { what } => return .Failed { path: move path, why: what } }
+            .Sound { clip, sound: move sound }
+        }
+    }
+}
+
+/// A loading thread; start two or three. Ends when `jobs` is closed.
+pub fn run_loader(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Loaded>, into: LoadInto) needs { sdl.Sdl, std.sys.Fs } {
+    loop {
+        let job = jobs.recv() catch { _ => return }
+        match done.try_send(work(move job, into)) { .Ok(_) => {}, .Err(_) => return }
+    }
+}
