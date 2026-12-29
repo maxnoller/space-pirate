@@ -214,7 +214,8 @@ cd blood && PARITY_DIR=../../old-game/blood/build/full blood test sim -k "like i
 
 What has been changed on purpose since then is turned back in the tests as far as it is a matter of words and sums
 (`sim/godot_words_tests.blood`). One change of the rules shows in long runs only: beaten hunters look for shelter in other sectors
-(`seek_shelter` in `sim/thinking.blood`), for the first time after 4.6 hours of the first galaxy. Without that line, 3 galaxies are the same for 8 hours.
+(`seek_shelter` in `sim/thinking.blood`), for the first time after 4.6 hours of the first galaxy. Without that line, 3 galaxies
+are the same for 8 hours.
 
 The files in the repository are small; a thorough run is
 
@@ -287,19 +288,25 @@ hunt, a rock, a stroll, ramming a station) and now and then careless hands, who 
 there is, sensible or not. It is not part of the tests; run it after changes to anything below `game`:
 
 ```sh
-blood build soak.main --release -o build/soak && build/soak --hours 10 --seeds 4      # 35 s for each hour
+blood build soak.main --release -o build/soak && build/soak --hours 10 --seeds 4      # about 25 s for each hour
 ```
 
 - **Once a second** it checks numbers, lists that must agree, ships that stand still for too long or fly out into nothing, promises of
   stations and ships that do not match, journeys that take three times as long as planned, and that a refused order changed nothing.
 - **Every 20 minutes** it saves and loads. The loaded galaxy must be the same, also ten minutes later; two sessions from one save, with the
   same hands, must stay the same; and the player must be where they were. Half of the time it goes on with the loaded game.
+- **Once a minute**, and for each message, it reads the texts: whether a name is missing or double, "1 units", line ends.
 - **Every hour** it says how much memory, how big a save and how long the longest lists are.
 - The same options give the same game, up to the checksum at the end. So a finding can be looked at again, and a change that should
   not change anything can be checked. `--passes 2` plays everything twice and counts the faster run of each step, because other load on the
   machine makes single steps a hundred times longer.
 
-It ends with 1 if it found something. RESULTS
+It ends with 1 if it found something. The last long run, seeds 11 to 14 for 10 hours each on `05100df`, found nothing: 8.6 million steps,
+16 us on average, 2.1 million sentences read, between 205 and 332 MB of memory without a trend, saves of 430 to 500 kB.
+Single steps say little on a shared machine: of seed 14, played four times for 6 hours with the fastest run of each step counted, 2 of
+1.3 million steps took more than 1 ms, 1.4 ms at worst, both while mining.
+Before it, 80 hours with seeds 1 to 8 were clean as well. What earlier runs found is fixed; where Godot has the same mistake, it is in the
+last list of this page.
 
 ## Speed
 
