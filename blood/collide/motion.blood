@@ -25,6 +25,19 @@ priv struct Pair {
     steps: u64
 }
 
+/// Two bodies that did not touch when they were like this. They need no other look until parts of them have come
+/// `room` metres closer.
+@derive(Copy)
+struct Gap {
+    a: u32
+    b: u32
+    room: f32
+    /// From `b` to `a`.
+    way: math.Vec3
+    turn_a: math.Quat
+    turn_b: math.Quat
+}
+
 priv struct Touch {
     pair: Pair
     contact: Contact
@@ -50,7 +63,9 @@ priv fn Touch.new(pair: Pair, a: Body, b: Body, contact: Contact) -> Touch {
 pub fn Space.step(mut s: Space, dt: f64) {
     let time = dt.to_f32()
     let pairs: Vec<Pair> = []
-    let steps = s.find_pairs(time, mut pairs)
+    let gaps: Vec<Gap> = []
+    let steps = s.find_pairs(time, mut pairs, mut gaps)
+    s.gaps = gaps
     let busy: Vec<bool> = Vec.filled(s.bodies.len(), false)
     for pair in pairs {
         busy[pair.a] = true
@@ -67,7 +82,7 @@ pub fn Space.step(mut s: Space, dt: f64) {
         }
         touches.clear()
         // Slow pairs are not looked at every time because of one that is fast.
-        for pair in pairs { if (k + 1) * pair.steps / steps > k * pair.steps / steps { s.touch(pair, mut touches) } }
+        for pair in pairs { if (k + 1) * pair.steps / steps > k * pair.steps / steps { s.touch(pair, time, mut touches) } }
         s.part(mut touches)
     }
 }
@@ -79,8 +94,31 @@ priv fn Space.move_body(mut s: Space, i: u32, time: f32) {
     s.place(i, position, rotation)
 }
 
-/// Gives the number of steps that the fastest pair needs.
-priv fn Space.find_pairs(s: Space, time: f32, mut out: Vec<Pair>) -> u64 {
+/// Whether two bodies cannot touch within `time`, as far as is known.
+priv fn Space.has_room(s: Space, a: u32, b: u32, time: f32) -> Option<Gap> {
+    let .Some(k) = s.gaps.find_index({ g => g.a == a && g.b == b }) else { return .None }
+    let gap = s.gaps[k]
+    let p = s.bodies[a]
+    let q = s.bodies[b]
+    let way = p.position.sub(q.position)
+    // No point of them is further from what either of them turns around.
+    let arm = core.length(way) + 2.0 * (s.solids[p.solid].bound() * p.scale + s.solids[q.solid].bound() * q.scale)
+    let turned = angle(gap.turn_a, p.rotation) + angle(gap.turn_b, q.rotation) + (core.length(p.spin) + core.length(q.spin)) * time
+    let moved = core.distance(way, gap.way) + core.length(p.velocity.sub(q.velocity)) * time + turned * arm
+    if moved < gap.room { .Some(gap) } else { .None }
+}
+
+/// How far from the origin anything of it can be.
+priv fn Solid.bound(s: Solid) -> f32 { core.length(s.center) + s.radius }
+
+/// Between two rotations, or a little more. Radians.
+priv fn angle(p: math.Quat, q: math.Quat) -> f32 {
+    let (x, y, z, w) = (p.x - q.x, p.y - q.y, p.z - q.z, p.w - q.w)
+    2.2 * (x * x + y * y + z * z + w * w).sqrt()
+}
+
+/// Gives the number of steps that the fastest pair needs. `gaps` are those that are still good.
+priv fn Space.find_pairs(s: Space, time: f32, mut out: Vec<Pair>, mut gaps: Vec<Gap>) -> u64 {
     let fastest: f32 = 0.0
     for b in s.bodies {
         if !b.gone { fastest = fastest.max(b.velocity.length_sq()) }
@@ -103,12 +141,16 @@ priv fn Space.find_pairs(s: Space, time: f32, mut out: Vec<Pair>) -> u64 {
                 // Two that can be pushed are found twice; so are those that only one of them looks for.
                 if j == i || a.kin != 0 && a.kin == b.kin { continue }
                 if !b.is_waiting() && (is_firm || b.inverse_mass > 0.0 && j < i) { continue }
-                let way = a.velocity.sub(b.velocity).scale(time)
-                if s.may_meet(center, way, radius, b) {
-                    let steps = (core.length(way) / STRIDE).clamp(1.0, MOST_STEPS).ceil().to_u64()
-                    out.push(if is_firm { Pair { a: j.to_u32(), b: i.to_u32(), steps } } else { Pair { a: i.to_u32(), b: j.to_u32(), steps } })
-                    most = std.num.max(most, steps)
+                let (first, second) = if is_firm { (j.to_u32(), i.to_u32()) } else { (i.to_u32(), j.to_u32()) }
+                if s.has_room(first, second, time) is .Some(gap) {
+                    gaps.push(gap)
+                    continue
                 }
+                let way = a.velocity.sub(b.velocity).scale(time)
+                if !s.may_meet(center, way, radius, b) { continue }
+                let steps = (core.length(way) / STRIDE).clamp(1.0, MOST_STEPS).ceil().to_u64()
+                out.push(Pair { a: first, b: second, steps })
+                most = std.num.max(most, steps)
             }
         }
     }
@@ -136,11 +178,18 @@ priv fn Space.may_meet(s: Space, center: math.Vec3, way: math.Vec3, radius: f32,
 }
 
 /// Notes every contact between two bodies.
-priv fn Space.touch(mut s: Space, pair: Pair, mut out: Vec<Touch>) {
+priv fn Space.touch(mut s: Space, pair: Pair, time: f32, mut out: Vec<Touch>) {
     let a = s.bodies[pair.a]
     let b = s.bodies[pair.b]
     if s.solids[a.solid].is_rock() || s.solids[b.solid].is_rock() {
-        for contact in s.feel(a, b) { out.push(Touch.new(pair, a, b, contact)) }
+        if s.has_room(pair.a, pair.b, time / pair.steps.to_f32()) is .Some(_) { return }
+        let room: f32 = 0.0
+        let contacts = s.feel(a, b, mut room)
+        for contact in contacts { out.push(Touch.new(pair, a, b, contact)) }
+        s.gaps.retain { g => g.a != pair.a || g.b != pair.b }
+        if contacts.is_empty() && room > 0.0 {
+            s.gaps.push(Gap { a: pair.a, b: pair.b, way: a.position.sub(b.position), turn_a: a.rotation, turn_b: b.rotation, room })
+        }
         return
     }
     let pose = b.pose()

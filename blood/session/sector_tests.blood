@@ -138,6 +138,31 @@ test "a freighter that is shot at runs, and its faction helps" {
     }
 }
 
+test "a pirate that is chased does not leave the sector for ever" {
+    provide { std.sys.Host } {
+        let s = open(0.0, 0.0, 38_000.0)?
+        let pirate = add_ship(mut s, .Jackal, at(0.0, 0.0, 38_800.0), .RedWake, .Dock { station: HUB })
+        run_for(mut s, 1.0)
+        s.world.crafts[body(s, pirate)].health.hull *= 0.1
+        let farthest: f32 = 0.0
+        let flight: f64 = 0.0
+        for _ in 0u64..240 {
+            // The player keeps at its heels, on the side of the stations.
+            let place = place_of_ship(s, pirate)
+            let behind = place.sub(core.normalized(place).scale(900.0))
+            s.world.place(own(s), behind, core.look_rotation(core.normalized(place), math.Vec3.Y), math.Vec3.ZERO)
+            s.player.position = behind
+            run_for(mut s, 1.0)
+            if !has_body(s, pirate) { break }
+            if s.crew[pilot_of(s, pirate)].mood == .Fleeing { flight += 1.0 }
+            farthest = farthest.max(core.length(place_of_ship(s, pirate)))
+        }
+        std.sys.Stdio.eprintln("session: a pirate fled for $flight s and came $farthest m from the middle")
+        assert flight > 60.0
+        assert farthest < 60_000.0
+    }
+}
+
 test "a freighter leaves through the gate" {
     provide { std.sys.Host } {
         let s = open(10_500.0, 0.0, 1500.0)?

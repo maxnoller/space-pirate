@@ -39,7 +39,10 @@ priv fn Solid.renew_dots(mut s: Solid) {
 /// Digs into the rock of a solid that only one body has.
 pub fn Space.dig(mut s: Space, solid: u32, craters: [rock.Crater], seed: i64) -> rock.Dug {
     let dug = s.solids[solid].stone.dig(craters, seed)
-    if dug.removed > 0.0 { s.solids[solid].renew_dots() }
+    if dug.removed > 0.0 {
+        s.solids[solid].renew_dots()
+        s.gaps.clear()
+    }
     dug
 }
 
@@ -97,6 +100,8 @@ priv fn Solid.cover_triangle(mut s: Solid, hull: u64, a: math.Vec3, b: math.Vec3
     }
 }
 
+/// Next to steep walls the grid of a rock gives more than the distance.
+priv const STEEP: f64 = 0.6
 /// Bodies touch in so many places at most.
 priv const MOST_CONTACTS: u64 = 4
 
@@ -113,11 +118,11 @@ priv struct Dot {
     out: math.Vec3
 }
 
-/// The contacts of two bodies of which at least one is a rock, in the world. The normals point away from `b`.
-fn Space.feel(s: Space, a: Body, b: Body) -> Vec<Contact> {
+/// The contacts of two bodies of which at least one is a rock, in the world. The normals point away from `b`. If there
+/// are none, `room` is how far a point of one is from the other one at least.
+fn Space.feel(s: Space, a: Body, b: Body, mut room: f32) -> Vec<Contact> {
     let found: Vec<Dot> = []
-    s.feel_one_way(a, b, false, mut found)
-    s.feel_one_way(b, a, true, mut found)
+    room = s.feel_one_way(a, b, false, mut found).min(s.feel_one_way(b, a, true, mut found))
     if found.len() <= MOST_CONTACTS { return [s.finish_dot(a, b, dot) for dot in found] }
     // The deepest, and then those far from the ones that were chosen.
     let apart = (s.solids[a.solid].radius * a.scale).min(s.solids[b.solid].radius * b.scale) * 0.4
@@ -137,25 +142,37 @@ fn Space.feel(s: Space, a: Body, b: Body) -> Vec<Contact> {
     out
 }
 
-/// Where points of `a` are inside of `b`.
-priv fn Space.feel_one_way(s: Space, a: Body, b: Body, is_other: bool, mut found: Vec<Dot>) {
+/// Where points of `a` are inside of `b`. Gives how far the others are from it at least.
+priv fn Space.feel_one_way(s: Space, a: Body, b: Body, is_other: bool, mut found: Vec<Dot>) -> f32 {
     let solid = s.solids[b.solid]
     let pose = b.pose()
     let frame = pose.local(a.pose())
     let center = solid.center.scale(b.scale)
     let radius = solid.radius * b.scale
+    let room = std.f32.INFINITY
     for dot in s.solids[a.solid].dots {
         let p = frame.point(dot.scale(a.scale))
-        if p.distance_sq(center) > radius * radius { continue }
+        let square = p.distance_sq(center)
+        if square > radius * radius {
+            // The root only if it matters.
+            if square < (radius + room) * (radius + room) { room = square.sqrt() - radius }
+            continue
+        }
         if solid.is_rock() {
             let q = core.divide(p, b.scale)
             let distance = solid.stone.sample(q)
-            if distance >= 0.0 { continue }
+            if distance >= 0.0 {
+                room = room.min((distance * STEEP * solid.stone.cell).to_f32() * b.scale)
+                continue
+            }
             found.push(Dot { point: pose.point(p), depth: (-distance * solid.stone.cell).to_f32() * b.scale, out: q, is_other })
         } else if solid.sunk(p) is .Some((out, depth)) {
             found.push(Dot { point: pose.point(p), depth, out, is_other })
+        } else {
+            room = 0.0
         }
     }
+    room
 }
 
 priv fn Space.finish_dot(s: Space, a: Body, b: Body, dot: Dot) -> Contact {

@@ -49,7 +49,7 @@ priv fn work(mut p: Pilot, mut w: world.World, g: sim.Galaxy, task: sim.Task, dt
         .Dock { station, .. } => p.dock(mut w, i, station, dt)
         .Flee { station: .Some(station), .. } => p.dock(mut w, i, station, dt)
         .Flee { position, .. } => p.finish(p.fly_to(mut w, i, Goal { position, radius: near }))
-        .Gate { to, .. } => p.pass_gate(mut w, i, to)
+        .Gate { to, .. } => p.pass_gate(mut w, i, to, dt)
         .Attack { ship, .. } => {
             // The target is too far away to be in the world: go where the simulation says it is.
             if quarry(g, p.ship, ship) is .Some(position) {
@@ -159,7 +159,10 @@ priv fn Pilot.use_travel_drive(p: Pilot, mut w: world.World, i: u64, way: math.V
     }
 }
 
-priv fn Pilot.pass_gate(mut p: Pilot, mut w: world.World, i: u64, sector: u64) -> Option<Report> {
+/// Seconds in front of a gate after which a pilot stops rushing at it.
+priv const RUSH_TIME: f64 = 45.0
+
+priv fn Pilot.pass_gate(mut p: Pilot, mut w: world.World, i: u64, sector: u64, dt: f64) -> Option<Report> {
     let .Some(gate) = w.gate_to(sector) else {
         p.rest(mut w, i)
         return .None
@@ -170,16 +173,22 @@ priv fn Pilot.pass_gate(mut p: Pilot, mut w: world.World, i: u64, sector: u64) -
     let along = from.dot(inward).to_f64()
     let beside = core.length(from.sub(inward.scale(along.to_f32()))).to_f64()
     if gate.is_crossed(p.before, position) { return .Some(.Crossed(sector)) }
+    let start = gate.pose.position.add(inward.scale(900.0))
+    // Who comes from the side at full speed can swing through the way in, and back, for ever.
+    p.queued = if core.distance(position, start) < 700.0 { p.queued + dt } else { 0.0 }
+    let is_careful = p.queued > RUSH_TIME
     let room = gate.opening.to_f64() * (0.45 + along / 1600.0) - w.crafts[i].half.min(30.0) * 0.5
     if along > 0.0 && along < 1600.0 && beside < room {
         // Lined up: straight through.
         w.stop_travel(i, flight.Brake {})
         let behind = gate.pose.position.sub(inward.scale(200.0))
-        steer(mut w.crafts[i], core.normalized(behind.sub(position)), !p.armed, 0.0)
-        w.crafts[i].ship.throttle = (120.0 / w.crafts[i].ship.stats.max_speed_forward).clamp(0.0, 1.0)
+        let way = core.normalized(behind.sub(position))
+        steer(mut w.crafts[i], way, !p.armed, 0.0)
+        let push = if is_careful { ((w.crafts[i].ahead().dot(way).to_f64() - 0.8) / 0.15).clamp(0.0, 1.0) } else { 1.0 }
+        w.crafts[i].ship.throttle = (120.0 / w.crafts[i].ship.stats.max_speed_forward).clamp(0.0, 1.0) * push
         w.crafts[i].command.translation = math.Vec3.ZERO
     } else {
-        let _ = p.fly_to(mut w, i, Goal { position: gate.pose.position.add(inward.scale(900.0)), speed: 80.0, radius: 60.0, gate: .Some(sector) })
+        let _ = p.fly_to(mut w, i, Goal { position: start, speed: if is_careful { 8.0 } else { 80.0 }, radius: 60.0, gate: .Some(sector) })
     }
     .None
 }

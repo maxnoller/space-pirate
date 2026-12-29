@@ -50,7 +50,10 @@ pub fn Session.is_flying(s: Session) -> bool {
 pub fn Session.full_stop(mut s: Session) {
     if !s.is_flying() { return }
     stop_autopilot(mut s, "MANUAL CONTROL")
-    let .Some(i) = own_craft(s) else { return }
+    if own_craft(s) is .Some(i) { stop_dead(mut s, i) }
+}
+
+priv fn stop_dead(mut s: Session, i: u64) {
     let told: Vec<flight.Event> = []
     s.world.crafts[i].ship.request_full_stop(mut told)
     for event in told { s.world.events.push(.Ship(event)) }
@@ -82,6 +85,7 @@ priv fn run_player(mut s: Session, hands: Option<Hands>, dt: f64) {
         s.world.crafts[i].fire = now.fire
         s.world.crafts[i].fire_cannon = now.fire_cannon
         s.world.crafts[i].assist = s.player.assist
+        s.world.crafts[i].ship.guided = s.player.autopilot is .Some(_)
     }
     if s.cover is .Some(cover) {
         wait_for_cover(mut s, cover, dt)

@@ -45,8 +45,8 @@ enum Errand {
 
 /// As many rocks can be hit for the first time before a helper has made more memory.
 priv const SPARES: u64 = 3
-/// Points of the biggest rocks, or more.
-priv const SPARE_POINTS: u64 = 640_000
+/// Points of the biggest rocks, or more. Their pieces stay below that.
+priv const SPARE_POINTS: u64 = 930_000
 
 /// Asks for memory for the copies of rocks that will be hit.
 fn World.want_spare(mut w: World) {
@@ -96,7 +96,10 @@ pub fn Job.run(j: Job) -> Answer {
             let cells = (stone.solid / count.to_f64() * 1.9).pow(1.0 / 3.0)
             let solids: Vec<collide.Solid> = []
             for i in 0..count {
-                if stone.piece(cracks, i, if cells < 21.0 { 2 } else { 1 }) is .Some(piece) {
+                let piece = stone.piece(cracks, i, if cells < 21.0 { 2 } else { 1 })
+                // It will be copied, too, and has to fit into the memory that is kept for that.
+                if piece is .Some(p) && p.field.len() > SPARE_POINTS { piece = stone.piece(cracks, i, 1) }
+                if piece is .Some(piece) {
                     if piece.radius() * scale >= 0.3 { solids.push(collide.Solid.from_rock(piece, DOTS)) }
                 }
             }

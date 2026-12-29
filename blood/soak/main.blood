@@ -107,12 +107,19 @@ priv fn play(o: Options, seed: i64, mut clock: StepClock) -> bool needs { std.sy
         }
     }
     let seconds = (std.sys.Clock.now() - start) / 1_000_000_000
-    std.sys.Stdio.eprintln("  $steps steps in $seconds s; ${clock.text()}")
+    std.sys.Stdio.eprintln("  $steps steps in $seconds s, sum ${checksum(s.galaxy.save())}; ${clock.text()}")
     std.sys.Stdio.eprintln("  ${player.tally.text()}")
     for (name, _) in player.tally.counts { if name == name.upper() { found.add(name, 0.0, "") } }
     for line in found.lines { std.sys.Stdio.eprintln("  FOUND $line") }
     if !found.is_empty() { std.sys.Stdio.eprintln("  FOUND in all: ${found.tally.text()}") }
     found.is_empty()
+}
+
+/// To see whether two versions of the program play the same game.
+priv fn checksum(bytes: [u8]) -> u32 {
+    let sum: u32 = 0
+    for b in bytes { sum = (sum.rotate_left(5) ^ b.to_u32()).wrapping_mul(0x9E37_79B1) }
+    sum
 }
 
 /// Does what other threads do in the game. Of what they have made the world gets one thing per step.

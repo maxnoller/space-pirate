@@ -13,7 +13,7 @@ priv fn reload(s: session.Session, mut f: Findings) -> Option<sim.Galaxy> {
     let kept = s.galaxy.clone()
     kept.events = []
     for slot in kept.fleet { kept.ships[slot].in_world = false }
-    if kept != loaded { f.add("loaded game differs", now, difference(kept, loaded)) }
+    if kept != loaded { f.add("loaded game differs", now, kept.difference(loaded)) }
     if loaded.save() != bytes && kept == loaded {
         let again = loaded.save()
         let plain = kept.save()
@@ -24,21 +24,8 @@ priv fn reload(s: session.Session, mut f: Findings) -> Option<sim.Galaxy> {
         kept.advance(1.0)
         ahead.advance(1.0)
     }
-    if kept != ahead { f.add("loaded galaxy goes another way", now, difference(kept, ahead)) }
+    if kept != ahead { f.add("loaded galaxy goes another way", now, kept.difference(ahead)) }
     .Some(loaded)
-}
-
-/// The first thing that is not the same.
-priv fn difference(a: sim.Galaxy, b: sim.Galaxy) -> str {
-    if a.time != b.time { return "time ${a.time} and ${b.time}" }
-    if a.credits != b.credits { return "credits ${a.credits} and ${b.credits}" }
-    if a.fleet != b.fleet { return "fleet of ${a.fleet.len()} and ${b.fleet.len()}" }
-    for slot in a.fleet { if a.ships[slot] != b.ships[slot] { return "${a.ships[slot].name} and ${b.ships[slot].name}" } }
-    for i in 0..a.stations.len() { if a.stations[i] != b.stations[i] { return a.stations[i].name.clone() } }
-    if a.missions != b.missions { return "missions" }
-    if a.sectors != b.sectors { return "sectors" }
-    if a.factions != b.factions { return "factions" }
-    "something else"
 }
 
 /// What the player notices after loading: they are where they were, in the same ship, with the same things.
@@ -70,7 +57,7 @@ priv fn play_twice(galaxy: sim.Galaxy, shapes_file: [u8], seed: i64, mut f: Find
         a.clear_events()
         b.clear_events()
         if i % 600 == 599 && a.galaxy != b.galaxy {
-            f.add("two loaded games differ", galaxy.time, "after ${i + 1} steps: ${difference(a.galaxy, b.galaxy)}")
+            f.add("two loaded games differ", galaxy.time, "after ${i + 1} steps: ${a.galaxy.difference(b.galaxy)}")
             return
         }
     }
