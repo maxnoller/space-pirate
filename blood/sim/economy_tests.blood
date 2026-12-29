@@ -1,0 +1,130 @@
+/// The galaxy left alone: it neither dries up nor explodes, and feels the loss of its freighters.
+/// 10 simulated hours; `SIM_HOURS=50 blood test sim -k "left alone" --release --show-output` for more.
+namespace sim
+
+/// How full the shelves of those who use up a ware are.
+priv fn average_fill(g: Galaxy, ware: data.Ware) -> f64 {
+    let sum = 0.0f64
+    let count = 0.0f64
+    for station in g.stations {
+        if !station.buys(ware) || data.STATIONS[station.kind.tag()].trader || !station.is_built() { continue }
+        sum += station.shelves[station.shelf(ware) ?? 0].fill()
+        count += 1.0
+    }
+    sum / count.max(1.0)
+}
+
+test "a galaxy left alone stays alive" {
+    provide { std.sys.Host } {
+        let at: u64 = 0
+        let hours = std.bytes.parse_u64(std.bytes.of_str(std.sys.Env.var("SIM_HOURS") ?? "10"), 10, mut at)?
+        watch_galaxy(hours)
+    }
+}
+
+@derive(Copy)
+priv struct Extremes { low: i64 = std.i64.MAX, high: i64 = 0 }
+
+priv fn note(mut e: Extremes, x: i64) {
+    e.low = std.num.min(e.low, x)
+    e.high = std.num.max(e.high, x)
+}
+
+priv fn watch_galaxy(hours: u64) needs { std.sys.Stdio } {
+    let g = Galaxy.new(NewGame { seed: 5 })
+    g.report_docked(g.player, hub_of(g))
+    let ships = g.fleet.len()
+    let fewest = ships
+    let waiting: u64 = 0
+    // Hours in a row without work, by station.
+    let idle: Vec<u64> = Vec.filled(g.stations.len() + 100, 0)
+    let longest: u64 = 0
+    let budgets = Extremes {}
+    for _ in 0..hours {
+        for _ in 0..360 { g.advance(10.0) }
+        g.events.clear()
+        fewest = std.num.min(fewest, g.fleet.len())
+        waiting = std.num.max(waiting, g.rebuilds.len())
+        for i in 0..g.stations.len() {
+            let station = g.stations[i]
+            note(mut budgets, station.credits)
+            let is_working = data.STATIONS[station.kind.tag()].produces.is_empty() || !station.is_built() || station.efficiency > 0.05
+            idle[i] = if is_working { 0 } else { idle[i] + 1 }
+            longest = std.num.max(longest, idle[i])
+        }
+    }
+    let treasuries = Extremes {}
+    for faction in data.NEIGHBOURS { note(mut treasuries, g.factions[faction.tag()].treasury) }
+    let s = g.stats
+    std.sys.Stdio.eprintln("$hours h: at least $fewest of $ships ships, ${s.ships_lost} lost, ${s.ships_built} built, ${s.ships_chartered} chartered, at most $waiting on order")
+    std.sys.Stdio.eprintln("stations own ${budgets.low}..${budgets.high} Cr, factions ${treasuries.low}..${treasuries.high} Cr; longest pause $longest h")
+    for ware in data.WARES {
+        let prices = g.price_history(ware)
+        let sum: i64 = 0
+        for price in prices[prices.len() - 60..] { sum += price }
+        let mean = sum.to_f64() / 60.0
+        let place = (mean - ware.low().to_f64()) / (ware.high() - ware.low()).to_f64()
+        if ware.is_legal() && ware != .Salvage { assert place > 0.04 && place < 0.96 }
+    }
+    assert fewest.to_f64() > ships.to_f64() * 0.92
+    assert waiting < 40
+    assert s.ships_built > hours.to_i64() * 3
+    assert s.ships_chartered <= hours.to_i64() / 5
+    assert longest <= 8
+    assert budgets.low > 100_000
+    assert budgets.high < 20_000_000
+    assert treasuries.low > 0
+    assert treasuries.high < 100_000_000
+}
+
+test "without freighters there is a shortage until the yards have built new ones" {
+    let g = Galaxy.new(NewGame { seed: 6 })
+    for _ in 0..720 { g.advance(10.0) }
+    let before = average_fill(g, .Food)
+    let freighters: Vec<u32> = []
+    for slot in g.fleet {
+        let s = g.ships[slot]
+        if s.owner != .Player && data.CLASSES[s.class.tag()].role == .Freighter { freighters.push(s.id) }
+    }
+    for id in freighters { g.report_destroyed(id, .None) }
+    // Hold the replacements back for an hour: this is about the shortage, not about fast yards.
+    let requests = std.mem.replace(mut g.rebuilds, [])
+    for _ in 0..360 { g.advance(10.0) }
+    let after = average_fill(g, .Food)
+    assert after < before * 0.7
+    for request in requests { g.rebuilds.push(request.clone()) }
+    for _ in 0..360 * 8 { g.advance(10.0) }
+    assert average_fill(g, .Food) > after
+    assert g.fleet.count({ slot => data.CLASSES[g.ships[slot].class.tag()].role == .Freighter }) > 60
+}
+
+test "a company freighter earns what docs/game-design.md says" {
+    let g = Galaxy.new(NewGame { seed: 5 })
+    for _ in 0..360 { g.advance(10.0) }
+    let yard = station_of(g, .Shipyard, .None)
+    let fleet: Vec<u32> = []
+    for _ in 0..4 {
+        let id = g.ships[company_ship(mut g, .Mule, yard)].id
+        g.set_orders(id, [.AutoTrade(Route {})])?
+        fleet.push(id)
+    }
+    g.credits = 3_000_000
+    // What a ship had earned counts also when pirates get it.
+    let earned = [0.0f64, 0.0, 0.0, 0.0]
+    let sales = [0.0f64, 0.0, 0.0, 0.0]
+    for _ in 0..1080 {
+        g.advance(10.0)
+        for i in 0..fleet.len() {
+            let .Some(ship) = g.slot(fleet[i]) else { continue }
+            earned[i] = g.ships[ship].profit.to_f64()
+            sales[i] = g.ships[ship].trips.to_f64()
+        }
+    }
+    let profit = earned[0] + earned[1] + earned[2] + earned[3]
+    let trips = sales[0] + sales[1] + sales[2] + sales[3]
+    let per_hour = profit / 12.0
+    let minutes = 12.0 * 60.0 / trips
+    assert per_hour > 35_000.0 && per_hour < 120_000.0
+    assert profit / trips > 2500.0 && profit / trips < 8000.0
+    assert minutes > 2.8 && minutes < 8.0
+}

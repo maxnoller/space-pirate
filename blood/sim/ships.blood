@@ -1,0 +1,310 @@
+/// Carries out the tasks of ships that are not in the loaded sector. Every ship has its own clock:
+/// `update_ship` works it forward to the galaxy's time in as many steps as things happen to it, so the result
+/// barely depends on how long the ticks are.
+namespace sim
+
+/// Seconds for approach and landing, for loading, and for leaving.
+priv const DOCK_TIME: f64 = 20.0
+priv const LOAD_TIME: f64 = 36.0
+priv const UNDOCK_TIME: f64 = 6.0
+/// Under fire: most ships crawl, warships chase, small ones shake off their pursuers.
+priv const COMBAT_SPEED: f64 = 230.0
+priv const ESCAPE_SPEED: f64 = 1100.0
+/// Metres: close enough to have arrived, and to dig in a field that the world shows.
+priv const NEAR: f64 = 400.0
+priv const FIELD_REACH: f64 = 6000.0
+
+priv fn update_ship(mut g: Galaxy, ship: u64) {
+    let is_flown = g.ships[ship].in_world && g.ships[ship].docked is .None
+    if g.ships[ship].shield < 1.0 && !is_flown && g.time - g.ships[ship].attacked_at > 15.0 {
+        let gain = (g.time - g.ships[ship].clock).max(0.0) * 0.02
+        g.ships[ship].shield = (g.ships[ship].shield + gain).min(1.0)
+    }
+    if is_player(g, ship) && g.ships[ship].orders.is_empty() {
+        g.ships[ship].clock = g.time
+        return
+    }
+    if is_flown {
+        update_flown(mut g, ship)
+        return
+    }
+    for _ in 0..8 {
+        if g.ships[ship].wake > g.ships[ship].clock {
+            if g.ships[ship].wake > g.time {
+                g.ships[ship].clock = g.time
+                return
+            }
+            g.ships[ship].clock = g.ships[ship].wake
+        }
+        let left = g.time - g.ships[ship].clock
+        if left <= 0.0 { return }
+        match g.ships[ship].task {
+            .Idle => {
+                think(mut g, ship)
+                rest(mut g, ship, if g.ships[ship].class.is_warship() { 3.0 } else { 6.0 })
+                if g.ships[ship].in_world && g.ships[ship].docked is .None {
+                    g.ships[ship].clock = g.time
+                    return
+                }
+            }
+            .Attack { .. } => { if !fight(mut g, ship, left) { task_done(mut g, ship) } }
+            .Mine { position } => {
+                if position.distance_sq(g.ships[ship].position).to_f64() > NEAR * NEAR {
+                    let _ = fly(mut g.ships[ship], g.time, position, left)
+                } else {
+                    dig(mut g, ship, left)
+                }
+            }
+            .Goto { position, .. } | .Dock { position, .. } | .Gate { position, .. } | .Flee { position, .. } => {
+                if look_around(mut g, ship) { continue }
+                if fly(mut g.ships[ship], g.time, position, left) { arrive(mut g, ship) }
+            }
+        }
+    }
+}
+
+/// A ship that found nothing to do and has no time set to look again does so in a few seconds.
+priv fn rest(mut g: Galaxy, ship: u64, seconds: f64) {
+    if g.ships[ship].task == .Idle && g.ships[ship].wake <= g.ships[ship].clock {
+        g.ships[ship].wake = g.ships[ship].clock + seconds
+    }
+}
+
+/// Flies in a straight line for up to `left` seconds; true on arrival. The clock advances by the time it took.
+priv fn fly(mut s: Ship, now: f64, target: math.Vec3, left: f64) -> bool {
+    let way = target.sub(s.position)
+    let distance = core.length(way).to_f64()
+    let class = data.CLASSES[s.class.tag()]
+    let speed = class.travel_speed
+    if s.clock - s.attacked_at < HIT_SLOWS_FOR {
+        speed = if !s.class.is_warship() { COMBAT_SPEED } else if class.size == .Small { ESCAPE_SPEED } else { CHASE_SPEED }
+    }
+    if distance <= speed * left {
+        s.position = target
+        s.velocity = math.Vec3.ZERO
+        s.clock += distance / speed
+        return true
+    }
+    s.velocity = way.scale((speed / distance).to_f32())
+    s.position = s.position.add(s.velocity.scale(left.to_f32()))
+    s.clock = now
+    false
+}
+
+priv fn arrive(mut g: Galaxy, ship: u64) {
+    match g.ships[ship].task {
+        .Dock { station, position, landing } => {
+            if landing {
+                dock(mut g, ship, station)
+            } else {
+                g.ships[ship].task = .Dock { station, position, landing: true }
+                g.ships[ship].wake = g.ships[ship].clock + DOCK_TIME
+            }
+        }
+        .Gate { to, .. } | .Flee { station: .None, gate: .Some(to), .. } => jump(mut g, ship, to)
+        .Flee { station: .Some(station), .. } => dock(mut g, ship, station)
+        _ => task_done(mut g, ship)
+    }
+}
+
+/// Ships flown by the world: choose tasks, but never move them.
+priv fn update_flown(mut g: Galaxy, ship: u64) {
+    let left = g.time - g.ships[ship].clock
+    g.ships[ship].clock = g.time
+    match g.ships[ship].task {
+        .Idle => {
+            if g.ships[ship].wake <= g.ships[ship].clock {
+                think(mut g, ship)
+                rest(mut g, ship, 2.0)
+            }
+        }
+        .Attack { .. } => {
+            if target_of(g, ship) is .None {
+                task_done(mut g, ship)
+            } else if wants_out(g.ships[ship]) {
+                run_away(mut g, ship)
+            }
+        }
+        .Mine { position } => {
+            if position.distance_sq(g.ships[ship].position).to_f64() < FIELD_REACH * FIELD_REACH {
+                dig(mut g, ship, left)
+                g.ships[ship].clock = g.time
+            }
+        }
+        .Goto { follow, .. } => {
+            if look_around(mut g, ship) { return }
+            // The escorted ship moves on: keep up.
+            if follow is .Some(_) && g.ships[ship].clock >= g.ships[ship].wake { think(mut g, ship) }
+        }
+        .Dock { .. } | .Gate { .. } | .Flee { .. } => { let _ = look_around(mut g, ship) }
+    }
+}
+
+// --- Tasks ------------------------------------------------------------------------------------------------
+
+priv fn set_task(mut g: Galaxy, ship: u64, task: Task) {
+    if task != .Idle && g.ships[ship].docked is .Some(_) {
+        undock(mut g, ship)
+        g.ships[ship].wake = g.ships[ship].clock + UNDOCK_TIME
+    }
+    g.ships[ship].task = task
+    begin(mut g.ships[ship], task)
+}
+
+/// Before a flight the travel drive has to be charged.
+priv fn begin(mut s: Ship, task: Task) {
+    match task {
+        .Idle => {}
+        .Attack { .. } | .Flee { .. } => s.wake = s.clock
+        .Goto { position, .. } | .Dock { position, .. } | .Gate { position, .. } | .Mine { position } => {
+            s.wake = s.wake.max(s.clock) + LEG_TIME
+            if !s.in_world && s.position.distance_sq(position) > 1.0 {
+                let way = position.sub(s.position)
+                let up = if core.normalized(way).y.to_f64().abs() < 0.99 { math.Vec3.Y } else { math.Vec3.X }
+                s.rotation = core.look_rotation(way, up)
+            }
+        }
+    }
+}
+
+/// Nothing to do; thinks again after `seconds`.
+priv fn set_idle(mut g: Galaxy, ship: u64, seconds: f64) {
+    set_task(mut g, ship, .Idle)
+    if !g.ships[ship].in_world { g.ships[ship].velocity = math.Vec3.ZERO }
+    g.ships[ship].wake = g.ships[ship].clock + seconds
+}
+
+/// The world works in real time, so a ship it flies has no arrears.
+priv fn catch_up(mut g: Galaxy, ship: u64) {
+    if g.ships[ship].in_world { g.ships[ship].clock = g.ships[ship].clock.max(g.time) }
+}
+
+/// The player decides for themselves, unless they gave their own ship orders.
+priv fn think_again(mut g: Galaxy, ship: u64) {
+    if !is_player(g, ship) || !g.ships[ship].orders.is_empty() { think(mut g, ship) }
+}
+
+priv fn task_done(mut g: Galaxy, ship: u64) {
+    if g.ships[ship].task == .Idle { return }
+    catch_up(mut g, ship)
+    set_idle(mut g, ship, 0.0)
+    think_again(mut g, ship)
+}
+
+/// The ship has landed, or is turned away. Loading takes a while, then it thinks again.
+priv fn dock(mut g: Galaxy, ship: u64, station: u64) {
+    if g.ships[ship].docked is .Some(_) { return }
+    let owner = g.ships[ship].owner
+    if g.is_hostile(owner, g.stations[station].owner) {
+        if owner == .Player { tell(mut g, .Info, "${g.stations[station].owner.name()} refuses docking") }
+        turn_away(mut g, ship)
+        return
+    }
+    g.ships[ship].docked = .Some(station)
+    g.move_to_sector(ship, g.stations[station].sector)
+    g.ships[ship].position = g.stations[station].position
+    g.ships[ship].velocity = math.Vec3.ZERO
+    if is_player(g, ship) { g.last_station = .Some(station) }
+
+    customs(mut g, ship, station)
+    catch_up(mut g, ship)
+    let is_fleeing = g.ships[ship].task is .Flee { .. }
+    let loading = LOAD_TIME * (1.25 - 0.1 * g.ships[ship].skill)
+    set_idle(mut g, ship, loading + if is_fleeing { 30.0 } else { 0.0 })
+    let hull = g.ships[ship].hull
+    if owner != .Player {
+        if hull < 1.0 {
+            g.ships[ship].wake += 60.0 * (1.0 - hull)
+            g.ships[ship].hull = 1.0
+        }
+    } else if !is_player(g, ship) && hull < 0.95 {
+        // Without the money it flies on as it is.
+        let _ = repair(mut g, ship)
+    }
+    missions_after_docking(mut g, ship, station)
+}
+
+priv fn turn_away(mut g: Galaxy, ship: u64) {
+    drop_deal(mut g, ship)
+    g.ships[ship].plan = Plan {}
+    if g.ships[ship].task != .Idle { set_idle(mut g, ship, 5.0) }
+    if !g.ships[ship].orders.is_empty() && g.ships[ship].orders[0] is .Dock { .. } | .Trade { .. } { finish_order(mut g, ship) }
+}
+
+priv fn undock(mut g: Galaxy, ship: u64) {
+    if g.ships[ship].docked is .None { return }
+    g.ships[ship].docked = .None
+    g.events.push(.ShipUndocked { ship: g.ships[ship].id })
+}
+
+/// Through the gate to a neighbouring sector.
+priv fn jump(mut g: Galaxy, ship: u64, to: u64) {
+    let from = g.ships[ship].sector
+    g.move_to_sector(ship, to)
+    g.ships[ship].position = gate_between(g.sectors, to, from)
+    catch_up(mut g, ship)
+    // The player flew through by hand.
+    if g.ships[ship].task == .Idle { return }
+    set_idle(mut g, ship, 0.0)
+    g.ships[ship].wake = g.ships[ship].clock + JUMP_TIME
+    think_again(mut g, ship)
+}
+
+/// Digs for up to `left` seconds in the field the ship is at.
+priv fn dig(mut g: Galaxy, ship: u64, left: f64) {
+    let sector = g.ships[ship].sector
+    let wanted = if !g.ships[ship].orders.is_empty() && g.ships[ship].orders[0] is .Mine { ware, .. } { ware } else { Option<data.Ware>.None }
+    let rate = data.CLASSES[g.ships[ship].class.tag()].mining * (0.8 + 0.1 * g.ships[ship].skill)
+    let .Some(i) = richest_field(g.sectors[sector], wanted) else {
+        task_done(mut g, ship)
+        return
+    }
+    if rate <= 0.0 {
+        task_done(mut g, ship)
+        return
+    }
+    let field = g.sectors[sector].fields[i]
+    let volume = field.ware.volume()
+    let seconds = left.min(g.ships[ship].cargo_free() / rate)
+    // A depleted field yields less and less instead of nothing.
+    let dug = rate * seconds * (field.amount / (field.full * 0.2)).clamp(0.1, 1.0)
+    g.ships[ship].clock += seconds
+    let total = g.ships[ship].plan.dug + dug / volume
+    let units = total.to_i64()
+    g.ships[ship].plan.dug = total - units.to_f64()
+    if units > 0 {
+        stow(mut g.ships[ship], field.ware, units)
+        g.sectors[sector].fields[i].amount = (field.amount - units.to_f64()).max(0.0)
+    }
+    if g.ships[ship].cargo_free() < volume + rate * 0.05 {
+        g.ships[ship].plan.spot = .None
+        task_done(mut g, ship)
+    } else if seconds <= 0.0 {
+        g.ships[ship].clock = g.time
+    }
+}
+
+/// The nearest station of its sector that lets a ship dock.
+pub fn Galaxy.nearest_station(g: Galaxy, ship: u64) -> Option<u64> { nearest_station(g, ship) }
+
+priv fn nearest_station(g: Galaxy, ship: u64) -> Option<u64> {
+    let s = g.ships[ship]
+    let best: Option<u64> = .None
+    let best_distance = std.f64.INFINITY
+    for i in g.sectors[s.sector].stations {
+        let station = g.stations[i]
+        let distance = station.position.distance_sq(s.position).to_f64()
+        if distance < best_distance && !shoots_at(g, s.owner, station.owner) && station.is_built() {
+            best = .Some(i)
+            best_distance = distance
+        }
+    }
+    best
+}
+
+priv fn random_offset(mut rng: core.Rng, radius: f64) -> math.Vec3 {
+    let x = rng.randf_range(-1.0, 1.0)
+    let y = rng.randf_range(-0.25, 0.25)
+    let z = rng.randf_range(-1.0, 1.0)
+    core.vec3(x, y, z).scale(radius.to_f32())
+}

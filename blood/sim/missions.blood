@@ -1,0 +1,523 @@
+/// Missions grown from the real state of the galaxy, and the opening for a new player.
+namespace sim
+
+priv const MAX_OFFERS: u64 = 14
+priv const MAX_ACTIVE: u64 = 5
+/// Seconds a finished mission stays on the list.
+priv const KEEP_FINISHED: f64 = 900.0
+
+priv struct Story { title: str, text: str, reward: i64, next: Option<Step> }
+
+/// By step.
+priv fn story(step: Step) -> Story {
+    match step {
+        .Dock => Story {
+            title: "Clearance", reward: 1500, next: .Some(.Trade)
+            text: "Fly to Lantern Station, request docking and land. The bureau there pays newcomers a welcome bonus."
+        }
+        .Trade => Story {
+            title: "First freight", reward: 5000, next: .Some(.Fight)
+            text: "Buy goods where they are cheap and sell them at another station. Electronics are worth the most per cubic metre."
+        }
+        .Fight => Story {
+            title: "Stray wolf", reward: 12_000, next: .Some(.Freighter)
+            text: "A damaged Red Wake Jackal hides in the asteroid field of Cinder Reach. Destroy it. Every pirate pays a bounty."
+        }
+        .Freighter => Story {
+            title: "A second hull", reward: 20_000, next: .Some(.Automate)
+            text: "Buy a freighter at a shipyard. A Tern is the cheapest that can live on trade."
+        }
+        .Automate => Story {
+            title: "Somebody else's turn", reward: 10_000, next: .None
+            text: "Hire a pilot for the freighter and order it to trade automatically."
+        }
+    }
+}
+
+// --- Lifecycle --------------------------------------------------------------------------------------------
+
+/// Puts a mission on the board and returns its place in `missions`; the caller fills in where it leads.
+priv fn post(mut g: Galaxy, kind: Kind, move title: str, move text: str, reward: i64) -> u64 {
+    let id = take_id(mut g)
+    let expires = g.time + g.rng.randf_range(900.0, 2400.0)
+    g.missions.push(Mission { id, kind, title, text, reward, expires })
+    g.missions.len() - 1
+}
+
+/// The place of a mission in `missions`.
+priv fn mission_index(g: Galaxy, id: u32) -> Option<u64> { g.missions.find_index { m => m.id == id } }
+
+pub fn Galaxy.mission(g: Galaxy, id: u32) -> Option<view Mission> {
+    for m in g.missions { if m.id == id { return .Some(m) } }
+    .None
+}
+
+pub fn Galaxy.accept_mission(mut g: Galaxy, id: u32) fails { Refused } {
+    let i = mission_index(g, id) ?? g.missions.len()
+    if i == g.missions.len() || g.missions[i].state != .Offered { fail Refused { why: "This mission is no longer available" } }
+    let active: u64 = 0
+    for m in g.missions { if m.state == .Active && !(m.kind is .Story(_)) { active += 1 } }
+    if active >= MAX_ACTIVE { fail Refused { why: "You already have $MAX_ACTIVE missions" } }
+    if g.missions[i].kind == .Escort {
+        let .Some(ship) = slot_of(g, g.missions[i].ship) else { fail Refused { why: "The freighter has already left" } }
+        let .Some(station) = g.missions[i].station else { fail Refused { why: "The freighter has already left" } }
+        replace_orders(mut g, ship, [.WaitFor { ship: g.player, until: .None }, .Dock { station }])
+        set_ambush(mut g, ship)
+    }
+    g.missions[i].state = .Active
+    g.missions[i].deadline = .Some(g.time + g.missions[i].time_limit)
+    let is_tracking = if g.tracked is .Some(t) && mission_index(g, t) is .Some(k) { g.missions[k].state == .Active } else { false }
+    if !is_tracking { g.tracked = .Some(id) }
+}
+
+/// Real pirates from nearby hear about the convoy.
+priv fn set_ambush(mut g: Galaxy, ship: u64) {
+    let sector = g.ships[ship].sector
+    let target = g.ships[ship].id
+    let sent: i64 = 0
+    for slot in g.fleet.clone() {
+        let pirate = g.ships[slot]
+        if pirate.class != .Jackal || pirate.owner != .RedWake || pirate.orders.len() != 1 || pirate.hull <= 0.8 { continue }
+        if hops(g, sector, pirate.sector) > 4 { continue }
+        replace_orders(mut g, slot, [.Attack { ship: target }])
+        sent += 1
+        if sent == 2 { return }
+    }
+}
+
+pub fn Galaxy.abandon_mission(mut g: Galaxy, id: u32) fails { Refused } {
+    let i = mission_index(g, id) ?? g.missions.len()
+    if i == g.missions.len() || g.missions[i].state != .Active { fail Refused { why: "Not an active mission" } }
+    if g.missions[i].kind is .Story(_) {
+        end_mission(mut g, i, .Failed)
+    } else {
+        fail_mission(mut g, i, "Mission abandoned: ${g.missions[i].title}", true)
+    }
+}
+
+/// The HUD points at this one from now on.
+pub fn Galaxy.track_mission(mut g: Galaxy, id: u32) { g.tracked = .Some(id) }
+
+priv fn complete(mut g: Galaxy, i: u64) {
+    if g.missions[i].state != .Active { return }
+    let title = g.missions[i].title.clone()
+    let reward = g.missions[i].reward
+    g.missions[i].progress = g.missions[i].goal
+    g.missions[i].state = .Done
+    g.stats.missions_done += 1
+    book(mut g, reward, "Mission: $title", .Missions, .None)
+    if g.missions[i].client is .Some(client) { g.change_reputation(client, g.missions[i].standing) }
+    tell(mut g, .Mission, "Mission complete: $title (+$reward Cr)")
+    if g.missions[i].kind is .Story(step) && story(step).next is .Some(next) { begin_step(mut g, next) }
+    end_mission(mut g, i, .Done)
+}
+
+/// `is_blamed`: not if somebody else got there first.
+priv fn fail_mission(mut g: Galaxy, i: u64, move text: str, is_blamed: bool) {
+    g.missions[i].state = .Failed
+    if is_blamed && g.missions[i].client is .Some(client) { g.change_reputation(client, -g.missions[i].standing) }
+    tell(mut g, .Mission, text)
+    end_mission(mut g, i, .Failed)
+}
+
+priv fn end_mission(mut g: Galaxy, i: u64, state: State) {
+    g.missions[i].state = state
+    g.missions[i].finished = g.time
+    if g.tracked != .Some(g.missions[i].id) { return }
+    g.tracked = .None
+    for m in g.missions { if m.state == .Active { g.tracked = .Some(m.id) } }
+}
+
+/// Once a second.
+priv fn update_missions(mut g: Galaxy) {
+    let i = g.missions.len()
+    while i > 0 {
+        i -= 1
+        let is_over = match g.missions[i].state {
+            .Offered => g.time > g.missions[i].expires || !is_still_valid(g, g.missions[i])
+            .Active => false
+            .Done | .Failed => g.time - g.missions[i].finished > KEEP_FINISHED
+        }
+        if is_over { let _ = g.missions.try_remove(i) }
+    }
+    let .Some(player) = g.player_slot() else { return }
+    for k in 0..g.missions.len() {
+        if g.missions[k].state != .Active { continue }
+        if g.missions[k].kind is .Story(step) {
+            check_step(mut g, k, step)
+            continue
+        }
+        if g.missions[k].deadline is .Some(deadline) && g.time > deadline {
+            fail_mission(mut g, k, "Out of time: ${g.missions[k].title}", true)
+            continue
+        }
+        let elapsed = g.time - (g.missions[k].checked ?? g.time)
+        g.missions[k].checked = .Some(g.time)
+        let here = g.ships[player].sector
+        let quarry = slot_of(g, g.missions[k].ship)
+        match g.missions[k].kind {
+            .Patrol => {
+                if g.missions[k].sector != .Some(here) || g.ships[player].docked is .Some(_) { continue }
+                g.missions[k].progress = (g.missions[k].progress + elapsed).min(g.missions[k].goal)
+                if g.missions[k].progress >= g.missions[k].goal { complete(mut g, k) }
+            }
+            .Escort => {
+                let .Some(ship) = quarry else { continue }
+                g.missions[k].sector = .Some(g.ships[ship].sector)
+                g.missions[k].under_way += elapsed
+                if g.ships[ship].sector == here { g.missions[k].progress += elapsed }
+            }
+            .Bounty => { if quarry is .Some(ship) { g.missions[k].sector = .Some(g.ships[ship].sector) } }
+            _ => {}
+        }
+    }
+}
+
+priv fn is_still_valid(g: Galaxy, m: Mission) -> bool {
+    if m.ship is .Some(id) {
+        let .Some(ship) = g.slot(id) else { return false }
+        if m.kind == .Escort {
+            let .Some(deal) = g.ships[ship].deal else { return false }
+            if deal.to != m.station { return false }
+        }
+    }
+    if m.kind == .Supply && m.station is .Some(station) && m.ware is .Some(ware) {
+        if !g.stations[station].buys(ware) || g.stations[station].room(ware) < m.goal.to_i64() { return false }
+    }
+    if m.client is .Some(client) { !g.is_hostile(.Player, client) } else { true }
+}
+
+/// Where a mission leads.
+@derive(Copy, Eq)
+pub struct Target { pub place: Place, pub station: Option<u64> = .None, pub ship: Option<u32> = .None }
+
+pub fn Galaxy.mission_target(g: Galaxy, id: u32) -> Option<Target> {
+    let .Some(i) = mission_index(g, id) else { return .None }
+    let m = g.missions[i]
+    if slot_of(g, m.ship) is .Some(ship) {
+        let place = Place { sector: g.ships[ship].sector, position: g.ships[ship].position }
+        return .Some(Target { place, ship: m.ship })
+    }
+    if m.station is .Some(station) { return .Some(Target { place: place_of(g, station), station: m.station }) }
+    if m.sector is .Some(sector) { return .Some(Target { place: Place { sector, position: math.Vec3.ZERO } }) }
+    .None
+}
+
+// --- Offers -----------------------------------------------------------------------------------------------
+
+/// Adds one offer near the player if the board is not full.
+priv fn add_offer(mut g: Galaxy) {
+    let .Some(player) = g.player_slot() else { return }
+    let offers: u64 = 0
+    for m in g.missions { if m.state == .Offered { offers += 1 } }
+    if offers >= MAX_OFFERS { return }
+    let kinds: [Kind; 6] = [.Deliver, .Courier, .Bounty, .Escort, .Supply, .Patrol]
+    let kind = kinds[g.rng.index(kinds.len())]
+    let alike: u64 = 0
+    for m in g.missions { if m.state == .Offered && m.kind == kind { alike += 1 } }
+    if alike >= 4 { return }
+    let here = g.ships[player].sector
+    let hold = data.CLASSES[g.ships[player].class.tag()].cargo
+    match kind {
+        .Deliver => offer_delivery(mut g, here, hold)
+        .Courier => offer_courier(mut g, here)
+        .Bounty => offer_bounty(mut g, here)
+        .Escort => offer_escort(mut g, here)
+        .Supply => offer_supply(mut g, here, hold)
+        .Patrol => offer_patrol(mut g, here)
+        .Story(_) => {}
+    }
+}
+
+/// A lawful station that is no enemy, `reach` jumps away at most. Tries twelve at random.
+priv fn pick_station(mut g: Galaxy, here: u64, reach: i64) -> Option<u64> {
+    for _ in 0..12 {
+        let i = g.rng.index(g.stations.len())
+        let station = g.stations[i]
+        if hops(g, here, station.sector) > reach || !station.is_built() { continue }
+        if gives_missions(g, station) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn gives_missions(g: Galaxy, station: Station) -> bool {
+    station.owner != .Player && !g.is_hostile(.Player, station.owner) && !station.owner.is_pirate()
+}
+
+priv fn round_reward(value: f64) -> i64 { core.roundi(value / 100.0) * 100 }
+
+priv fn offer_delivery(mut g: Galaxy, here: u64, hold: f64) {
+    let .Some(station) = pick_station(mut g, here, 3) else { return }
+    let s = g.stations[station]
+    let scarcest: Option<Shelf> = .None
+    let fill = 0.35f64
+    for shelf in s.shelves {
+        if s.buys(shelf.ware) && shelf.ware.is_legal() && shelf.fill() < fill {
+            scarcest = .Some(shelf)
+            fill = shelf.fill()
+        }
+    }
+    let .Some(shelf) = scarcest else { return }
+    let ware = shelf.ware
+    // Sized for the hold of the ship the player flies.
+    let load = (hold * g.rng.randf_range(0.4, 0.95) / ware.volume()).to_i64()
+    let amount = std.num.min(load, shelf.room() / 2)
+    if amount <= 0 { return }
+    let jumps = hops(g, here, s.sector)
+    let bonus = ((amount * ware.average()).to_f64() * 0.2).min(40_000.0)
+    let need = "${s.name} is running out of ${ware.name()}. Deliver $amount units."
+    let text = "$need The station also pays the market price."
+    let title = "${ware.name()} for ${s.name}"
+    let i = post(mut g, .Deliver, title, text, round_reward(2500.0 + 1000.0 * jumps.to_f64() + bonus))
+    lead_to_station(mut g, i, station)
+    g.missions[i].ware = .Some(ware)
+    g.missions[i].goal = amount.to_f64()
+}
+
+priv fn lead_to_station(mut g: Galaxy, mission: u64, station: u64) {
+    g.missions[mission].station = .Some(station)
+    g.missions[mission].sector = .Some(g.stations[station].sector)
+    g.missions[mission].client = .Some(g.stations[station].owner)
+}
+
+priv fn offer_courier(mut g: Galaxy, here: u64) {
+    let .Some(station) = pick_station(mut g, here, 4) else { return }
+    let sector = g.stations[station].sector
+    let jumps = hops(g, here, sector)
+    if jumps == 0 { return }
+    let name = g.stations[station].name.clone()
+    let far = if jumps == 1 { "1 jump" } else { "$jumps jumps" }
+    let text = "Carry sealed documents to $name in ${g.sectors[sector].name}, $far away. They take no cargo space."
+    let reward = round_reward(1800.0 + 1500.0 * jumps.to_f64())
+    let i = post(mut g, .Courier, "Sealed documents for $name", text, reward)
+    lead_to_station(mut g, i, station)
+    g.missions[i].time_limit = 600.0 + 300.0 * jumps.to_f64()
+    g.missions[i].standing = 0.02
+}
+
+priv fn offer_bounty(mut g: Galaxy, here: u64) {
+    let prey: Option<u64> = .None
+    for _ in 0..40 {
+        let slot = g.fleet[g.rng.index(g.fleet.len())]
+        let ship = g.ships[slot]
+        if ship.owner != .RedWake || !ship.class.is_warship() || hops(g, here, ship.sector) > 4 { continue }
+        if g.missions.any({ m => m.ship == .Some(ship.id) && m.state != .Done }) { continue }
+        prey = .Some(slot)
+        break
+    }
+    let issuer = pick_station(mut g, here, 4)
+    let .Some(slot) = prey else { return }
+    let .Some(station) = issuer else { return }
+    let ship = g.ships[slot]
+    let title = "Wanted: ${ship.pilot}"
+    let what = "${ship.pilot} flies the ${ship.class.name()} ${ship.name} for the Red Wake"
+    let text = "$what and was last seen in ${g.sectors[ship.sector].name}. Destroy the ship."
+    let i = post(mut g, .Bounty, title, text, round_reward(4000.0 + data.CLASSES[ship.class.tag()].price.to_f64() * 0.05))
+    g.missions[i].ship = .Some(g.ships[slot].id)
+    g.missions[i].sector = .Some(g.ships[slot].sector)
+    g.missions[i].client = .Some(g.stations[station].owner)
+    g.missions[i].time_limit = 2700.0
+    g.missions[i].standing = 0.04
+}
+
+/// A freighter of somebody else that is about to set out with its load.
+priv fn offer_escort(mut g: Galaxy, here: u64) {
+    for _ in 0..60 {
+        let slot = g.fleet[g.rng.index(g.fleet.len())]
+        let ship = g.ships[slot]
+        if data.CLASSES[ship.class.tag()].role != .Freighter || ship.owner == .Player || ship.cargo.is_empty() { continue }
+        let .Some(deal) = ship.deal else { continue }
+        let .Some(station) = deal.to else { continue }
+        if !deal.delivering || hops(g, here, ship.sector) > 2 || g.is_hostile(.Player, ship.owner) { continue }
+        let goal = g.stations[station].sector
+        if goal == ship.sector { continue }
+        let jumps = hops(g, ship.sector, goal)
+        let trip = "${ship.name} carries ${deal.ware.name()} to ${g.stations[station].name} in ${g.sectors[goal].name}"
+        let text = "$trip and expects trouble. Meet it, then stay in its sector until it docks."
+        let title = "Escort for ${ship.name}"
+        let i = post(mut g, .Escort, title, text, round_reward(5000.0 + 3000.0 * jumps.to_f64()))
+        g.missions[i].ship = .Some(g.ships[slot].id)
+        g.missions[i].station = .Some(station)
+        g.missions[i].sector = .Some(g.ships[slot].sector)
+        g.missions[i].client = .Some(g.ships[slot].owner)
+        g.missions[i].expires = g.time + 400.0
+        g.missions[i].time_limit = 2400.0
+        g.missions[i].standing = 0.04
+        return
+    }
+}
+
+/// Construction sites and shipyards that are short of something.
+priv fn offer_supply(mut g: Galaxy, here: u64, hold: f64) {
+    let wanted: [data.Ware; 6] = [.HullParts, .Electronics, .Polymers, .Wafers, .DriveCores, .WeaponParts]
+    for station in 0..g.stations.len() {
+        let s = g.stations[station]
+        if s.is_built() && !data.STATIONS[s.kind.tag()].yard { continue }
+        let jumps = hops(g, here, s.sector)
+        if jumps > 5 || !gives_missions(g, s) { continue }
+        for ware in wanted {
+            let .Some(k) = s.shelf(ware) else { continue }
+            let shelf = s.shelves[k]
+            if !s.buys(ware) || shelf.stock > shelf.capacity * 0.6 { continue }
+            let is_asked = g.missions.any { m => m.kind == .Supply && m.station == .Some(station) && m.ware == .Some(ware) }
+            if is_asked { continue }
+            let load = (hold.max(50.0) * g.rng.randf_range(1.0, 2.0) / ware.volume()).to_i64()
+            let amount = std.num.min(load, shelf.room() / 2)
+            if amount <= 0 { continue }
+            let need = "${s.name} in ${g.sectors[s.sector].name} needs $amount ${ware.name()} to go on building."
+            let text = "$need Several trips are fine, any of your ships counts."
+            let title = "Building material for ${s.name}"
+            let bonus = ((amount * ware.average()).to_f64() * 0.25).min(60_000.0)
+            let i = post(mut g, .Supply, title, text, round_reward(3500.0 + bonus))
+            lead_to_station(mut g, i, station)
+            g.missions[i].ware = .Some(ware)
+            g.missions[i].goal = amount.to_f64()
+            g.missions[i].time_limit = 3600.0
+            return
+        }
+    }
+}
+
+priv fn offer_patrol(mut g: Galaxy, here: u64) {
+    let .Some(station) = pick_station(mut g, here, 3) else { return }
+    let sector = g.stations[station].sector
+    if g.sectors[sector].security > 0.75 { return }
+    let name = g.sectors[sector].name.clone()
+    let minutes = g.rng.randi_range(4, 7).to_f64()
+    let text = "Show the flag in $name for ${minutes.to_i64()} minutes and keep the pirates off the shipping lanes."
+    let i = post(mut g, .Patrol, "Patrol $name", text, round_reward(2000.0 + minutes * 1200.0))
+    g.missions[i].sector = .Some(sector)
+    g.missions[i].goal = minutes * 60.0
+    g.missions[i].client = .Some(g.stations[station].owner)
+}
+
+// --- What the rest of the simulation reports --------------------------------------------------------------
+
+/// Missions that `complete` adds meanwhile are not looked at.
+priv fn missions_after_docking(mut g: Galaxy, ship: u64, station: u64) {
+    let id = g.ships[ship].id
+    for i in 0..g.missions.len() {
+        if g.missions[i].state != .Active || g.missions[i].station != .Some(station) { continue }
+        match g.missions[i].kind {
+            .Courier | .Story(.Dock) => { if id == g.player { complete(mut g, i) } }
+            .Escort => {
+                if g.missions[i].ship != .Some(id) { continue }
+                if g.missions[i].progress >= g.missions[i].under_way * 0.4 {
+                    complete(mut g, i)
+                } else {
+                    fail_mission(mut g, i, "${g.ships[ship].name} made it without you", true)
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A company ship has sold something.
+priv fn missions_after_sale(mut g: Galaxy, ship: u64, station: u64, ware: data.Ware, amount: i64) {
+    for i in 0..g.missions.len() {
+        if g.missions[i].state != .Active { continue }
+        match g.missions[i].kind {
+            .Deliver | .Supply => {
+                if g.missions[i].station != .Some(station) || g.missions[i].ware != .Some(ware) { continue }
+                g.missions[i].progress += amount.to_f64()
+                if g.missions[i].progress >= g.missions[i].goal { complete(mut g, i) }
+            }
+            .Story(.Trade) => {
+                let bought = g.ships[ship].history.any { t => t.side == .Buy && t.ware == ware && t.station != station }
+                if bought { complete(mut g, i) }
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn missions_after_loss(mut g: Galaxy, lost: Ship, killer: Option<u64>) {
+    let by_player = if killer is .Some(k) { g.ships[k].owner == .Player } else { false }
+    for i in 0..g.missions.len() {
+        if g.missions[i].state != .Active { continue }
+        let is_about_it = g.missions[i].ship == .Some(lost.id)
+        match g.missions[i].kind {
+            .Bounty if is_about_it => {
+                if by_player { complete(mut g, i) } else { fail_mission(mut g, i, "Somebody else got to ${lost.name} first", false) }
+            }
+            .Escort if is_about_it => fail_mission(mut g, i, "${lost.name} was lost", true)
+            .Story(.Fight) if by_player && lost.owner.is_pirate() => complete(mut g, i)
+            _ => {}
+        }
+    }
+}
+
+/// A construction site is finished: nobody needs building material there any more.
+priv fn supply_missions_end(mut g: Galaxy, station: u64) {
+    for i in 0..g.missions.len() {
+        let m = g.missions[i]
+        if m.state != .Active || m.kind != .Supply || m.station != .Some(station) { continue }
+        fail_mission(mut g, i, "${g.stations[station].name} was finished without your delivery", false)
+    }
+}
+
+// --- The opening ------------------------------------------------------------------------------------------
+
+priv fn begin_step(mut g: Galaxy, step: Step) {
+    let s = story(step)
+    let i = post(mut g, .Story(step), s.title, s.text, s.reward)
+    g.missions[i].state = .Active
+    g.missions[i].standing = 0.0
+    g.tracked = .Some(g.missions[i].id)
+    match step {
+        .Dock => g.missions[i].station = .Some(g.sectors[HOME].stations[0])
+        .Fight => send_stray(mut g, i)
+        .Freighter => {
+            let fewest = std.i64.MAX
+            for k in 0..g.stations.len() {
+                let jumps = hops(g, HOME, g.stations[k].sector)
+                if g.stations[k].kind != .Shipyard || jumps >= fewest { continue }
+                g.missions[i].station = .Some(k)
+                fewest = jumps
+            }
+        }
+        .Trade | .Automate => {}
+    }
+}
+
+/// The sector the player starts in.
+priv const HOME: u64 = 0
+
+/// An easy prey in the asteroid field.
+priv fn send_stray(mut g: Galaxy, mission: u64) {
+    let fields = g.sectors[HOME].fields
+    let field = if fields.is_empty() { core.vec3(4000.0, 0.0, 4000.0) } else { fields[0].position }
+    let position = field.add(core.vec3(1500.0, 200.0, -1500.0))
+    let ship = place_ship(mut g, .Jackal, Place { sector: HOME, position }, .RedWake)
+    g.ships[ship].name = "Stray Jackal"
+    crew(mut g, ship)
+    g.ships[ship].skill = 0.5
+    g.ships[ship].hull = 0.6
+    g.ships[ship].shield = 0.3
+    g.ships[ship].orders = [.Hold]
+    g.missions[mission].ship = .Some(g.ships[ship].id)
+    g.missions[mission].sector = .Some(HOME)
+}
+
+priv fn check_step(mut g: Galaxy, mission: u64, step: Step) {
+    match step {
+        // A patrol was faster: send the next one.
+        .Fight => { if slot_of(g, g.missions[mission].ship) is .None { send_stray(mut g, mission) } }
+        .Freighter => {
+            let has_one = g.fleet.any { slot =>
+                g.ships[slot].owner == .Player && data.CLASSES[g.ships[slot].class.tag()].role == .Freighter
+            }
+            if has_one { complete(mut g, mission) }
+        }
+        .Automate => { if g.fleet.any({ slot => works_alone(g, slot) }) { complete(mut g, mission) } }
+        .Dock | .Trade => {}
+    }
+}
+
+/// A company ship that earns money without the player.
+priv fn works_alone(g: Galaxy, ship: u64) -> bool {
+    let s = g.ships[ship]
+    s.owner == .Player && s.id != g.player && !s.orders.is_empty() &&
+        s.orders[0] is .AutoTrade(_) | .Supply { .. } | .Mine { .. } | .Trade { .. }
+}

@@ -1,0 +1,193 @@
+namespace sim
+
+/// The step of the opening that is to be done.
+priv fn active_step(g: Galaxy) -> Option<Step> {
+    for m in g.missions { if m.kind is .Story(step) && m.state == .Active { return .Some(step) } }
+    .None
+}
+
+priv fn tracked_target(g: Galaxy) -> Option<Target> { if g.tracked is .Some(id) { g.mission_target(id) } else { .None } }
+
+test "the opening leads a new player from the first landing to a freighter that earns" {
+    let g = Galaxy.new(NewGame { seed: 3 })
+    let hub = hub_of(g)
+    let me = g.player
+    assert active_step(g) == .Some(.Dock)
+    assert tracked_target(g) is .Some(target) && target.station == .Some(hub)
+    g.report_docked(me, g.sectors[HOME].stations[1])
+    assert active_step(g) == .Some(.Dock)
+    g.undock(me)
+    g.report_docked(me, hub)
+    assert active_step(g) == .Some(.Trade)
+
+    g.buy(me, .Electronics, 10)?
+    g.sell(me, .Electronics, 5)?
+    // Selling back at the same station does not count.
+    assert active_step(g) == .Some(.Trade)
+    g.undock(me)
+    g.report_docked(me, station_of(g, .Habitat, .Some(HOME)))
+    g.sell(me, .Electronics, 5)?
+    assert active_step(g) == .Some(.Fight)
+
+    let prey = stray(g)
+    assert g.ships[g.slot(prey) ?? 0].sector == HOME
+    let _ = take_ship(mut g, g.slot(prey) ?? 0)
+    g.advance(2.0)
+    // If somebody else gets it there is another one.
+    assert g.slot(stray(g)) is .Some(_)
+    g.report_destroyed(stray(g), .Some(me))
+    assert active_step(g) == .Some(.Freighter)
+
+    g.credits = 100_000
+    let tern = g.buy_ship(station_of(g, .Shipyard, .None), .Tern)?
+    g.advance(2.0)
+    assert active_step(g) == .Some(.Automate)
+    g.advance(10.0)
+    g.hire_pilot(tern, .None)?
+    g.set_orders(tern, [.AutoTrade(Route {})])?
+    g.advance(2.0)
+    assert active_step(g) is .None
+    assert g.missions.all({ m => !(m.kind is .Story(_)) || m.state == .Done })
+}
+
+priv fn stray(g: Galaxy) -> u32 { if tracked_target(g) is .Some(target) { target.ship ?? 0 } else { 0 } }
+
+priv const TYPES: [Kind; 6] = [.Deliver, .Courier, .Bounty, .Escort, .Supply, .Patrol]
+
+test "all types of missions come up, complete and not too many" {
+    let g = Galaxy.new(NewGame { seed: 4 })
+    let seen: Vec<u32> = []
+    let counts: Vec<u64> = Vec.filled(TYPES.len(), 0)
+    for _ in 0..1000 {
+        g.advance(6.0)
+        if g.player_slot() is .Some(slot) { g.ships[slot].hull = 1.0 }
+        for m in g.missions {
+            if m.state != .Offered || seen.any({ id => id == m.id }) { continue }
+            seen.push(m.id)
+            counts[m.kind.tag()] += 1
+            assert g.mission_target(m.id) is .Some(_)
+            assert m.reward > 0
+            assert !m.text.is_empty()
+            assert m.expires > g.time
+        }
+        assert g.missions.count({ m => m.state == .Offered }) <= MAX_OFFERS
+    }
+    assert counts.all({ n => n > 0 })
+}
+
+/// The first offer of a kind, waiting for one if need be.
+priv fn offer_of(mut g: Galaxy, kind: Kind) -> Mission fails { Refused } {
+    for _ in 0..3000 {
+        for m in g.missions { if m.kind == kind && m.state == .Offered { return m.clone() } }
+        g.advance(4.0)
+        if g.player_slot() is .Some(slot) { g.ships[slot].hull = 1.0 }
+    }
+    fail Refused { why: "No such offer" }
+}
+
+/// An offer the player has just accepted.
+priv fn accepted(mut g: Galaxy, kind: Kind) -> Mission fails { Refused } {
+    let m = offer_of(mut g, kind)?
+    g.accept_mission(m.id)?
+    m
+}
+
+priv fn state_of(g: Galaxy, m: Mission) -> State { if g.mission(m.id) is .Some(now) { now.state } else { .Failed } }
+
+priv fn rich_newcomer() -> Galaxy { Galaxy.new(NewGame { seed: 8, credits: 1_000_000 }) }
+
+test "deliveries are paid on top of the sale" {
+    let g = rich_newcomer()
+    let m = accepted(mut g, .Deliver)?
+    let station = m.station ?? 0
+    let ware = m.ware ?? .Ore
+    let units = m.goal.to_i64()
+    let player = g.player_slot() ?? 0
+    g.ships[player].cargo = [data.Amount { ware, units }]
+    g.report_docked(g.player, station)
+    set_stock(mut g, station, ware, 0.0)
+    let before = g.credits
+    g.sell(g.player, ware, units)?
+    assert state_of(g, m) == .Done
+    assert g.credits > before + m.reward
+}
+
+test "a supply mission may take two trips" {
+    let g = rich_newcomer()
+    let m = accepted(mut g, .Supply)?
+    let station = m.station ?? 0
+    let ware = m.ware ?? .Ore
+    let half = (m.goal / 2.0).ceil().to_i64()
+    let player = g.player_slot() ?? 0
+    set_stock(mut g, station, ware, 0.0)
+    g.report_docked(g.player, station)
+    for _ in 0..2 {
+        assert state_of(g, m) == .Active
+        g.ships[player].cargo = [data.Amount { ware, units: half }]
+        g.sell(g.player, ware, half)?
+    }
+    assert state_of(g, m) == .Done
+}
+
+test "couriers, bounties and patrols" {
+    let g = rich_newcomer()
+    let courier = accepted(mut g, .Courier)?
+    g.report_docked(g.player, courier.station ?? 0)
+    assert state_of(g, courier) == .Done
+    g.undock(g.player)
+
+    let bounty = accepted(mut g, .Bounty)?
+    g.report_destroyed(bounty.ship ?? 0, .Some(g.player))
+    assert state_of(g, bounty) == .Done
+
+    let patrol = accepted(mut g, .Patrol)?
+    let player = g.player_slot() ?? 0
+    g.move_to_sector(player, patrol.sector ?? 0)
+    g.ships[player].position = core.vec3(0.0, 9000.0, 0.0)
+    assert runs_until(mut g, 900.0, 1.0, { now => state_of(now, patrol) != .Active })
+    assert state_of(g, patrol) == .Done
+}
+
+test "whoever stays with an escorted freighter is paid" {
+    let g = rich_newcomer()
+    let m = accepted(mut g, .Escort)?
+    let id = m.ship ?? 0
+    for _ in 0..1500 {
+        g.advance(1.0)
+        if state_of(g, m) != .Active { break }
+        // The player keeps up by magic; pirates are kept off by luck.
+        let ship = g.slot(id) ?? 0
+        let player = g.player_slot() ?? 0
+        g.ships[ship].hull = 1.0
+        g.ships[player].hull = 1.0
+        g.move_to_sector(player, g.ships[ship].sector)
+        g.ships[player].position = g.ships[ship].position.add(core.vec3(0.0, 500.0, 0.0))
+    }
+    assert state_of(g, m) == .Done
+    // The freighter goes back to its own business.
+    assert runs_until(mut g, 120.0, 0.5, { now =>
+        if now.slot(id) is .Some(ship) && !is_idle(now, ship) { now.ships[ship].orders[0] is .AutoTrade(_) } else { false }
+    })
+}
+
+test "a missed deadline costs reputation, and a mission can be given up" {
+    let g = rich_newcomer()
+    let late = accepted(mut g, .Courier)?
+    let client = late.client ?? .Meridian
+    let before = g.factions[client.tag()].reputation
+    let i = mission_index(g, late.id) ?? 0
+    g.missions[i].deadline = .Some(g.time + 1.0)
+    g.advance(3.0)
+    assert state_of(g, late) == .Failed
+    assert g.factions[client.tag()].reputation < before
+
+    let dropped = accepted(mut g, .Patrol)?
+    assert accept_problem(mut g, dropped.id) == "This mission is no longer available"
+    g.abandon_mission(dropped.id)?
+    assert state_of(g, dropped) == .Failed
+}
+
+priv fn accept_problem(mut g: Galaxy, id: u32) -> str {
+    g.accept_mission(id) catch { Refused { why } => { return why } }
+    ""
+}

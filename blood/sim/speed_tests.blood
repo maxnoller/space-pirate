@@ -1,0 +1,36 @@
+namespace sim
+
+priv const TICKS: u64 = 6000
+
+/// The counterpart of `game/tests/test_sim_perf.gd`: the same stretch is replayed from one save, and the fastest
+/// run of every tick counts, because whatever differs is other load on the machine. Print it with
+/// `blood test sim -k "tick is fast" --release --show-output`.
+test "every tick is fast" {
+    provide { std.sys.Host } { time_ticks()? }
+}
+
+priv fn time_ticks() needs { std.sys.Clock, std.sys.Stdio } fails { Unreadable } {
+    let save = running_galaxy().save()
+    let best: Vec<u64> = Vec.filled(TICKS, std.u64.MAX)
+    let ships: u64 = 0
+    for _ in 0..9 {
+        let g = load_game(save)?
+        ships = g.fleet.len()
+        for i in 0..TICKS {
+            let start = std.sys.Clock.now()
+            g.advance(1.0 / 60.0)
+            best[i] = std.num.min(best[i], std.sys.Clock.now() - start)
+            g.events.clear()
+        }
+    }
+    let total: u64 = 0
+    for time in best { total += time }
+    best.sort()
+    let slowest = "99 % ${micros(best[TICKS * 99 / 100])}, 99.9 % ${micros(best[TICKS * 999 / 1000])}, worst ${micros(best[TICKS - 1])} us"
+    std.sys.Stdio.eprintln("$ships ships, $TICKS ticks: average ${micros(total / TICKS)}, median ${micros(best[TICKS / 2])}, $slowest")
+    assert ships > 400
+    // Far more than it takes, also without optimisation: a tick of the game has 16.7 ms.
+    assert best[TICKS - 1] < 2_000_000
+}
+
+priv fn micros(nanos: u64) -> f64 { nanos.to_f64() / 1000.0 }

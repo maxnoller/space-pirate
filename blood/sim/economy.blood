@@ -1,0 +1,217 @@
+/// Rules for stations: production, demand, budgets, shipyards and construction sites.
+namespace sim
+
+/// Hours of production and demand that fit on the shelves. Company stations are smaller, so that less of the
+/// player's money lies there.
+priv const HOURS_STORED: f64 = 2.0
+priv const COMPANY_HOURS_STORED: f64 = 1.0
+/// Share of the gap to its budget a faction's station closes per hour, from and to the faction's treasury.
+priv const BUDGET_PULL: f64 = 0.8
+/// Seconds to put a station together once all materials are there.
+priv const ASSEMBLY_TIME: f64 = 420.0
+/// Ships waiting at one yard.
+priv const MAX_QUEUE: u64 = 4
+
+/// Gives a station the shelves of its kind, about half full, and its budget.
+priv fn open_market(mut g: Galaxy, station: u64) {
+    let s = g.stations[station]
+    let info = data.STATIONS[s.kind.tag()]
+    let hours = if s.owner == .Player { COMPANY_HOURS_STORED } else { HOURS_STORED }
+    let shelves: Vec<Shelf> = []
+    if info.trader {
+        for ware in data.WARES {
+            if ware.is_legal() || s.kind == .PirateDen {
+                make_room(mut shelves, ware, core.roundi(400_000.0 / ware.average().to_f64()).to_f64())
+            }
+        }
+    }
+    for rate in info.produces { make_room(mut shelves, rate.ware, (rate.units * hours).max(200.0)) }
+    for rate in info.consumes { make_room(mut shelves, rate.ware, (rate.units * hours).max(200.0)) }
+    for rate in info.storage {
+        make_room(mut shelves, rate.ware, rate.units)
+        for shelf in mut shelves { if shelf.ware == rate.ware { shelf.capacity = rate.units } }
+    }
+    if s.kind == .Habitat && g.sectors[s.sector].security <= 0.5 {
+        make_room(mut shelves, data.BLACK_MARKET.ware, data.BLACK_MARKET.units)
+    }
+    for shelf in mut shelves {
+        let share = if info.storage.any({ rate => rate.ware == shelf.ware }) { 0.75 } else { 0.5 }
+        shelf.stock = (shelf.capacity * share * g.rng.randf_range(0.7, 1.2)).floor()
+    }
+    let budget = if s.owner == .Player { working_capital(s.kind) } else if info.trader { 6_000_000 } else { 1_500_000 }
+    g.stations[station].shelves = shelves
+    g.stations[station].budget = budget
+    g.stations[station].credits = budget
+    update_markets(mut g)
+}
+
+/// Makes the shelf for a ware at least that large.
+priv fn make_room(mut shelves: Vec<Shelf>, ware: data.Ware, capacity: f64) {
+    for shelf in mut shelves {
+        if shelf.ware == ware {
+            shelf.capacity = shelf.capacity.max(capacity)
+            return
+        }
+    }
+    shelves.push(Shelf { ware, stock: 0.0, capacity })
+}
+
+/// Credits a company station needs to keep its shelves of raw material filled.
+priv fn working_capital(kind: data.StationType) -> i64 {
+    let total = 0.0f64
+    for rate in data.STATIONS[kind.tag()].consumes {
+        total += (rate.units * COMPANY_HOURS_STORED).max(200.0) * rate.ware.average().to_f64()
+    }
+    std.num.max((total * 1.2 / 10_000.0).ceil().to_i64() * 10_000, 50_000)
+}
+
+priv fn update_station(mut g: Galaxy, station: u64) {
+    let seconds = g.time - g.stations[station].clock
+    g.stations[station].clock = g.time
+    if seconds <= 0.0 { return }
+    if !g.stations[station].is_built() {
+        construct(mut g, station)
+        return
+    }
+    produce(mut g.stations[station], seconds / 3600.0)
+    if !g.stations[station].queue.is_empty() { work_yard(mut g, station) }
+    let owner = g.stations[station].owner
+    if owner != .Player {
+        let gap = (g.stations[station].budget - g.stations[station].credits).to_f64()
+        let payment = core.roundi(gap * (BUDGET_PULL * seconds / 3600.0).min(1.0))
+        g.stations[station].credits += payment
+        g.factions[owner.tag()].treasury -= payment
+    }
+}
+
+priv fn produce(mut s: Station, hours: f64) {
+    let info = data.STATIONS[s.kind.tag()]
+    if info.produces.is_empty() {
+        // People and shipyards use up each ware on its own; what is missing is simply missed.
+        let met = 0.0f64
+        for rate in info.consumes {
+            let .Some(i) = s.shelf(rate.ware) else { continue }
+            let have = s.shelves[i].stock
+            // Plenty is used up faster than the last crate; this keeps shelves away from both ends.
+            let want = rate.units * hours * (0.5 + have / s.shelves[i].capacity)
+            s.shelves[i].stock = (have - want).max(0.0)
+            met += if have >= want { 1.0 } else { have / want.max(1.0e-9) }
+        }
+        s.efficiency = met / info.consumes.len().to_f64().max(1.0)
+        return
+    }
+    // Limited by the scarcest input and by free space.
+    let share = 1.0f64
+    for rate in info.consumes {
+        if s.shelf(rate.ware) is .Some(i) { share = share.min(s.shelves[i].stock / (rate.units * hours)) }
+    }
+    let room = 0.0f64
+    let fill = 1.0f64
+    for rate in info.produces {
+        let .Some(i) = s.shelf(rate.ware) else { continue }
+        room = room.max((s.shelves[i].capacity - s.shelves[i].stock) / (rate.units * hours))
+        fill = fill.min(s.shelves[i].fill())
+    }
+    // Nobody works at full speed for a full store.
+    share = share.min(room).min((1.0 - fill) * 2.5).clamp(0.0, 1.0)
+    s.efficiency = core.lerpf(s.efficiency, share, (hours * 6.0).min(1.0))
+    if share <= 0.0 { return }
+    for rate in info.consumes {
+        if s.shelf(rate.ware) is .Some(i) { s.shelves[i].stock = (s.shelves[i].stock - rate.units * hours * share).max(0.0) }
+    }
+    for rate in info.produces {
+        if s.shelf(rate.ware) is .Some(i) {
+            s.shelves[i].stock = (s.shelves[i].stock + rate.units * hours * share).min(s.shelves[i].capacity)
+        }
+    }
+}
+
+// --- Shipyards --------------------------------------------------------------------------------------------
+
+/// The first material for a ship that is short. The breaker yards of the Red Wake make do without those they
+/// do not store.
+priv fn missing_material(s: Station, class: data.ShipClass) -> Option<data.Ware> {
+    for need in class.materials() {
+        if s.shelf(need.ware) is .Some(i) && s.shelves[i].stock < need.units.to_f64() { return .Some(need.ware) }
+    }
+    .None
+}
+
+priv fn take_materials(mut s: Station, class: data.ShipClass) {
+    for need in class.materials() { if s.shelf(need.ware) is .Some(i) { s.shelves[i].stock -= need.units.to_f64() } }
+}
+
+priv fn work_yard(mut g: Galaxy, station: u64) {
+    let job = g.stations[station].queue[0]
+    let .Some(done_at) = job.done_at else {
+        if missing_material(g.stations[station], job.class) is .None {
+            take_materials(mut g.stations[station], job.class)
+            g.stations[station].queue[0].done_at = .Some(g.time + job.class.build_time())
+        } else {
+            // Do not let one big order block the slipway: try the next one.
+            g.stations[station].queue.drop_front(1)
+            g.stations[station].queue.push(job)
+        }
+        return
+    }
+    if g.time < done_at { return }
+    g.stations[station].queue.drop_front(1)
+    let ship = place_ship(mut g, job.class, place_of(g, station), job.owner)
+    g.ships[ship].docked = .Some(station)
+    crew(mut g, ship)
+    g.ships[ship].duty = job.duty
+    if job.duty is .Some(duty) { g.ships[ship].orders = [duty] }
+    g.ships[ship].wake = g.time + g.rng.randf_range(10.0, 40.0)
+    g.stats.ships_built += 1
+}
+
+// --- Construction sites -----------------------------------------------------------------------------------
+
+/// Turns a new station into a site that buys its materials.
+priv fn start_construction(mut g: Galaxy, station: u64) {
+    let shelves: Vec<Shelf> = []
+    if data.STATIONS[g.stations[station].kind.tag()].licence is .Some(licence) {
+        for need in licence.materials { shelves.push(Shelf { ware: need.ware, stock: 0.0, capacity: need.units.to_f64() }) }
+    }
+    g.stations[station].shelves = shelves
+    g.stations[station].phase = .Gathering
+    update_markets(mut g)
+}
+
+priv fn construct(mut g: Galaxy, station: u64) {
+    let is_ours = g.stations[station].owner == .Player
+    let name = g.stations[station].name.clone()
+    match g.stations[station].phase {
+        .Gathering => {
+            if g.stations[station].shelves.any({ shelf => shelf.stock < shelf.capacity }) { return }
+            g.stations[station].phase = .Assembling { until: g.time + ASSEMBLY_TIME }
+            if is_ours { tell(mut g, .Company, "$name has all its materials and is being assembled") }
+        }
+        .Assembling { until } => {
+            if g.time < until { return }
+            g.stations[station].phase = .Running
+            let credits = g.stations[station].credits
+            open_market(mut g, station)
+            for shelf in mut g.stations[station].shelves { shelf.stock = 0.0 }
+            let sector = g.sectors[g.stations[station].sector].name.clone()
+            if is_ours {
+                g.stations[station].credits = credits
+                let budget = g.stations[station].budget
+                if credits < budget / 2 {
+                    tell(mut g, .Company, "$name needs working capital: transfer about ${budget - credits} Cr")
+                }
+            }
+            g.events.push(.StationBuilt { station })
+            supply_missions_end(mut g, station)
+            tell(mut g, if is_ours { .Company } else { .Info }, "$name is finished in $sector")
+        }
+        .Running => {}
+    }
+}
+
+/// Fields drift back to their full size, so that a galaxy never runs out of ore. Once a minute.
+priv fn regrow_fields(mut g: Galaxy) {
+    for sector in mut g.sectors {
+        for field in mut sector.fields { field.amount = (field.amount + field.full * 0.03 * 60.0 / 3600.0).min(field.full) }
+    }
+}

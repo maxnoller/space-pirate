@@ -8,12 +8,12 @@ writes the reference data the Blood tests compare with.
 
 | Package | What | From |
 |---|---|---|
-| `core` | Godot's random numbers, and vector functions that round like Godot's | engine |
-| `data` | tables: ship classes and their stats; wares, stations and factions follow | `*.tres`, `game_data.gd`, `ship_factory.gd` |
+| `core` | Godot's random numbers, vector functions that round like Godot's, `Saved` (values as JSON) | engine |
+| `data` | tables: ship classes and their stats, wares, station types, factions | `*.tres`, `game_data.gd`, `ship_factory.gd` |
 | `flight` | one ship under its pilot's command | `flight_model.gd`, `ship_controller.gd` |
+| `sim` | the galaxy: ships and orders, economy, trade, war, missions, the company; saved games | `scripts/sim/` |
 | `parity` | reads the reference files and counts differences; tests only | |
-| `sim` | *next:* the galaxy, and its save files | `scripts/sim/` |
-| `combat`, `ai`, `collide` | *then:* weapons and damage, computer pilots, rays and hulls | `scripts/combat/`, `scripts/ai/` |
+| `combat`, `ai`, `collide` | *next:* weapons and damage, computer pilots, rays and hulls | `scripts/combat/`, `scripts/ai/` |
 | `engine` | window, renderer, input, sound, assets; built by somebody else | |
 
 Dependencies point one way: `engine` and the game's `main` know the others, none of them knows `engine`.
@@ -29,8 +29,8 @@ come in as arguments, so the same inputs always give the same galaxy.
 - **Events** replace signals. What changes state takes a `mut events: Vec<Event>` and appends to it; the owner
   reads the list after the step, passes on what concerns sound, HUD and so on, and clears it. An event says
   who (`ship`) and `what`. Nothing is called back in the middle of a step.
-- **Errors**: `fails` for what can go wrong outside the program (files). A command the rules forbid returns why
-  not. Broken assumptions trap (`assert`, bounds); nothing hides them.
+- **Errors**: `fails` for what can go wrong outside the program (files) and for commands the rules forbid
+  (`sim.Refused { why }`, a sentence for the player). Broken assumptions trap (`assert`, bounds); nothing hides them.
 - **Numbers**: GDScript's `float` is an `f64`, vector components are `f32`. The port keeps that, also where a
   number is turned into an `f32` before it meets a vector. This is what makes exact comparison possible.
 - **Names** follow `blood guide naming`; words are the GDScript game's unless they were wrong.
@@ -64,6 +64,46 @@ Two things differ from `ShipController`. `Event` does not say why travel ended: 
 the reason. And a ship turns around `center_of_mass`, which is its origin unless somebody sets it; in Godot it is
 the middle of the collision shapes.
 
+## The galaxy
+
+```blood
+let g = sim.Galaxy.new(sim.NewGame { seed: 5, credits: 25_000, difficulty: .Normal })
+
+g.advance(1.0 / 60.0)                     // every tick, or any longer stretch
+for event in g.events { .. }              // messages, credits, losses, undocking, new orders, finished stations
+g.events.clear()                          // the owner does this; nobody else does
+
+g.buy(g.player, .Food, 10) catch { sim.Refused { why } => show(why) }
+let runs = g.best_trades(g.player_slot() ?? 0, sim.RunSearch { limit: 5 })
+
+let bytes = g.save()
+let g = sim.load_game(bytes) catch { sim.Unreadable { why } => .. }
+```
+
+Everybody reads the fields of `Galaxy` and changes them only through its functions:
+
+| File | For |
+|---|---|
+| `commands`, `company`, `missions`, `factions` | what the player can do and the screens show: trade, orders, ships, pilots, stations, missions, fines, books |
+| `trade`, `routes` | best runs, price ranges and histories; ways and travel times |
+| `reports` | the 3D world: which ships it flies (`set_in_world`) and what happened to them |
+| `galaxy`, `ship`, `station`, `sector`, `order`, `mission` | the data |
+
+- **Ids and slots.** Sectors and stations are never removed: their number is the place in `g.sectors` and
+  `g.stations`. Ships have an `id: u32`, which is never used twice; commands, reports, orders and events use it.
+  `g.slot(id)` is the ship's place in `g.ships`, or nothing if it is gone. Do not keep a slot: the next ship
+  that is built may get it. `g.fleet` has the slots of all ships, `g.sectors[i].ships` those of one sector.
+- **The 3D world** flies the ships of the loaded sector. The simulation gives them a `task` and never moves or
+  hurts them; the world says `report_motion`, `report_damage`, `report_destroyed`, `report_docked`,
+  `report_gate_jump`, `report_collected`, `report_task_done`. `sim/world_tests.blood` has a crude world in 60 lines.
+- **Saved games** are JSON: `{"version":1,"galaxy":{..}}`. Types that are saved derive `core.Saved`. A field that is
+  missing in a file gets its default, so adding one with a default needs no new version. For any other change
+  raise `SAVE_VERSION` and convert old files in `load_game`. What can be worked out from the rest is not saved.
+  Saves of the GDScript game are not read.
+
+The rules are tested twice: `parity_tests` compares with GDScript, and the other tests state the intended behaviour.
+Those stay when a rule is changed on purpose and the reference files no longer apply.
+
 ## Checking against Godot
 
 `parity/make.sh` runs the scripts in `parity/godot/` against the real GDScript and engine and writes
@@ -84,18 +124,42 @@ parity/make.sh 20000 build/parity && PARITY_DIR=build/parity blood test --show-o
 | 24 ships, 50 minutes each, random pilots | 2,200,000 | identical |
 | the same ships while travelling | 270,000 | 0.2 % differ, by 0.0005 at most (m, m/s) |
 
+| tables of `game_data.gd` | all | identical |
+| 3 galaxies, 12 hours each, 12,000 random commands and reports | 139 times the whole state | identical |
+
 The differences come from sine and arc tangent: Godot takes those of the C library, whose last bit depends on the
 machine anyway. Ships are compared as whole flights, without correction: only the pilots' inputs are given.
 Exceptions are the travel drive and the position of ships that turn around another point (4 mm at most); there
 the test takes over Godot's value once a second.
 
-`parity/speed.sh` prints what GDScript needs for what `blood bench` measures.
+For galaxies "the whole state" is everything the simulation keeps, down to the state of the random numbers. Compared
+as well: every answer to a command, every event, and what the screens ask for (prices, best runs, status lines, travel
+times, accounts). Events and screens came later and are checked over 3 galaxies for 2 hours each, in the repository's
+file. The files hold a hash for each kind of thing. If one differs, record again with `PARITY_FULL=1`: then they hold all
+values, and the test names the first field that is not the same. A full hour is 2 MB:
+
+```sh
+PARITY_FULL=1 parity/make.sh 100 build/full sim && PARITY_DIR=build/full blood test sim -k "like in GDScript" --show-output
+```
+
+The number of cases is simulated hours times 100, 12 hours at most; from 2000 on there are 10 galaxies instead of 3.
+
+## Speed
+
+`blood bench` for one piece, `parity/speed.sh` for the same in GDScript. On the development server (built with
+`--release`):
+
+| | Blood | GDScript |
+|---|---|---|
+| one tick of the galaxy, 414 ships, on average | 0.8 us | 96 us |
+| the slowest of 6000 ticks | 7.4 us | 738 us |
+| 40 fighting ships, one step of `flight` | 6 us | 202 us |
+| save, load | 1.1 ms, 3.4 ms | |
 
 ## Order of the port
 
 1. `core`, `parity`, `data`, `flight`: done.
-2. `sim`: data types, galaxy builder, saves; then ships and orders, economy, trade, combat, factions, missions,
-   company. Compared as whole galaxies over hours, for several seeds.
+2. `sim`: done.
 3. `combat` and `ai`: weapons, damage, targeting, aim assist, pilots.
 4. `collide`: rays, sweeps and hulls, as far as the game uses them.
 5. World logic: what `scripts/world/` does without drawing.

@@ -1,0 +1,148 @@
+/// What the screens ask the galaxy for, in the order of `_dump_answers` in `parity/godot/sim.gd`.
+namespace sim
+
+priv fn dump_answers(g: Galaxy) -> parity.Dump {
+    let d = parity.Dump.new()
+    let .Some(player) = g.player_slot() else { return d }
+    dump_accounts(mut d, g)
+    for faction in data.FACTIONS { dump_faction(mut d, g, faction) }
+    for ware in data.WARES {
+        d.thing()
+        let span = g.price_range(ware)
+        d.i("price.min", span.min)
+        d.i("price.max", span.max)
+        d.i("price.average", span.average)
+        d.n("price.cheapest", span.cheapest)
+        d.n("price.dearest", span.dearest)
+        d.i("price.sellers", span.sellers.to_i64())
+        d.i("price.buyers", span.buyers.to_i64())
+    }
+    dump_runs(mut d, g.best_trades(player, RunSearch {}))
+    dump_runs(mut d, g.best_trades(player, RunSearch { limit: 3, max_jumps: 7 }))
+    dump_runs(mut d, g.best_trades(player, RunSearch { ware: .Some(.Food) }))
+    dump_runs(mut d, g.best_trades(g.fleet[g.fleet.len() - 1], RunSearch { limit: 5 }))
+    for m in g.missions {
+        d.thing()
+        let target = g.mission_target(m.id)
+        d.n("target.sector", if target is .Some(t) { .Some(t.place.sector) } else { Option<u64>.None })
+        d.v("target.position", if target is .Some(t) { t.place.position } else { math.Vec3.ZERO })
+        d.n("target.station", if target is .Some(t) { t.station } else { Option<u64>.None })
+        dump_id(mut d, "target.ship", if target is .Some(t) { t.ship } else { Option<u32>.None })
+    }
+    for slot in g.fleet {
+        let ship = g.ships[slot]
+        d.thing()
+        d.s("status", g.ship_status(ship.id))
+        d.f("eta", g.eta(ship.id))
+        d.i("resale_value", ship.resale_value())
+        d.i("repair_cost", ship.repair_cost())
+        d.n("nearest_station", g.nearest_station(slot))
+        d.i("orders", ship.orders.len().to_i64())
+        for order in ship.orders { d.s("order_text", g.order_text(order)) }
+    }
+    for i in 0..g.stations.len() { dump_market(mut d, g, i) }
+    for kind in data.STATION_TYPES {
+        d.thing()
+        let cost = station_cost(kind)
+        d.i("cost.total", cost.total())
+        d.i("cost.capital", cost.capital)
+        d.i("cost.materials", cost.materials.len().to_i64())
+        for need in cost.materials {
+            d.i("cost.ware", need.ware.tag().to_i64())
+            d.i("cost.units", need.units)
+        }
+        d.s("site", site_problem(g, kind, Place { sector: g.ships[player].sector, position: math.Vec3 { x: 0.0, y: 9000.0, z: 0.0 } }))
+    }
+    dump_ways(mut d, g, Place { sector: g.ships[player].sector, position: g.ships[player].position })
+    d
+}
+
+priv fn dump_accounts(mut d: parity.Dump, g: Galaxy) {
+    d.thing()
+    d.i("company_value", g.company_value())
+    for seconds in [600.0f64, 3600.0, 86400.0] {
+        let totals = g.ledger_totals(seconds)
+        d.i("income", totals.income)
+        d.i("expense", totals.expense)
+        for net in totals.net { d.i("net", net) }
+    }
+    for value in g.ledger_series(24) { d.i("series", value) }
+}
+
+priv fn dump_faction(mut d: parity.Dump, g: Galaxy, faction: data.Faction) {
+    d.thing()
+    let info = g.faction_info(faction)
+    d.i("sectors", info.sectors.to_i64())
+    d.i("stations", info.stations.to_i64())
+    d.i("ships", info.ships.to_i64())
+    d.i("freighters", info.freighters.to_i64())
+    d.i("miners", info.miners.to_i64())
+    d.i("warships", info.warships.to_i64())
+    d.i("treasury", info.treasury)
+    d.i("fine", g.fine_cost(faction))
+    d.i("allies", info.allies.len().to_i64())
+    for other in info.allies { d.i("ally", other.tag().to_i64()) }
+    d.i("enemies", info.enemies.len().to_i64())
+    for other in info.enemies { d.i("enemy", other.tag().to_i64()) }
+}
+
+priv fn dump_runs(mut d: parity.Dump, runs: Vec<Run>) {
+    d.thing()
+    d.i("runs", runs.len().to_i64())
+    for run in runs {
+        d.i("run.ware", run.ware.tag().to_i64())
+        d.i("run.from", run.from.to_i64())
+        d.i("run.to", run.to.to_i64())
+        d.i("run.amount", run.amount)
+        d.i("run.buy_price", run.buy_price)
+        d.i("run.sell_price", run.sell_price)
+        d.i("run.profit", run.profit)
+        d.i("run.jumps", run.jumps)
+        d.f("run.seconds", run.seconds)
+        d.f("run.per_hour", run.per_hour())
+    }
+}
+
+priv fn dump_market(mut d: parity.Dump, g: Galaxy, i: u64) {
+    d.thing()
+    d.s("dock", dock_problem(g, i))
+    let offers = g.ships_for_sale(i)
+    d.i("offers", offers.len().to_i64())
+    for offer in offers {
+        d.i("offer.class", offer.class.tag().to_i64())
+        d.i("offer.price", offer.price)
+        d.s("offer.problem", offer.problem ?? "")
+    }
+    let station = g.stations[i]
+    for shelf in station.shelves {
+        d.b("sells", station.sells(shelf.ware))
+        d.b("buys", station.buys(shelf.ware))
+        d.i("price", station.price(shelf.ware))
+        d.i("bulk.buy", shelf.bulk_price(500, .Buy))
+        d.i("bulk.sell", shelf.bulk_price(500, .Sell))
+    }
+}
+
+priv fn dump_ways(mut d: parity.Dump, g: Galaxy, from: Place) {
+    for to in 0..g.sectors.len() {
+        d.thing()
+        d.i("jumps", g.jumps(from.sector, to) ?? -1)
+        for step in g.find_route(from.sector, to) { d.i("route", step.to_i64()) }
+        d.f("travel_time", g.travel_time(.Mule, from, Place { sector: to, position: math.Vec3 { x: 100.0, y: 200.0, z: -3000.0 } }))
+        let edge = (g.sectors[to].radius * 0.9).to_f32()
+        for position in [math.Vec3.ZERO, math.Vec3 { x: 9000.0, y: 0.0, z: 0.0 }, math.Vec3 { x: 0.0, y: 4000.0, z: -12000.0 },
+            math.Vec3 { x: 0.0, y: 0.0, z: edge }] {
+            d.s("site", site_problem(g, .Refinery, Place { sector: to, position }))
+        }
+    }
+}
+
+priv fn site_problem(g: Galaxy, kind: data.StationType, place: Place) -> str {
+    g.check_site(kind, place) catch { Refused { why } => { return why } }
+    ""
+}
+
+priv fn dock_problem(g: Galaxy, station: u64) -> str {
+    g.check_dock(g.player, station) catch { Refused { why } => { return why } }
+    ""
+}

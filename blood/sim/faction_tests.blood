@@ -1,0 +1,49 @@
+namespace sim
+
+test "an enemy of a faction is refused, attacked, and forgiven for a fine" {
+    let g = peaceful_galaxy()
+    let hub = hub_of(g)
+    let player = g.player_slot() ?? 0
+    let victim = g.ships[g.ships_of(.Meridian)[0]].id
+    g.report_damage(victim, 0.5, 0.0, .Some(g.player))
+    g.report_destroyed(victim, .Some(g.player))
+    assert g.factions[data.Faction.Meridian.tag()].reputation < -0.05
+    g.change_reputation(.Meridian, -1.0)
+    assert g.is_hostile(.Player, .Meridian)
+    assert dock_problem(g, hub) == "Meridian Combine refuses docking"
+    g.report_docked(g.player, hub)
+    assert g.ships[player].docked is .None
+
+    let guard = ship_at(mut g, .Kestrel, HOME, core.vec3(1500.0, 0.0, 0.0), .Meridian, .Patrol { sector: HOME, home: HOME, fleet: false })
+    g.advance(8.0)
+    assert g.ships[guard].task is .Attack { ship, .. } && ship == g.player
+    g.settle_fine(.Meridian)?
+    assert !g.is_hostile(.Player, .Meridian)
+}
+
+test "customs find contraband sooner or later" {
+    let g = peaceful_galaxy()
+    let player = g.player_slot() ?? 0
+    g.ships[player].cargo = [data.Amount { ware: .Veil, units: 20 }]
+    let stops: u64 = 0
+    while g.ships[player].units(.Veil) > 0 && stops < 20 {
+        g.report_docked(g.player, hub_of(g))
+        g.undock(g.player)
+        stops += 1
+    }
+    assert g.ships[player].units(.Veil) == 0
+}
+
+test "a border sector without defenders is captured" {
+    let g = peaceful_galaxy()
+    let border = g.sectors.len()
+    for i in 0..g.sectors.len() { if !g.sectors[i].core { border = i } }
+    assert g.sectors[border].owner == .Halcyon
+    for ship in g.ships_of(.Halcyon) { if g.ships[ship].class.is_warship() { let _ = take_ship(mut g, ship) } }
+    for i in 0..6 {
+        let _ = ship_at(mut g, .Bastion, border, core.vec3(i.to_f64() * 500.0, 0.0, 0.0), .Korrin, .Patrol { sector: border, home: border, fleet: false })
+    }
+    g.sectors[border].control = 0.1
+    assert runs_until(mut g, 2400.0, 5.0, { now => now.sectors[border].owner == .Korrin })
+    assert g.stats.sectors_captured == 1
+}

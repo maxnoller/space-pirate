@@ -1,0 +1,294 @@
+/// The map of the galaxy, written by hand so that the production chains connect: who lives where, what is
+/// made where, and which ships everybody has. The seed decides the rest, see `new_game.blood`.
+namespace sim
+
+priv struct SectorPlan {
+    name: str
+    map: math.Vec2
+    owner: data.Faction
+    security: f64
+    /// Can be conquered.
+    border: bool = false
+    sun_color: math.Vec3
+    planet: Option<Palette> = .None
+    nebula: Nebula
+    belt_density: f64
+    /// What there is to dig, in millions of units.
+    fields: Vec<(data.Ware, f64)>
+    stations: Vec<data.StationType>
+}
+
+/// The first one is the player's home. The numbers of the sectors are their places here.
+priv const SECTORS: [SectorPlan; 16] = [
+    SectorPlan {
+        name: "Cinder Reach"
+        map: math.Vec2 { x: 0.0, y: 0.0 }
+        owner: .Meridian
+        security: 0.8
+        sun_color: math.Vec3 { x: 1.0, y: 0.93, z: 0.82 }
+        planet: .Some(.Ocean)
+        nebula: .Ember
+        belt_density: 0.7
+        fields: [(.Ore, 1.0), (.Silicates, 0.5)]
+        stations: [.ChipPlant, .Habitat, .WaferMill]
+    },
+    SectorPlan {
+        name: "Halden's Ring"
+        map: math.Vec2 { x: 1.0, y: 0.35 }
+        owner: .FreeHaulers
+        security: 0.5
+        sun_color: math.Vec3 { x: 1.0, y: 0.85, z: 0.65 }
+        planet: .Some(.RingedGas)
+        nebula: .Jade
+        belt_density: 0.8
+        fields: [(.Ice, 1.0), (.Silicates, 0.6)]
+        stations: [.Habitat, .WaferMill]
+    },
+    SectorPlan {
+        name: "The Shoals"
+        map: math.Vec2 { x: 0.55, y: -0.9 }
+        owner: .RedWake
+        security: 0.05
+        sun_color: math.Vec3 { x: 1.0, y: 0.55, z: 0.4 }
+        nebula: .Rust
+        belt_density: 1.0
+        fields: [(.Ore, 3.0), (.Salvage, 1.0)]
+        stations: [.PirateDen, .BreakerYard, .SolarPlant]
+    },
+    SectorPlan {
+        name: "Aurum Court"
+        map: math.Vec2 { x: -1.0, y: 0.2 }
+        owner: .Meridian
+        security: 0.95
+        sun_color: math.Vec3 { x: 1.0, y: 0.96, z: 0.88 }
+        planet: .Some(.Terran)
+        nebula: .Gold
+        belt_density: 0.2
+        fields: [(.Ore, 0.8)]
+        stations: [.TradeHub, .Shipyard, .Habitat, .Habitat, .Garrison, .DriveWorks, .MedLab]
+    },
+    SectorPlan {
+        name: "Tallow Deep"
+        map: math.Vec2 { x: -0.9, y: -0.8 }
+        owner: .Meridian
+        security: 0.7
+        sun_color: math.Vec3 { x: 0.8, y: 0.9, z: 1.0 }
+        planet: .Some(.Gas)
+        nebula: .Amber
+        belt_density: 0.5
+        fields: [(.Gas, 1.5), (.Ore, 1.0)]
+        stations: [.GasWorks, .GasWorks, .Refinery, .SolarPlant, .Arsenal]
+    },
+    SectorPlan {
+        name: "Pale Orchard"
+        map: math.Vec2 { x: -0.1, y: 1.0 }
+        owner: .Meridian
+        security: 0.75
+        sun_color: math.Vec3 { x: 1.0, y: 0.98, z: 0.95 }
+        planet: .Some(.Ice)
+        nebula: .Pearl
+        belt_density: 0.4
+        fields: [(.Ice, 1.5)]
+        stations: [.Farm, .Farm, .Habitat, .MedLab, .Atelier, .SolarPlant]
+    },
+    SectorPlan {
+        name: "Thornwell"
+        map: math.Vec2 { x: -1.9, y: -0.3 }
+        owner: .Meridian
+        security: 0.45
+        sun_color: math.Vec3 { x: 1.0, y: 0.7, z: 0.45 }
+        planet: .Some(.Desert)
+        nebula: .Violet
+        belt_density: 0.8
+        fields: [(.Ore, 1.5), (.Silicates, 1.0)]
+        stations: [.Refinery, .WaferMill, .Factory, .Garrison]
+    },
+    SectorPlan {
+        name: "Long Tether"
+        map: math.Vec2 { x: 1.9, y: -0.1 }
+        owner: .FreeHaulers
+        security: 0.4
+        sun_color: math.Vec3 { x: 0.75, y: 0.85, z: 1.0 }
+        nebula: .Cobalt
+        belt_density: 0.6
+        fields: [(.Ore, 1.0), (.Gas, 1.0)]
+        stations: [.TradeHub, .Refinery, .GasWorks, .SolarPlant]
+    },
+    SectorPlan {
+        name: "Open Ledger"
+        map: math.Vec2 { x: 1.3, y: 1.3 }
+        owner: .FreeHaulers
+        security: 0.6
+        sun_color: math.Vec3 { x: 1.0, y: 0.9, z: 0.7 }
+        planet: .Some(.Terran)
+        nebula: .Teal
+        belt_density: 0.3
+        fields: [(.Ice, 1.0), (.Silicates, 0.8)]
+        stations: [.TradeHub, .Shipyard, .Habitat, .Atelier, .Farm, .ChipPlant, .Garrison]
+    },
+    SectorPlan {
+        name: "Vantablack"
+        map: math.Vec2 { x: 1.5, y: -1.2 }
+        owner: .RedWake
+        security: 0.0
+        sun_color: math.Vec3 { x: 0.6, y: 0.5, z: 0.75 }
+        nebula: .Void
+        belt_density: 0.9
+        fields: [(.Salvage, 1.5), (.Ice, 1.0)]
+        stations: [.PirateDen, .Still, .BreakerYard, .Farm, .SolarPlant]
+    },
+    SectorPlan {
+        name: "Glass Meadow"
+        map: math.Vec2 { x: 0.4, y: 2.0 }
+        owner: .Halcyon
+        security: 0.9
+        sun_color: math.Vec3 { x: 0.9, y: 0.96, z: 1.0 }
+        planet: .Some(.Ocean)
+        nebula: .Azure
+        belt_density: 0.2
+        fields: [(.Silicates, 1.0)]
+        stations: [.TradeHub, .Shipyard, .Habitat, .Habitat, .ChipPlant, .DriveWorks, .Garrison]
+    },
+    SectorPlan {
+        name: "Choirlight"
+        map: math.Vec2 { x: -0.7, y: 1.9 }
+        owner: .Halcyon
+        security: 0.75
+        sun_color: math.Vec3 { x: 0.7, y: 0.85, z: 1.0 }
+        planet: .Some(.RingedGas)
+        nebula: .Aurora
+        belt_density: 0.5
+        fields: [(.Silicates, 1.2), (.Ore, 1.0), (.Ice, 0.8)]
+        stations: [.WaferMill, .SolarPlant, .Farm, .MedLab, .Atelier, .Factory, .Refinery]
+    },
+    SectorPlan {
+        name: "Sorrow's Span"
+        map: math.Vec2 { x: 2.2, y: 1.5 }
+        owner: .Halcyon
+        security: 0.3
+        border: true
+        sun_color: math.Vec3 { x: 1.0, y: 0.6, z: 0.55 }
+        planet: .Some(.Lava)
+        nebula: .Crimson
+        belt_density: 0.9
+        fields: [(.Ore, 1.5), (.Gas, 1.0), (.Silicates, 1.0)]
+        stations: [.Refinery, .GasWorks, .WaferMill, .Garrison]
+    },
+    SectorPlan {
+        name: "Iron Sabbath"
+        map: math.Vec2 { x: 2.9, y: 0.5 }
+        owner: .Korrin
+        security: 0.85
+        sun_color: math.Vec3 { x: 1.0, y: 0.75, z: 0.55 }
+        planet: .Some(.Desert)
+        nebula: .Iron
+        belt_density: 0.4
+        fields: [(.Ore, 1.5), (.Silicates, 0.8)]
+        stations: [.TradeHub, .Shipyard, .Habitat, .Habitat, .Garrison, .Arsenal, .Factory]
+    },
+    SectorPlan {
+        name: "Anvil Drift"
+        map: math.Vec2 { x: 2.6, y: -0.9 }
+        owner: .Korrin
+        security: 0.6
+        sun_color: math.Vec3 { x: 1.0, y: 0.65, z: 0.4 }
+        planet: .Some(.Lava)
+        nebula: .Ash
+        belt_density: 1.0
+        fields: [(.Ore, 2.0), (.Ice, 1.0)]
+        stations: [.Refinery, .Refinery, .SolarPlant, .Arsenal, .Factory, .Farm]
+    },
+    SectorPlan {
+        name: "Low Ember"
+        map: math.Vec2 { x: 3.7, y: -0.3 }
+        owner: .Korrin
+        security: 0.55
+        sun_color: math.Vec3 { x: 1.0, y: 0.5, z: 0.3 }
+        planet: .Some(.Gas)
+        nebula: .Magenta
+        belt_density: 0.5
+        fields: [(.Gas, 1.5), (.Ice, 1.0), (.Silicates, 1.0)]
+        stations: [.Farm, .SolarPlant, .DriveWorks, .MedLab, .GasWorks, .WaferMill]
+    },
+]
+
+/// Pairs of sectors with a gate between them, in the order the gates are placed.
+priv const LINKS: [(u64, u64); 20] = [
+    (0, 3), (0, 5), (1, 8), (1, 7), (2, 9), (3, 4), (3, 6), (6, 4), (5, 11), (11, 10), (10, 8), (8, 12),
+    (10, 12), (12, 13), (7, 14), (14, 13), (14, 15), (13, 15), (7, 9), (4, 2),
+]
+
+/// Ships of one class. What they do follows from the class.
+priv const FLEETS: [(data.Faction, data.ShipClass, u64); 37] = [
+    (.Meridian, .Tern, 14),
+    (.Meridian, .Mule, 30),
+    (.Meridian, .Drover, 5),
+    (.Meridian, .Burrow, 14),
+    (.Meridian, .Quarry, 3),
+    (.Meridian, .Kestrel, 14),
+    (.Meridian, .Marlin, 8),
+    (.Meridian, .Warden, 12),
+    (.Meridian, .Bastion, 2),
+    (.FreeHaulers, .Tern, 17),
+    (.FreeHaulers, .Mule, 32),
+    (.FreeHaulers, .Drover, 5),
+    (.FreeHaulers, .Burrow, 11),
+    (.FreeHaulers, .Quarry, 2),
+    (.FreeHaulers, .Kestrel, 9),
+    (.FreeHaulers, .Warden, 9),
+    (.Halcyon, .Tern, 11),
+    (.Halcyon, .Mule, 22),
+    (.Halcyon, .Drover, 4),
+    (.Halcyon, .Burrow, 11),
+    (.Halcyon, .Quarry, 2),
+    (.Halcyon, .Kestrel, 14),
+    (.Halcyon, .Marlin, 4),
+    (.Halcyon, .Warden, 10),
+    (.Halcyon, .Bastion, 3),
+    (.Korrin, .Tern, 10),
+    (.Korrin, .Mule, 22),
+    (.Korrin, .Drover, 4),
+    (.Korrin, .Burrow, 12),
+    (.Korrin, .Quarry, 4),
+    (.Korrin, .Kestrel, 16),
+    (.Korrin, .Warden, 12),
+    (.Korrin, .Bastion, 3),
+    (.RedWake, .Jackal, 40),
+    (.RedWake, .Reaver, 16),
+    (.RedWake, .Mule, 4),
+    (.RedWake, .Burrow, 6),
+]
+
+/// The first words of station names.
+priv const STATION_WORDS: [str; 60] = [
+    "Bright", "Hollow", "Tarn", "Marrow", "Kindle", "Ferrow", "Osprey", "Quiet", "Saffron", "Tidewell",
+    "Umber", "Verity", "Winter", "Yarrow", "Zenith", "Alder", "Basalt", "Copper", "Dunmore", "Eider",
+    "Fallow", "Gannet", "Harrow", "Isolde", "Jasper", "Kelp", "Linden", "Mistral", "Nettle", "Opal",
+    "Pewter", "Quarrel", "Russet", "Sable", "Thistle", "Ursa", "Vesper", "Willow", "Amity", "Brindle",
+    "Cormorant", "Drift", "Everard", "Fathom", "Gravel", "Heron", "Indigo", "Juniper", "Knoll", "Lantana",
+    "Meridian", "Novak", "Onyx", "Plover", "Rook", "Sorrel", "Tamarisk", "Ulmer", "Vigil", "Wessex",
+]
+
+/// The second word: what it is.
+priv fn station_noun(kind: data.StationType) -> str {
+    match kind {
+        .SolarPlant => "Array"
+        .Refinery => "Smelting"
+        .Farm => "Greens"
+        .Factory => "Works"
+        .Shipyard => "Drydock"
+        .TradeHub => "Exchange"
+        .WaferMill => "Mill"
+        .GasWorks => "Gasworks"
+        .ChipPlant => "Foundry"
+        .MedLab => "Clinic"
+        .Arsenal => "Arsenal"
+        .DriveWorks => "Drives"
+        .Atelier => "Atelier"
+        .Habitat => "Landing"
+        .Garrison => "Bastion"
+        .BreakerYard => "Breakers"
+        .Still => "Still"
+        .PirateDen => "Den"
+    }
+}

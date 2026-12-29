@@ -1,0 +1,196 @@
+/// What the player's screens do with ships: trading, orders, cargo. The computer's ships trade by the same
+/// rules. Commands about the company are in `company.blood`.
+namespace sim
+
+priv const NO_SUCH_SHIP: str = "No such ship"
+
+/// A docked ship buys from its station, for `Shelf.bulk_price` per unit.
+pub fn Galaxy.buy(mut g: Galaxy, id: u32, ware: data.Ware, amount: i64) fails { Refused } {
+    let .Some(ship) = g.slot(id) else { fail Refused { why: "Not docked" } }
+    buy(mut g, ship, ware, amount)?
+}
+
+/// A docked ship sells to its station.
+pub fn Galaxy.sell(mut g: Galaxy, id: u32, ware: data.Ware, amount: i64) fails { Refused } {
+    let .Some(ship) = g.slot(id) else { fail Refused { why: "Not docked" } }
+    sell(mut g, ship, ware, amount)?
+}
+
+priv fn buy(mut g: Galaxy, ship: u64, ware: data.Ware, amount: i64) fails { Refused } {
+    let .Some(station) = g.ships[ship].docked else { fail Refused { why: "Not docked" } }
+    let i = g.stations[station].shelf(ware) ?? 0
+    if !g.stations[station].sells(ware) || amount <= 0 || g.stations[station].shelves[i].units() < amount {
+        fail Refused { why: "Not enough in stock" }
+    }
+    if ware.volume() * amount.to_f64() > g.ships[ship].cargo_free() + 0.001 { fail Refused { why: "Not enough cargo space" } }
+    let price = g.stations[station].shelves[i].bulk_price(amount, .Buy)
+    let cost = price * amount
+    if g.ships[ship].owner == .Player {
+        if cost > g.credits { fail Refused { why: "Not enough credits" } }
+        book(mut g, -cost, "Bought $amount ${ware.name()}", .Trade, .Some(.Ship(g.ships[ship].id)))
+    }
+    g.stations[station].credits += cost
+    g.stations[station].earned += cost
+    g.stations[station].shelves[i].stock -= amount.to_f64()
+    stow(mut g.ships[ship], ware, amount)
+    record_trade(mut g, ship, station, .Buy, ware, amount, price)
+}
+
+priv fn sell(mut g: Galaxy, ship: u64, ware: data.Ware, amount: i64) fails { Refused } {
+    let .Some(station) = g.ships[ship].docked else { fail Refused { why: "Not docked" } }
+    let i = g.stations[station].shelf(ware) ?? 0
+    if !g.stations[station].buys(ware) { fail Refused { why: "${g.stations[station].name} does not buy ${ware.name()}" } }
+    if amount <= 0 || g.ships[ship].units(ware) < amount { fail Refused { why: "Not enough cargo" } }
+    let shelf = g.stations[station].shelves[i]
+    if shelf.stock + amount.to_f64() > shelf.capacity { fail Refused { why: "The station is full" } }
+    let price = shelf.bulk_price(amount, .Sell)
+    let pay = price * amount
+    if pay > g.stations[station].credits { fail Refused { why: "The station cannot pay" } }
+    g.stations[station].credits -= pay
+    g.stations[station].spent += pay
+    g.stations[station].shelves[i].stock += amount.to_f64()
+    unstow(mut g.ships[ship], ware, amount)
+    if g.ships[ship].owner == .Player {
+        book(mut g, pay, "Sold $amount ${ware.name()}", .Trade, .Some(.Ship(g.ships[ship].id)))
+    }
+    record_trade(mut g, ship, station, .Sell, ware, amount, price)
+}
+
+/// Throws cargo overboard.
+pub fn Galaxy.jettison(mut g: Galaxy, id: u32, ware: data.Ware, amount: i64) fails { Refused } {
+    let .Some(ship) = g.slot(id) else { fail Refused { why: "Not enough cargo" } }
+    if amount <= 0 || g.ships[ship].units(ware) < amount { fail Refused { why: "Not enough cargo" } }
+    unstow(mut g.ships[ship], ware, amount)
+}
+
+/// Refuses if the ship may not dock there.
+pub fn Galaxy.check_dock(g: Galaxy, id: u32, station: u64) fails { Refused } {
+    let .Some(ship) = g.slot(id) else { fail Refused { why: "No such station" } }
+    if station >= g.stations.len() { fail Refused { why: "No such station" } }
+    let host = g.stations[station].owner
+    if g.is_hostile(g.ships[ship].owner, host) { fail Refused { why: "${host.name()} refuses docking" } }
+}
+
+// --- Orders -----------------------------------------------------------------------------------------------
+
+/// Replaces a ship's orders. None: it waits, or a faction's ship returns to its duty.
+pub fn Galaxy.set_orders(mut g: Galaxy, id: u32, move orders: Vec<Order>) fails { Refused } {
+    let .Some(ship) = g.slot(id) else { fail Refused { why: NO_SUCH_SHIP } }
+    if g.ships[ship].owner == .Player { for order in orders { g.check_order(id, order)? } }
+    replace_orders(mut g, ship, orders)
+}
+
+/// One more order at the end of the list.
+pub fn Galaxy.add_order(mut g: Galaxy, id: u32, order: Order) fails { Refused } {
+    let .Some(ship) = g.slot(id) else { fail Refused { why: NO_SUCH_SHIP } }
+    if g.ships[ship].owner == .Player { g.check_order(id, order)? }
+    if g.ships[ship].orders.is_empty() {
+        replace_orders(mut g, ship, [order])
+        return
+    }
+    g.ships[ship].orders.push(order)
+    g.events.push(.OrdersChanged { ship: id })
+}
+
+/// Refuses if a company ship cannot carry out an order.
+pub fn Galaxy.check_order(g: Galaxy, id: u32, order: Order) fails { Refused } {
+    let .Some(slot) = g.slot(id) else { fail Refused { why: NO_SUCH_SHIP } }
+    let ship = g.ships[slot]
+    if id != g.player && ship.pilot.is_empty() { fail Refused { why: "This ship has no pilot" } }
+    let class = data.CLASSES[ship.class.tag()]
+    match order {
+        .Hold => {}
+        .Move { sector, .. } => { if sector >= g.sectors.len() { fail Refused { why: "No destination" } } }
+        .Dock { station } => g.check_dock(id, station)?
+        .Trade { ware, amount, from, to } => {
+            if amount <= 0 { fail Refused { why: "Choose a ware and an amount" } }
+            if from is .Some(station) {
+                g.check_dock(id, station)?
+                let seller = g.stations[station]
+                if !seller.sells(ware) { fail Refused { why: "${seller.name} does not sell ${ware.name()}" } }
+            }
+            if to is .Some(station) {
+                g.check_dock(id, station)?
+                let buyer = g.stations[station]
+                if !buyer.buys(ware) { fail Refused { why: "${buyer.name} does not buy ${ware.name()}" } }
+            }
+            if from is .None && to is .None { fail Refused { why: "Choose a station" } }
+        }
+        .AutoTrade(_) => { if class.cargo < 200.0 { fail Refused { why: "This ship is too small for a trade route" } } }
+        .Supply { station, .. } => { if station >= g.stations.len() { fail Refused { why: "No such station" } } }
+        .Mine { sector, ware, .. } => {
+            if class.mining <= 0.0 { fail Refused { why: "This ship has no mining equipment" } }
+            if sector >= g.sectors.len() || richest_field(g.sectors[sector], ware) is .None {
+                fail Refused { why: "Nothing to mine there" }
+            }
+        }
+        .Patrol { sector, .. } => { if sector >= g.sectors.len() { fail Refused { why: "No such sector" } } }
+        .Escort { ship: other, .. } => { if other == .Some(id) || slot_of(g, other) is .None { fail Refused { why: NO_SUCH_SHIP } } }
+        .Attack { ship: other } => { if other == id || g.slot(other) is .None { fail Refused { why: NO_SUCH_SHIP } } }
+        .Raid { .. } | .WaitFor { .. } => fail Refused { why: "Unknown order" }
+    }
+}
+
+// --- In words ---------------------------------------------------------------------------------------------
+
+/// One line for lists: "Mine: Ore in Cinder Reach".
+pub fn Galaxy.order_text(g: Galaxy, order: Order) -> str {
+    match order {
+        .Hold => "Hold position"
+        .Move { sector, .. } => "Fly to in ${g.sectors[sector].name}"
+        .Dock { station } => "Dock to ${g.stations[station].name}"
+        .Trade { ware, to, .. } => "Trade run: ${ware.name()}${station_text(g, to)}"
+        .AutoTrade(_) => "Trade automatically"
+        .Supply { station, .. } => "Supply station to ${g.stations[station].name}"
+        .Mine { sector, ware, station, .. } => {
+            let what = if ware is .Some(w) { ": ${w.name()}" } else { "" }
+            "Mine$what${station_text(g, station)} in ${g.sectors[sector].name}"
+        }
+        .Patrol { sector, .. } => "Patrol in ${g.sectors[sector].name}"
+        .Escort { ship, .. } => "Escort${ship_text(g, ship)}"
+        .Attack { ship } => "Attack${ship_text(g, .Some(ship))}"
+        .Raid { .. } => "Raid"
+        .WaitFor { ship, .. } => "Wait for escort${ship_text(g, .Some(ship))}"
+    }
+}
+
+priv fn station_text(g: Galaxy, station: Option<u64>) -> str { if station is .Some(i) { " to ${g.stations[i].name}" } else { "" } }
+
+priv fn ship_text(g: Galaxy, ship: Option<u32>) -> str { if slot_of(g, ship) is .Some(i) { " ${g.ships[i].name}" } else { "" } }
+
+/// What a ship is doing right now, one line.
+pub fn Galaxy.ship_status(g: Galaxy, id: u32) -> str {
+    let .Some(slot) = g.slot(id) else { return "Lost" }
+    let ship = g.ships[slot]
+    if ship.docked is .Some(station) { return "Docked at ${g.stations[station].name}" }
+    match ship.task {
+        .Dock { station, .. } => "Flying to ${g.stations[station].name}"
+        .Gate { to, .. } => "Heading for the gate to ${g.sectors[to].name}"
+        .Attack { ship: target, .. } => if g.slot(target) is .Some(t) { "Attacking ${g.ships[t].name}" } else { "Attacking a target" }
+        .Flee { .. } => "Fleeing"
+        .Mine { .. } => "Mining"
+        .Goto { follow, .. } => if follow is .Some(_) { "Escorting" } else { "In flight" }
+        .Idle => if ship.plan.searching { "Looking for a trade" } else { "Waiting" }
+    }
+}
+
+/// Seconds until a ship reaches the place it is heading for, 0 if it is not going anywhere.
+pub fn Galaxy.eta(g: Galaxy, id: u32) -> f64 {
+    let .Some(slot) = g.slot(id) else { return 0.0 }
+    let ship = g.ships[slot]
+    let here = Place { sector: ship.sector, position: ship.position }
+    let speed = data.CLASSES[ship.class.tag()].travel_speed
+    let order: Order = if ship.orders.is_empty() { .Hold } else { ship.orders[0] }
+    let target: Option<u64> = .None
+    if ship.deal is .Some(deal) {
+        target = if deal.delivering { deal.to } else { deal.from }
+    } else if order is .Dock { station } {
+        target = .Some(station)
+    }
+    if target is .Some(station) && target != ship.docked { return flight_time(g, speed, here, place_of(g, station)) + DOCK_TIME }
+    if order is .Move { sector, position } { return flight_time(g, speed, here, Place { sector, position }) }
+    match ship.task.position() {
+        .Some(position) => core.distance(ship.position, position).to_f64() / speed
+        .None => (ship.wake - g.time).max(0.0)
+    }
+}

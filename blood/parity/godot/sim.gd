@@ -33,8 +33,8 @@ var classes: Dictionary = {}
 var types: Dictionary = {}
 var sector_index: Dictionary = {-1: -1}
 var station_index: Dictionary = {}
-var messages: Array = []
-var lost: Array = []
+## What the signals said, as [kind, value, text].
+var events: Array = []
 ## What is compared, one kind of thing after the other.
 var dump := StreamPeerBuffer.new()
 var starts: Array[int] = []
@@ -67,10 +67,14 @@ func _play(number: int, hours: float) -> void:
 	for id: int in sim.sectors:
 		sector_index[id] = sector_index.size() - 1
 	station_index = {}
-	messages = []
-	lost = []
-	sim.message.connect(func(about: StringName, text: String) -> void: messages.append([about, text]))
-	sim.ship_destroyed.connect(func(ship: ShipState, _by: StringName) -> void: lost.append(ship.id))
+	events = []
+	# Those that the 3D world and the screens listen to.
+	sim.message.connect(func(about: StringName, text: String) -> void: events.append([0, TOPICS.find(about), text]))
+	sim.credits_changed.connect(func(_now: int, delta: int, reason: String) -> void: events.append([1, delta, reason]))
+	sim.ship_destroyed.connect(func(ship: ShipState, _by: StringName) -> void: events.append([2, ship.id, ""]))
+	sim.ship_undocked.connect(func(ship: ShipState, _from: StationState) -> void: events.append([3, ship.id, ""]))
+	sim.ship_orders_changed.connect(func(ship: ShipState) -> void: events.append([4, ship.id, ""]))
+	sim.station_built.connect(func(station: StationState) -> void: events.append([5, _station(station.id), ""]))
 	_check()
 	var stretch := 0
 	while sim.time < hours * 3600.0:
@@ -590,17 +594,14 @@ func _check() -> void:
 	_dump_missions()
 	_dump_books()
 	_dump_waiting()
-	for entry: Array in messages:
+	_dump_answers()
+	for event: Array in events:
 		_thing()
-		_i(TOPICS.find(entry[0]))
-		_s(entry[1])
+		_i(event[0])
+		_i(event[1])
+		_s(event[2])
 	_section()
-	for id: int in lost:
-		_thing()
-		_i(id)
-	_section()
-	messages.clear()
-	lost.clear()
+	events.clear()
 
 
 func _dump_galaxy() -> void:
@@ -861,4 +862,94 @@ func _dump_waiting() -> void:
 		_f(recruit.skill)
 		_i(recruit.wage)
 		_i(recruit.fee)
+	_section()
+
+
+## What the screens ask for. None of it changes anything.
+func _dump_answers() -> void:
+	var player := sim.player_ship()
+	_thing()
+	_i(sim.company_value())
+	for seconds: float in [600.0, 3600.0, 86400.0]:
+		var totals := sim.ledger_totals(seconds)
+		_i(totals.income)
+		_i(totals.expense)
+		for category: StringName in CATEGORIES:
+			_i(totals.by_category.get(category, 0))
+	for value in sim.ledger_series(24):
+		_i(value)
+	for faction: StringName in FACTIONS:
+		_thing()
+		var info := sim.faction_info(faction)
+		for key: String in ["sectors", "stations", "ships", "freighters", "miners", "warships", "treasury", "fine"]:
+			_i(info[key])
+		for list: Array in [info.allies, info.enemies]:
+			_i(list.size())
+			for other: StringName in list:
+				_i(FACTIONS.find(other))
+	for ware: StringName in GameData.WARES:
+		_thing()
+		var span := sim.price_range(ware)
+		for value: int in [span.min, span.max, span.avg, _station(span.cheapest), _station(span.dearest), span.sellers, span.buyers]:
+			_i(value)
+	for options: Dictionary in [{}, {limit = 3, max_jumps = 7}, {ware = &"food"}, {ship = sim._ship_ring[-1].id, limit = 5}]:
+		_thing()
+		var trades := sim.best_trades(options)
+		_i(trades.size())
+		for run in trades:
+			for value: int in [wares[run.ware], _station(run.from), _station(run.to), run.amount, run.buy_price, run.sell_price, run.profit, run.jumps]:
+				_i(value)
+			_f(run.seconds)
+			_f(run.per_hour)
+	for m in sim.missions:
+		_thing()
+		var target := sim.mission_target(m.id)
+		_i(sector_index[target.get("sector", -1)])
+		_v(target.get("pos", Vector3.ZERO))
+		_i(_station(target.get("station", -1)))
+		_i(target.get("ship", -1))
+	for ship: ShipState in sim._ship_ring:
+		_thing()
+		_s(sim.ship_status(ship.id))
+		_f(sim.eta(ship.id))
+		_i(sim.resale_value(ship.id))
+		_i(sim.repair_cost(ship.id))
+		var nearest := sim.nearest_station(ship)
+		_i(-1 if nearest == null else _station(nearest.id))
+		_i(ship.orders.size())
+		for order in ship.orders:
+			_s(sim.order_text(order))
+	for station: StationState in sim.stations.values():
+		_thing()
+		_s(sim.can_dock(player.id, station.id))
+		var offers := sim.ships_for_sale(station.id)
+		_i(offers.size())
+		for offer in offers:
+			_i(classes[offer.ship_class])
+			_i(offer.price)
+			_s(offer.reason)
+		for ware: StringName in station.capacity:
+			_i(1 if station.sells(ware) else 0)
+			_i(1 if station.buys(ware) else 0)
+			_i(station.price(ware))
+			_i(station.bulk_price(ware, 500, true))
+			_i(station.bulk_price(ware, 500, false))
+	for type: StringName in GameData.STATION_TYPES:
+		_thing()
+		var cost := sim.station_cost(type)
+		_i(cost.total)
+		_i(cost.capital)
+		_i(cost.materials.size())
+		for ware: StringName in cost.materials:
+			_i(wares[ware])
+			_i(cost.materials[ware])
+		_s(sim.can_build_at(type, player.sector_id, Vector3(0, 9000, 0)))
+	for sector: SectorState in sim.sectors.values():
+		_thing()
+		_i(sim.jumps(player.sector_id, sector.id))
+		for step in sim.find_route(player.sector_id, sector.id):
+			_i(sector_index[step])
+		_f(sim.travel_time(&"mule", player.sector_id, player.pos, sector.id, Vector3(100, 200, -3000)))
+		for pos: Vector3 in [Vector3.ZERO, Vector3(9000, 0, 0), Vector3(0, 4000, -12000), Vector3(0, 0, sector.radius * 0.9)]:
+			_s(sim.can_build_at(&"refinery", sector.id, pos))
 	_section()
