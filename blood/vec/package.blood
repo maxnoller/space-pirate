@@ -1,2 +1,0 @@
-/// Vector maths. Pure: no services, no host access.
-Package { name: "vec" }

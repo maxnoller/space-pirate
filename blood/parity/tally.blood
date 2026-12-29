@@ -1,0 +1,75 @@
+namespace parity
+
+/// The differences found in one quantity over all cases.
+pub struct Tally {
+    pub name: str
+    pub compared: u64 = 0
+    pub different: u64 = 0
+    /// Largest difference in the unit of the quantity.
+    pub worst: f64 = 0.0
+    /// The same as a share of the expected value, where that is above 1.
+    pub worst_share: f64 = 0.0
+}
+
+pub fn Tally.new(name: str) -> Tally { Tally { name: name.clone() } }
+
+pub fn Tally.f64(mut t: Tally, got: f64, want: f64) {
+    t.compared += 1
+    if got == want || got.is_nan() && want.is_nan() { return }
+    t.different += 1
+    let off = (got - want).abs()
+    // Written so that a NaN on one side counts as infinitely wrong.
+    if !(off <= t.worst) { t.worst = if off.is_nan() { std.f64.INFINITY } else { off } }
+    let share = off / want.abs().max(1.0)
+    if !(share <= t.worst_share) { t.worst_share = if share.is_nan() { std.f64.INFINITY } else { share } }
+}
+
+pub fn Tally.f32(mut t: Tally, got: f32, want: f32) { t.f64(got.to_f64(), want.to_f64()) }
+pub fn Tally.i64(mut t: Tally, got: i64, want: i64) {
+    t.compared += 1
+    if got != want {
+        t.different += 1
+        t.worst = std.f64.INFINITY
+        t.worst_share = std.f64.INFINITY
+    }
+}
+pub fn Tally.bool(mut t: Tally, got: bool, want: bool) { t.i64(if got { 1 } else { 0 }, if want { 1 } else { 0 }) }
+
+pub fn Tally.vec3(mut t: Tally, got: math.Vec3, want: math.Vec3) {
+    t.f32(got.x, want.x)
+    t.f32(got.y, want.y)
+    t.f32(got.z, want.z)
+}
+
+pub fn Tally.mat3(mut t: Tally, got: math.Mat3, want: math.Mat3) {
+    t.vec3(got.x_axis, want.x_axis)
+    t.vec3(got.y_axis, want.y_axis)
+    t.vec3(got.z_axis, want.z_axis)
+}
+
+/// Fails unless every value is the same to the last bit. Prints a line for `blood test --show-output`.
+pub fn Tally.check_exact(t: Tally) needs { std.sys.Stdio } {
+    t.report()
+    assert t.compared > 0
+    assert t.different == 0
+}
+
+/// Fails if any value is further than `tolerance` from the reference.
+pub fn Tally.check_within(t: Tally, tolerance: f64) needs { std.sys.Stdio } {
+    t.report()
+    assert t.compared > 0
+    if t.worst > tolerance { std.sys.Stdio.eprintln("${t.name}: ${t.worst} is more than $tolerance") }
+    assert t.worst <= tolerance
+}
+
+/// The same with a tolerance relative to the expected value (absolute below 1).
+pub fn Tally.check_share(t: Tally, tolerance: f64) needs { std.sys.Stdio } {
+    t.report()
+    assert t.compared > 0
+    if t.worst_share > tolerance { std.sys.Stdio.eprintln("${t.name}: relative ${t.worst_share} is more than $tolerance") }
+    assert t.worst_share <= tolerance
+}
+
+priv fn Tally.report(t: Tally) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("${t.name}: ${t.compared} compared, ${t.different} different, worst ${t.worst}, relative ${t.worst_share}")
+}

@@ -1,0 +1,110 @@
+/// Vector functions with Godot's rounding. The types are those of the official `math` package; its own
+/// `length`, `distance`, `normalize` and `lerp` work in `f64` or scale first, which gives other last bits.
+/// Everything that is not here (`add`, `sub`, `scale`, `dot`, `cross`, `Mat3.mul_vec3`) is the same in both.
+namespace core
+
+/// GDScript's `Vector3(x, y, z)`: its numbers are `f64`, the components `f32`.
+@inline
+pub fn vec3(x: f64, y: f64, z: f64) -> math.Vec3 { math.Vec3 { x: x.to_f32(), y: y.to_f32(), z: z.to_f32() } }
+
+@inline
+pub fn length(v: math.Vec3) -> f32 { v.length_sq().sqrt() }
+
+@inline
+pub fn distance(a: math.Vec3, b: math.Vec3) -> f32 { length(b.sub(a)) }
+
+/// Every component divided by `k`. `scale(1.0 / k)` rounds twice.
+@inline
+pub fn divide(v: math.Vec3, k: f32) -> math.Vec3 { math.Vec3 { x: v.x / k, y: v.y / k, z: v.z / k } }
+
+/// Zero stays zero.
+pub fn normalized(v: math.Vec3) -> math.Vec3 {
+    let l = length(v)
+    if l == 0.0 { math.Vec3.ZERO } else { divide(v, l) }
+}
+
+pub fn limit_length(v: math.Vec3, limit: f32) -> math.Vec3 {
+    let l = length(v)
+    if l > 0.0 && limit < l { divide(v, l).scale(limit) } else { v }
+}
+
+@inline
+pub fn lerp(a: math.Vec3, b: math.Vec3, t: f32) -> math.Vec3 { a.add(b.sub(a).scale(t)) }
+
+/// Each component between `-limit` and `limit`.
+@inline
+pub fn clamp_symmetric(v: math.Vec3, limit: math.Vec3) -> math.Vec3 { v.clamp(limit.neg(), limit) }
+
+/// Turns `a` towards `b` by the share `t` of the angle between them, blending the lengths too.
+pub fn slerp(a: math.Vec3, b: math.Vec3, t: f32) -> math.Vec3 {
+    let a_sq = a.length_sq()
+    let b_sq = b.length_sq()
+    let axis = a.cross(b)
+    let axis_sq = axis.length_sq()
+    if a_sq == 0.0 || b_sq == 0.0 || axis_sq == 0.0 { return lerp(a, b, t) }
+    let a_length = a_sq.sqrt()
+    let to_length = a_length + (b_sq.sqrt() - a_length) * t
+    let angle = std.f32.atan2(axis_sq.sqrt(), a.dot(b))
+    rotated(a, divide(axis, axis_sq.sqrt()), angle * t).scale(to_length / a_length)
+}
+
+/// `axis` has length 1.
+pub fn rotated(v: math.Vec3, axis: math.Vec3, angle: f32) -> math.Vec3 { rotation(axis, angle).mul_vec3(v) }
+
+/// Godot's `Basis(axis, angle)`; `axis` has length 1.
+pub fn rotation(axis: math.Vec3, angle: f32) -> math.Mat3 {
+    // Godot uses the C library here, which is off by one in the last bit for about 1 % of all angles.
+    let c = angle.cos()
+    let s = angle.sin()
+    let t = 1.0 - c
+    let square = axis.mul(axis)
+    let xy = axis.x * axis.y * t
+    let xz = axis.x * axis.z * t
+    let yz = axis.y * axis.z * t
+    let turn = axis.scale(s)
+    math.Mat3 {
+        x_axis: math.Vec3 { x: square.x + c * (1.0 - square.x), y: xy + turn.z, z: xz - turn.y }
+        y_axis: math.Vec3 { x: xy - turn.z, y: square.y + c * (1.0 - square.y), z: yz + turn.x }
+        z_axis: math.Vec3 { x: xz + turn.y, y: yz - turn.x, z: square.z + c * (1.0 - square.z) }
+    }
+}
+
+/// Godot's `Basis(quaternion)`.
+pub fn basis_of(q: math.Quat) -> math.Mat3 {
+    let s = 2.0 / q.dot(q)
+    let xs = q.x * s
+    let ys = q.y * s
+    let zs = q.z * s
+    let wx = q.w * xs
+    let wy = q.w * ys
+    let wz = q.w * zs
+    let xx = q.x * xs
+    let xy = q.x * ys
+    let xz = q.x * zs
+    let yy = q.y * ys
+    let yz = q.y * zs
+    let zz = q.z * zs
+    math.Mat3 {
+        x_axis: math.Vec3 { x: 1.0 - (yy + zz), y: xy + wz, z: xz - wy }
+        y_axis: math.Vec3 { x: xy - wz, y: 1.0 - (xx + zz), z: yz + wx }
+        z_axis: math.Vec3 { x: xz + wy, y: yz - wx, z: 1.0 - (xx + yy) }
+    }
+}
+
+pub fn orthonormalized(b: math.Mat3) -> math.Mat3 {
+    let x = normalized(b.x_axis)
+    let y = normalized(b.y_axis.sub(x.scale(x.dot(b.y_axis))))
+    let z = normalized(b.z_axis.sub(x.scale(x.dot(b.z_axis))).sub(y.scale(y.dot(b.z_axis))))
+    math.Mat3 { x_axis: x, y_axis: y, z_axis: z }
+}
+
+/// `v` as seen from inside the rotation `b`: the inverse of `b.mul_vec3`.
+@inline
+pub fn to_local(b: math.Mat3, v: math.Vec3) -> math.Vec3 {
+    math.Vec3 { x: b.x_axis.dot(v), y: b.y_axis.dot(v), z: b.z_axis.dot(v) }
+}
+
+pub fn normalized_quat(q: math.Quat) -> math.Quat {
+    let l = q.dot(q).sqrt()
+    math.Quat { x: q.x / l, y: q.y / l, z: q.z / l, w: q.w / l }
+}

@@ -1,0 +1,15 @@
+/// GDScript's scalar functions. Its `float` is an `f64`, so these are too.
+namespace core
+
+pub fn move_toward(from: f64, to: f64, step: f64) -> f64 {
+    if (to - from).abs() <= step { to } else if to > from { from + step } else { from - step }
+}
+
+/// The multiple of `step` nearest to `x`.
+pub fn snapped(x: f64, step: f64) -> f64 { if step == 0.0 { x } else { (x / step + 0.5).floor() * step } }
+
+/// GDScript's `signf`: 0 for 0. `std.f64.signum` gives 1 there.
+pub fn sign(x: f64) -> f64 { if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 } }
+
+/// GDScript's `lerpf`.
+pub fn lerpf(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }

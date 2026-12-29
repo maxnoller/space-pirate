@@ -1,5 +1,0 @@
-/// Flight assist maths, from game/scripts/ship/flight_model.gd.
-Package {
-    name: "flight"
-    deps: [Dep { name: "vec" }]
-}
