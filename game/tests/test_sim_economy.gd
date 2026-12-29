@@ -84,6 +84,10 @@ func _check_long_run(hours: int) -> void:
 	check(waiting < 40, "shipyards keep up (at most %d replacements waiting)" % waiting)
 	check(int(sim.stats.get(&"ships_built", 0)) > hours * 3, "ships are really lost and built (%d)" % sim.stats.get(&"ships_built", 0))
 	check(int(sim.stats.get(&"ships_chartered", 0)) <= hours / 5, "nearly none has to come from outside (%d)" % sim.stats.get(&"ships_chartered", 0))
+	for id: int in idle_since:
+		var station: StationState = sim.stations[id]
+		print("  idle since hour %d: %s (%s, %s) %s" % [idle_since[id], station.name, station.type, station.owner,
+			station.stock.keys().map(func(w: StringName) -> String: return "%s %d%%" % [w, station.stock[w] / station.capacity[w] * 100.0])])
 	check(worst_idle <= 8, "no station stands still for good (longest %d h)" % worst_idle)
 	check(low > 100000 and high < 20000000, "station budgets stay between %.1f M and %.1f M" % [low / 1.0e6, high / 1.0e6])
 	var poorest := 1 << 60

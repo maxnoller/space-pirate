@@ -175,7 +175,8 @@ static func _search_ware(sim: GalaxySim, ship: ShipState, job: Dictionary, ware:
 
 
 ## The station where the ship gets the most per second for a ware in its hold, or null.
-static func find_buyer(sim: GalaxySim, ship: ShipState, ware: StringName, max_jumps: int) -> StationState:
+## Stations filled above `max_fill` (deliveries under way included) are left out.
+static func find_buyer(sim: GalaxySim, ship: ShipState, ware: StringName, max_jumps: int, max_fill := 1.0) -> StationState:
 	var hostile := sim.hostile_map(ship.owner)
 	var hops := sim.hops_from(ship.sector_id)
 	var speed := float(ship.def().travel_speed)
@@ -184,6 +185,8 @@ static func find_buyer(sim: GalaxySim, ship: ShipState, ware: StringName, max_ju
 	var best_score := 0.0
 	for b: StationState in sim.buyers_of(ware):
 		if hostile[b.owner] or int(hops.get(b.sector_id, 99)) > max_jumps:
+			continue
+		if float(b.stock[ware]) + int(b.reserved_in.get(ware, 0)) > float(b.capacity[ware]) * max_fill:
 			continue
 		var price := b.price(ware)
 		var fits := mini(mini(amount, b.room(ware) - int(b.reserved_in.get(ware, 0))), int(b.funds_for(ware) / price))

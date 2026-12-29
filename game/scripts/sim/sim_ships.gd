@@ -404,7 +404,9 @@ static func _mine(sim: GalaxySim, ship: ShipState, order: Dictionary) -> void:
 			var load_ware: StringName = ware if ship.cargo.has(ware) else ship.cargo.keys()[0]
 			var buyer: StationState = sim.stations.get(order.get("station", -1))
 			if buyer == null or not buyer.buys(load_ware) or buyer.room(load_ware) <= 0:
-				buyer = SimTrade.find_buyer(sim, ship, load_ware, int(order.get("max_jumps", 3)))
+				# Faction miners wait rather than ruin the price; that leaves the market worth something to the player.
+				buyer = SimTrade.find_buyer(sim, ship, load_ware, int(order.get("max_jumps", 3)),
+					1.0 if ship.owner == GalaxySim.PLAYER else 0.65)
 			if buyer != null and buyer.id != ship.docked_at:
 				SimTrade.set_deal(sim, ship, {ware = load_ware, amount = ship.cargo[load_ware], from = -1, to = buyer.id, stage = 1, cost = 0})
 				_run_deal(sim, ship)

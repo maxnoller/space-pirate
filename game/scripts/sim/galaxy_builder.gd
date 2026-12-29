@@ -201,7 +201,8 @@ static func _fleet(sim: GalaxySim, faction: StringName) -> void:
 			continue
 		own.append(sector)
 		for field in sector.resources:
-			if field.ware == &"salvage" and faction != &"red_wake":
+			# Only the Red Wake breaks wrecks, and it has no smelter for ore.
+			if field.ware == (&"ore" if faction == &"red_wake" else &"salvage"):
 				continue
 			for i in (3 if field.ware == &"ore" else 2):
 				fields.append([sector, field.ware])
