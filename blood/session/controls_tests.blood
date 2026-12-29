@@ -1,0 +1,34 @@
+namespace session
+
+test "the mouse steers beyond the dead zone, finer near the middle" {
+    let c = Controls {}
+    c.move_mouse(math.Vec2.new(15.0, 0.0), 300.0)
+    assert c.hands(Held {}, DT).command.rotation == math.Vec3.ZERO
+    c.move_mouse(math.Vec2.new(135.0, 0.0), 300.0)
+    // Half way out: ((0.5 - 0.06) / 0.94) ^ 1.5
+    assert (c.hands(Held {}, DT).command.rotation.y - 0.320_25).abs() < 1e-4
+    c.move_mouse(math.Vec2.new(0.0, 9000.0), 300.0)
+    assert (c.stick.length() - 1.0).abs() < 1e-6
+    assert c.hands(Held {}, DT).command.rotation.x < -0.99
+    assert c.hands(Held { looks_around: true }, DT).command.rotation == math.Vec3.ZERO
+    // Without the mouse the point goes back to the middle.
+    for _ in 0..21 { let _ = c.hands(Held { has_mouse: false }, DT) }
+    assert c.stick == math.Vec2.ZERO
+}
+
+test "rolling starts and stops softly" {
+    let c = Controls {}
+    let steps: u64 = 0
+    while c.hands(Held { roll: 1.0 }, DT).command.rotation.z < 1.0 { steps += 1 }
+    assert steps == 23
+    while c.hands(Held {}, DT).command.rotation.z > 0.0 { steps += 1 }
+    assert steps == 23 + 11
+}
+
+test "the click that closes a menu does not shoot" {
+    let c = Controls {}
+    c.let_go()
+    assert !c.hands(Held { fire: true }, DT).fire
+    assert !c.hands(Held {}, DT).fire
+    assert c.hands(Held { fire: true }, DT).fire
+}

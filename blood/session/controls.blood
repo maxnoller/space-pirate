@@ -1,0 +1,89 @@
+/// From mouse, keys and gamepad to what `Session.step` takes. Reading the devices is somebody else's job.
+///
+/// The mouse is a joystick: it moves a point away from the middle of the screen, and the ship turns as long as
+/// the point is off the middle. It stays where the mouse leaves it.
+namespace session
+
+pub struct Controls {
+    /// The point, in a circle of radius 1; x right, y down.
+    pub stick: math.Vec2 = math.Vec2.ZERO
+
+    /// Share of the circle in which the ship does not turn.
+    pub deadzone: f64 = 0.06
+    /// More than 1 makes small movements finer.
+    pub curve: f64 = 1.5
+    pub pad_curve: f64 = 1.0
+    pub sensitivity: f64 = 1.0
+    /// -1 turns an axis round.
+    pub direction: math.Vec2 = math.Vec2.ONE
+    pub pad_direction: math.Vec2 = math.Vec2.ONE
+
+    roll: f64 = 0.0
+    /// The trigger was held since before the player got the controls: it does not count until it is let go.
+    blocked: bool = false
+}
+
+/// What is held down now. Axes go from -1 to 1.
+@derive(Copy)
+pub struct Held {
+    /// x: strafe right, y: up, z: forward.
+    pub translation: math.Vec3 = math.Vec3.ZERO
+    pub roll: f64 = 0.0
+    /// The gamepad's stick; x: turn right, y: nose up.
+    pub pad: math.Vec2 = math.Vec2.ZERO
+    pub boost: bool = false
+    pub fire: bool = false
+    pub fire_cannon: bool = false
+    /// The mouse looks around instead of steering.
+    pub looks_around: bool = false
+    /// The mouse belongs to the game. Otherwise the point goes back to the middle.
+    pub has_mouse: bool = true
+}
+
+/// Roll keys work up to a full roll in 0.4 s: a jerk makes people seasick. Per second.
+priv const ROLL_UP: f64 = 2.5
+priv const ROLL_DOWN: f64 = 5.0
+/// The point's way back to the middle, per second.
+priv const CENTERING: f32 = 3.0
+
+/// The mouse moved. `radius`: of the circle on the screen, in the same unit as `motion`.
+pub fn Controls.move_mouse(mut c: Controls, motion: math.Vec2, radius: f64) {
+    let stick = c.stick.add(motion.mul(c.direction).scale((c.sensitivity / radius).to_f32()))
+    c.stick = stick.scale(1.0 / stick.length().max(1.0))
+}
+
+/// The player is in a menu, docked, or has just come out of one: nothing that is held now counts.
+pub fn Controls.let_go(mut c: Controls) {
+    c.stick = math.Vec2.ZERO
+    c.roll = 0.0
+    c.blocked = true
+}
+
+/// Once per step.
+pub fn Controls.hands(mut c: Controls, held: Held, dt: f64) -> Hands {
+    let is_rising = held.roll.abs() > c.roll.abs() && held.roll * c.roll > 0.0 || c.roll.abs() < 1e-5
+    c.roll = core.move_toward(c.roll, held.roll, if is_rising { ROLL_UP } else { ROLL_DOWN } * dt)
+    if !held.fire { c.blocked = false }
+    if !held.has_mouse { c.stick = c.stick.scale((1.0 - CENTERING * dt.to_f32() / c.stick.length().max(1e-6)).max(0.0)) }
+    let turn = if held.looks_around { math.Vec2.ZERO } else { c.shaped() }
+    let pad = if held.looks_around { math.Vec2.ZERO } else { held.pad.mul(c.pad_direction) }
+    let rotation = core.vec3(
+        (bent(pad.y.to_f64(), c.pad_curve) - turn.y.to_f64()).clamp(-1.0, 1.0),
+        (bent(pad.x.to_f64(), c.pad_curve) + turn.x.to_f64()).clamp(-1.0, 1.0),
+        c.roll,
+    )
+    Hands {
+        command: flight.Command { translation: held.translation, rotation, boost: held.boost }
+        fire: held.fire && !c.blocked
+        fire_cannon: held.fire_cannon
+    }
+}
+
+/// The point after dead zone and curve, as the ship feels it.
+pub fn Controls.shaped(c: Controls) -> math.Vec2 {
+    let r = c.stick.length().to_f64()
+    if r <= c.deadzone { return math.Vec2.ZERO }
+    c.stick.scale((((r - c.deadzone) / (1.0 - c.deadzone)).pow(c.curve) / r).to_f32())
+}
+
+priv fn bent(x: f64, curve: f64) -> f64 { core.sign(x) * x.abs().pow(curve) }
