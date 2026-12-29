@@ -51,10 +51,19 @@ var _last_pos := Vector3.ZERO
 var _tick := 0
 var _setting_orders := false
 var _dock_camera_time := 0.0
+var _dock_light: OmniLight3D
 
 
 func _ready() -> void:
 	process_physics_priority = -8  # after the player's hands, before other pilots and the ships
+	# Bays may be on the night side: one work light, only while docked.
+	_dock_light = OmniLight3D.new()
+	_dock_light.name = "DockLight"
+	_dock_light.light_color = Color(1.0, 0.93, 0.82)
+	_dock_light.light_energy = 6.0
+	_dock_light.omni_attenuation = 0.6
+	_dock_light.visible = false
+	add_child(_dock_light)
 
 
 func setup(galaxy: GalaxySim) -> void:
@@ -604,14 +613,20 @@ func _process(_delta: float) -> void:
 		# A slow look at the ship from outside.
 		var out := -dock_station.docks[dock_index].basis.z
 		var size := ship.get_half_length()
-		var side := out.cross(Vector3.UP).normalized() * (1.0 if dock_index % 2 else -1.0)
+		var up := dock_station.docks[dock_index].basis.y
+		var side := out.cross(up).normalized() * (1.0 if dock_index % 2 else -1.0)
 		var sway := sin(_dock_camera_time * 0.12) * 0.25
-		var from := ship.global_position + (out * (1.0 + sway) + side * (1.35 - sway) + Vector3.UP * 0.55) * (size * 2.6 + 9.0)
-		var at := ship.global_position - out * size * 1.2
+		# Stay inside the space the asset contract keeps free in front of a bay.
+		var room := Vector2(21.0, 10.0) if dock_station.large_docks[dock_index] else Vector2(10.0, 4.5)
+		var from := ship.global_position + out * (size * 2.4 + 8.0) * (1.0 + sway) + side * room.x * (0.75 - sway) + up * room.y * 0.8
+		var at := ship.global_position - out * size * 0.4
+		_dock_light.global_position = from + up * 2.0
+		_dock_light.omni_range = size * 7.0 + 20.0
 		camera_rig.override_transform = Transform3D(Basis.looking_at(at - from), from)
 		camera_rig.override_blend_time = 1.4
 		camera_rig.override_enabled = true
-	elif camera_rig.override_enabled and camera_rig.override_blend_time > 0.0 and not is_dead:
+	_dock_light.visible = show_dock
+	if not show_dock and camera_rig.override_enabled and camera_rig.override_blend_time > 0.0 and not is_dead:
 		camera_rig.override_enabled = false
 
 
