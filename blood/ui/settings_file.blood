@@ -1,0 +1,164 @@
+/// The settings on disk: a text file a player can read and mend. It names what differs from the defaults; anything
+/// unknown or broken in it is left out, and the default holds.
+///
+///     version = 1
+///     [display]
+///     window_mode = "borderless"
+///     [bindings]
+///     boost = ["key:225", "", "pad:0", "pad:7"]
+namespace ui
+
+priv const VERSION: u64 = 1
+priv const FILE: str = "settings.toml"
+
+/// Where the game keeps its files: settings here, saved games in `saves`.
+pub fn data_folder() -> Option<str> needs { std.sys.Env } {
+    if std.sys.host_is_windows() {
+        let .Some(base) = std.sys.Env.var_non_empty("APPDATA") else { return .None }
+        return .Some(std.path.join(base, "Space Pirate"))
+    }
+    if std.sys.Env.var_non_empty("XDG_DATA_HOME") is .Some(base) && base.starts_with("/") { return .Some(std.path.join(base, "space-pirate")) }
+    let .Some(home) = std.sys.home_dir() else { return .None }
+    .Some(std.path.join(home, ".local/share/space-pirate"))
+}
+
+fn Setting.written(k: Setting, value: f64) -> str {
+    let d = DEFS[k.tag()]
+    match d.kind {
+        .Switch => if value != 0.0 { "true" } else { "false" }
+        .Range => if d.unit == .Tenths { tenths(value) } else { "${value.to_i64()}" }
+        .Choice => "\"${d.picks[value.to_u64()].code}\""
+        .Monitor => "${value.to_i64() + 1}"
+        .Size => { let (w, h) = size_of(value); "\"${w}x${h}\"" }
+    }
+}
+
+/// The value a line of the file means, if it means one.
+fn Setting.meant(k: Setting, text: str) -> Option<f64> {
+    let d = DEFS[k.tag()]
+    match d.kind {
+        .Switch => if text == "true" { .Some(1.0) } else if text == "false" { .Some(0.0) } else { .None }
+        .Range => number(text)
+        .Monitor => if number(text) is .Some(n) { .Some(n - 1.0) } else { .None }
+        .Choice => {
+            let code = unquoted(text)
+            if code != "" { for i in 0..d.count() { if d.picks[i].code == code { return .Some(i.to_f64()) } } }
+            .None
+        }
+        .Size => {
+            let parts = unquoted(text).split("x")
+            if parts.len() != 2 { return .None }
+            let (w, h) = (std.num.parse_u32(parts[0]) ?? 0, std.num.parse_u32(parts[1]) ?? 0)
+            if w == 0 || w > 16384 || h == 0 || h > 9999 { .None } else { .Some(w.to_f64() * 10000.0 + h.to_f64()) }
+        }
+    }
+}
+
+priv fn number(text: str) -> Option<f64> {
+    let n = std.num.parse_f64(text) ?? std.f64.NAN
+    if std.f64.is_finite(n) { .Some(n) } else { .None }
+}
+
+priv fn unquoted(text: str) -> str {
+    let t = text.trim()
+    if t.len() >= 2 && t.starts_with("\"") && t.ends_with("\"") { t[1..t.len() - 1].clone() } else { t }
+}
+
+pub fn Settings.to_text(s: Settings, a: engine.Actions) -> str {
+    let out = "# Space Pirate settings. Only what differs from the defaults is here; delete a line to get the default back.\nversion = $VERSION\n"
+    for page in SETTING_PAGES {
+        let lines = ""
+        for d in DEFS {
+            if d.page != page { continue }
+            // While a risky change waits for its confirmation, the file keeps the old value.
+            let v = s.get(d.setting)
+            for (k, old) in s.trial { if k == d.setting { v = old } }
+            if v != d.usual { lines.push("${d.code} = ${d.setting.written(v)}\n") }
+        }
+        if page == .Bindings {
+            for action in a.list {
+                if action.slots == action.defaults { continue }
+                let codes = std.text.join(["\"${x.code()}\"" for x in action.slots], ", ")
+                lines.push("${action.name} = [$codes]\n")
+            }
+        }
+        if lines != "" { out.push("\n[${page.code()}]\n$lines") }
+    }
+    out
+}
+
+/// Takes over what the text says. Returns how many of its lines made no sense.
+pub fn Settings.read_text(mut s: Settings, mut a: engine.Actions, text: str) -> u64 {
+    let page: Option<SettingPage> = .None
+    let bad: u64 = 0
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line == "" || line.starts_with("#") { continue }
+        if line.starts_with("[") && line.ends_with("]") {
+            let name = line[1..line.len() - 1].clone()
+            page = .None
+            for p in SETTING_PAGES { if p.code() == name { page = .Some(p) } }
+            if page.is_none() { bad += 1 }
+            continue
+        }
+        let at = line.find("=") ?? 0
+        if at == 0 { bad += 1; continue }
+        let (name, value) = (line[0..at].trim(), line[at + 1..line.len()].trim())
+        // A newer game's file is read as far as it is understood. Changes of meaning in later versions go here.
+        let .Some(p) = page else { if name != "version" { bad += 1 }; continue }
+        if p == .Bindings { if !read_binding(mut a, name, value) { bad += 1 }; continue }
+        let understood = false
+        for d in DEFS {
+            if d.page != p || d.code != name { continue }
+            if d.setting.meant(value) is .Some(v) { s.values[d.setting.tag()] = d.setting.fitting(v); understood = true }
+        }
+        if !understood { bad += 1 }
+    }
+    // The file may name a preset that its options contradict.
+    s.values[Setting.Preset.tag()] = s.matching_preset()
+    bad
+}
+
+/// `["key:26", "", "axis:1:-", ""]`
+priv fn read_binding(mut a: engine.Actions, name: str, value: str) -> bool {
+    let .Some(id) = a.find(name) else { return false }
+    if !value.starts_with("[") || !value.ends_with("]") { return false }
+    let inside = value[1..value.len() - 1].clone()
+    let parts = inside.split(",")
+    if parts.len() != engine.SLOTS { return false }
+    let slots = a.list[id].defaults
+    for i in 0..parts.len() {
+        let .Some(source) = engine.Source.from_code(unquoted(parts[i])) else { return false }
+        // The first two are for keyboard and mouse, the others for the gamepad.
+        if source != .None && is_pad(source) != (i >= 2) { return false }
+        slots[i] = source
+    }
+    a.list[id].slots = slots
+    keep_a_way_out(mut a)
+    true
+}
+
+pub fn is_pad(s: engine.Source) -> bool { s is .Pad(_) || s is .Axis { .. } }
+
+/// The pause menu always has a key: without one there would be no way back to these settings.
+pub fn keep_a_way_out(mut a: engine.Actions) {
+    let .Some(id) = a.find("pause_menu") else { return }
+    if a.list[id].slots[0] == .None && a.list[id].slots[1] == .None { a.list[id].slots[0] = a.list[id].defaults[0] }
+}
+
+/// Reads the file, if there is one, and wants everything applied.
+pub fn Settings.load(mut s: Settings, mut a: engine.Actions, folder: str) needs { std.sys.Fs } {
+    // Unreadable is like not there: the defaults hold.
+    let text = std.sys.Fs.read_text(std.path.join(folder, FILE)) ?? ""
+    let _ = s.read_text(mut a, text)
+    s.dirty = false
+    s.announce()
+}
+
+/// Writes the file if anything changed. `Fs.write` replaces it as a whole: a crash leaves the old one.
+pub fn Settings.save(mut s: Settings, a: engine.Actions, folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !s.dirty { return }
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.Fs.write(std.path.join(folder, FILE), std.bytes.of_str(s.to_text(a)))?
+    s.dirty = false
+}
