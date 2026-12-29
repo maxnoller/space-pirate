@@ -48,6 +48,23 @@ pub fn slerp(a: math.Vec3, b: math.Vec3, t: f32) -> math.Vec3 {
     rotated(a, divide(axis, axis_sq.sqrt()), angle * t).scale(to_length / a_length)
 }
 
+/// The angle between two directions, 0..=π.
+pub fn angle_between(a: math.Vec3, b: math.Vec3) -> f32 { std.f32.atan2(length(a.cross(b)), a.dot(b)) }
+
+/// The point nearest to `p` on the way from `a` to `b`.
+pub fn closest_on_segment(p: math.Vec3, a: math.Vec3, b: math.Vec3) -> math.Vec3 {
+    let way = b.sub(a)
+    let square = way.length_sq()
+    if square < 1.0e-20 { return a }
+    let share = way.dot(p.sub(a)) / square
+    if share <= 0.0 { a } else if share >= 1.0 { b } else { a.add(way.scale(share)) }
+}
+
+/// The same point but for rounding: Godot's `Vector3.is_equal_approx`.
+pub fn is_near(a: math.Vec3, b: math.Vec3) -> bool { near(a.x, b.x) && near(a.y, b.y) && near(a.z, b.z) }
+
+priv fn near(a: f32, b: f32) -> bool { a == b || (a - b).abs() < 1.0e-5 * a.abs().max(1.0) }
+
 /// `axis` has length 1.
 pub fn rotated(v: math.Vec3, axis: math.Vec3, angle: f32) -> math.Vec3 { rotation(axis, angle).mul_vec3(v) }
 
@@ -122,6 +139,14 @@ pub fn turned(rotation: math.Quat, turn: math.Vec3) -> math.Quat {
     }
     let l = ((q.x * q.x + q.y * q.y) + (q.z * q.z + q.w * q.w)).sqrt()
     math.Quat { x: q.x / l, y: q.y / l, z: q.z / l, w: q.w / l }
+}
+
+/// Where a body is after moving by `way` and turning by `turn` around `center`, a point in its own frame.
+/// The steps are Jolt's too.
+pub fn moved(position: math.Vec3, rotation: math.Quat, center: math.Vec3, way: math.Vec3, turn: math.Vec3) -> (math.Vec3, math.Quat) {
+    let pivot = position.add(basis_of(rotation).mul_vec3(center)).add(way)
+    let after = turned(rotation, turn)
+    (pivot.sub(basis_of(after).mul_vec3(center)), after)
 }
 
 /// The rotation whose forward, -Z, points along `way`, as Godot's

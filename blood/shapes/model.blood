@@ -1,0 +1,169 @@
+namespace shapes
+
+/// The skeleton of a model file.
+@derive(Eq)
+pub struct Model {
+    /// The file's name without its end, such as `trade_hub`.
+    pub name: str
+    /// The corners of a box around everything one can see from outside.
+    pub low: math.Vec3
+    pub high: math.Vec3
+    /// Parents come before their children.
+    pub nodes: Vec<Node>
+    pub parts: Vec<Part>
+}
+
+/// A named place in a model. The names are those of `docs/asset-contract.md`.
+@derive(Eq)
+pub struct Node {
+    pub name: str
+    /// Position and rotation are given in the parent's frame, or the model's.
+    pub parent: Option<u32> = .None
+    pub position: math.Vec3
+    pub rotation: math.Quat
+    /// In metres, if the modeller gave one: of an engine's nozzle or a gate's opening.
+    pub radius: Option<f32> = .None
+    /// Of a lamp; else empty.
+    pub color: str = ""
+}
+
+/// The corners of a convex solid, in the frame of the node that carries it.
+@derive(Eq)
+pub struct Part {
+    pub node: Option<u32> = .None
+    pub points: Vec<math.Vec3>
+}
+
+/// The first node of that name.
+pub fn Model.find(m: Model, name: str) -> Option<u64> { m.nodes.find_index({ node => node.name == name }) }
+
+/// All nodes whose names start like that, in the order of the model.
+pub fn Model.all(m: Model, start: str) -> Vec<u64> {
+    [i for i in 0..m.nodes.len() if m.nodes[i].name.starts_with(start)]
+}
+
+/// Where a node is in the model's frame.
+pub fn Model.place(m: Model, node: u64) -> core.Pose {
+    let n = m.nodes[node]
+    let own = core.Pose.new(n.position, n.rotation)
+    if n.parent is .Some(parent) { m.place(parent.to_u64()).then(own) } else { own }
+}
+
+/// Whether a node is another one or somewhere below it.
+pub fn Model.is_under(m: Model, node: u64, other: u64) -> bool {
+    if node == other { return true }
+    if m.nodes[node].parent is .Some(parent) { m.is_under(parent.to_u64(), other) } else { false }
+}
+
+priv const MAGIC: u32 = 0x53504853
+priv const NONE: u32 = 0xFFFF_FFFF
+
+/// The file is not one of ours, or broken.
+@derive(Show)
+pub struct Malformed { pub what: str }
+
+/// Little endian. The magic number and the number of models; then for each its name, `low`, `high`, the nodes
+/// and the parts. Lists and texts start with their length, `NONE` stands for no parent, 0 for no radius.
+pub fn write(models: [Model]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u32_le(MAGIC)
+    out.push_u32_le(models.len().to_u32())
+    for m in models {
+        put_text(mut out, m.name)
+        put_vec3(mut out, m.low)
+        put_vec3(mut out, m.high)
+        out.push_u32_le(m.nodes.len().to_u32())
+        for node in m.nodes {
+            put_text(mut out, node.name)
+            out.push_u32_le(node.parent ?? NONE)
+            put_vec3(mut out, node.position)
+            for x in [node.rotation.x, node.rotation.y, node.rotation.z, node.rotation.w] { put_f32(mut out, x) }
+            put_f32(mut out, node.radius ?? 0.0)
+            put_text(mut out, node.color)
+        }
+        out.push_u32_le(m.parts.len().to_u32())
+        for part in m.parts {
+            out.push_u32_le(part.node ?? NONE)
+            out.push_u32_le(part.points.len().to_u32())
+            for p in part.points { put_vec3(mut out, p) }
+        }
+    }
+    out
+}
+
+pub fn read(bytes: [u8]) -> Vec<Model> fails { Malformed } {
+    let r = Reader { at: 0 }
+    if r.u32(bytes)? != MAGIC { fail Malformed { what: "not a file with shapes" } }
+    let out: Vec<Model> = []
+    for _ in 0..r.u32(bytes)? {
+        let name = r.text(bytes)?
+        let low = r.vec3(bytes)?
+        let high = r.vec3(bytes)?
+        let nodes: Vec<Node> = []
+        for _ in 0..r.u32(bytes)? {
+            let name = r.text(bytes)?
+            let parent = r.option(bytes)?
+            let position = r.vec3(bytes)?
+            let turn = r.vec3(bytes)?
+            let rotation = math.Quat { x: turn.x, y: turn.y, z: turn.z, w: r.f32(bytes)? }
+            let radius = r.f32(bytes)?
+            if parent is .Some(p) {
+                if p.to_u64() >= nodes.len() { fail Malformed { what: "$name comes before its parent" } }
+            }
+            nodes.push(Node { name, parent, position, rotation, radius: if radius > 0.0 { .Some(radius) } else { .None }, color: r.text(bytes)? })
+        }
+        let parts: Vec<Part> = []
+        for _ in 0..r.u32(bytes)? {
+            let node = r.option(bytes)?
+            let points: Vec<math.Vec3> = []
+            for _ in 0..r.u32(bytes)? { points.push(r.vec3(bytes)?) }
+            parts.push(Part { node, points })
+        }
+        out.push(Model { name, low, high, nodes, parts })
+    }
+    if r.at != bytes.len() { fail Malformed { what: "more bytes than expected" } }
+    out
+}
+
+priv fn put_f32(mut out: Vec<u8>, x: f32) { out.push_u32_le(x.to_bits()) }
+
+priv fn put_vec3(mut out: Vec<u8>, v: math.Vec3) {
+    put_f32(mut out, v.x)
+    put_f32(mut out, v.y)
+    put_f32(mut out, v.z)
+}
+
+priv fn put_text(mut out: Vec<u8>, text: str) {
+    out.push_u32_le(text.len().to_u32())
+    out.push_bytes(std.bytes.of_str(text))
+}
+
+@derive(Copy)
+priv struct Reader { at: u64 }
+
+/// Where the next `n` bytes start.
+priv fn Reader.take(mut r: Reader, bytes: [u8], n: u64) -> u64 fails { Malformed } {
+    if n > bytes.len() - r.at { fail Malformed { what: "the file ends too early" } }
+    r.at += n
+    r.at - n
+}
+
+priv fn Reader.u32(mut r: Reader, bytes: [u8]) -> u32 fails { Malformed } { std.bytes.load_u32_le(bytes, r.take(bytes, 4)?) }
+priv fn Reader.f32(mut r: Reader, bytes: [u8]) -> f32 fails { Malformed } { std.f32.from_bits(r.u32(bytes)?) }
+
+priv fn Reader.option(mut r: Reader, bytes: [u8]) -> Option<u32> fails { Malformed } {
+    let x = r.u32(bytes)?
+    if x == NONE { .None } else { .Some(x) }
+}
+
+priv fn Reader.vec3(mut r: Reader, bytes: [u8]) -> math.Vec3 fails { Malformed } {
+    let x = r.f32(bytes)?
+    let y = r.f32(bytes)?
+    math.Vec3 { x, y, z: r.f32(bytes)? }
+}
+
+priv fn Reader.text(mut r: Reader, bytes: [u8]) -> str fails { Malformed } {
+    let n = r.u32(bytes)?.to_u64()
+    let at = r.take(bytes, n)?
+    std.text.from_utf8_lossy(bytes[at..at + n])
+}

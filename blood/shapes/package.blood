@@ -1,0 +1,7 @@
+/// What the game has to know about its models besides their pictures: what is solid, where the guns, engines,
+/// ports and lamps are. Pure; the file is written by `bake`.
+Package {
+    name: "shapes"
+    deps: [Dep { name: "core" }, Dep { name: "data" }, Dep { name: "collide" }, Dep { name: "math", source: .Blood }]
+    test_deps: [Dep { name: "parity", caps: [.Env, .Fs, .Stdio] }]
+}

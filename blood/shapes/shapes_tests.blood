@@ -1,0 +1,73 @@
+namespace shapes
+
+test "models survive being written and read" {
+    provide { std.sys.Host } {
+        let bytes = std.sys.Fs.read("parity/data/shapes.bin")?
+        let models = read(bytes)?
+        assert models.len() == 12
+        assert write(models) == bytes
+        assert (read(bytes[..1000]) catch { Malformed { .. } => [] }).is_empty()
+    }
+}
+
+test "every ship class has a hull, guns and engines" {
+    provide { std.sys.Host } {
+        let library = Library.open(std.sys.Fs.read("parity/data/shapes.bin")?)?
+        for class in data.SHIP_CLASSES {
+            let ship = library.ships[class.tag()]
+            assert ship.half_length() > 3.0
+            assert ship.solid.radius.to_f64() > ship.half_length() * 0.9
+            assert ship.muzzles.len() >= 1
+            assert ship.nozzles.len() >= 1
+            // Rounds leave ahead of the middle, engines are behind it.
+            assert ship.nozzles[0].position.z > ship.low.z * 0.5
+            assert ship.eye.z > ship.low.z && ship.eye.z < ship.high.z
+            // The solid parts are a little larger than what one sees.
+            for hull in ship.solid.hulls {
+                for p in hull.points {
+                    assert p.x > ship.low.x - 0.4 * ship.scale && p.x < ship.high.x + 0.4 * ship.scale
+                    assert p.z > ship.low.z - 0.4 * ship.scale && p.z < ship.high.z + 0.4 * ship.scale
+                }
+            }
+        }
+        let bastion = library.ships[data.ShipClass.Bastion.tag()]
+        assert bastion.turrets.len() == 3
+        assert bastion.muzzles.len() == 6
+        // The third one hangs upside down.
+        assert bastion.turrets[2].place.basis.y_axis.y < -0.99
+        let marlin = library.ships[data.ShipClass.Marlin.tag()]
+        assert marlin.wing_muzzles.len() == 2
+        assert marlin.wing_muzzles[0].place.position.x == -marlin.wing_muzzles[1].place.position.x
+    }
+}
+
+test "ships fit into every dock, and the gate is open" {
+    provide { std.sys.Host } {
+        let library = Library.open(std.sys.Fs.read("parity/data/shapes.bin")?)?
+        assert library.stations.len() == 6
+        for station in library.stations {
+            assert station.docks.len() >= 3
+            assert station.docks.any({ dock => dock.large })
+            for dock in station.docks {
+                let pose = core.Pose.new(dock.position, dock.rotation)
+                let size: f32 = if dock.large { 2.0 } else { 1.0 }
+                for corner in [(0.0f32, 0.0f32), (12.0, 6.0), (-12.0, 6.0), (12.0, -6.0), (-12.0, -6.0)] {
+                    let start = math.Vec3 { x: corner.0 * size, y: corner.1 * size, z: 13.0 * size }
+                    let way = math.Vec3 { x: 0.0, y: 0.0, z: -250.0 * size }
+                    let from = pose.point(start)
+                    assert station.solid.cut(from, pose.direction(way), .Hits) is .None
+                    for wheel in station.wheels {
+                        let .Some(solid) = wheel.solid else { continue }
+                        let place = core.Pose.new(wheel.position, wheel.rotation)
+                        assert solid.cut(place.local_point(from), place.local_direction(pose.direction(way)), .Hits) is .None
+                    }
+                }
+            }
+        }
+        let gate = library.gate
+        assert gate.opening == 125.0
+        let through = math.Vec3 { x: 0.0, y: 0.0, z: -400.0 }
+        assert gate.solid.cut(math.Vec3 { x: 120.0, y: 0.0, z: 200.0 }, through, .Hits) is .None
+        assert gate.solid.cut(math.Vec3 { x: 140.0, y: 0.0, z: 200.0 }, through, .Hits) is .Some(_)
+    }
+}

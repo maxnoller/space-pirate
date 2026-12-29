@@ -1,0 +1,93 @@
+/// The part of the models that the game itself needs: named nodes, solid parts and size.
+namespace bake
+
+/// The models the game has shapes for, below the assets folder.
+pub const MODELS: [str; 12] = [
+    "ships/marlin/marlin", "ships/mule/mule", "ships/burrow/burrow", "ships/jackal/jackal", "ships/warden/warden",
+    "stations/factory", "stations/farm", "stations/refinery", "stations/shipyard", "stations/solar_plant",
+    "stations/trade_hub", "stations/gate",
+]
+
+pub fn read_shapes(assets: str) -> Vec<shapes.Model> needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError } {
+    let out: Vec<shapes.Model> = []
+    for path in MODELS { out.push(read_shape(std.sys.Fs.read("$assets/$path.glb")?, std.path.file_name(path) ?? path)?) }
+    out
+}
+
+priv fn read_shape(bytes: [u8], name: str) -> shapes.Model fails { std.json.Bad } {
+    let json_size = u32_at(bytes, 12).to_u64()
+    let json = std.json.Cursor.new(bytes[20..20 + json_size])
+    let scene = Scene { json, bytes, binary: 20 + json_size + 8, nodes: elements(json, "nodes")? }
+    let out = shapes.Model {
+        name: name.clone()
+        low: math.Vec3.splat(std.f32.INFINITY)
+        high: math.Vec3.splat(-std.f32.INFINITY)
+        nodes: []
+        parts: []
+    }
+    for i in elements(json.field("scenes")?.index(0)?, "nodes")? { scene.walk(i.as_u64()?, .None, math.Mat4.IDENTITY, mut out)? }
+    out
+}
+
+priv struct Scene {
+    json: std.json.Cursor
+    bytes: view [u8]
+    /// Where the binary part of the file starts.
+    binary: u64
+    nodes: Vec<std.json.Cursor>
+}
+
+/// Notes a node and everything below it. `frame` is where its parent is in the model.
+priv fn Scene.walk(s: Scene, i: u64, parent: Option<u32>, frame: math.Mat4, mut out: shapes.Model) fails { std.json.Bad } {
+    let node = s.nodes[i]
+    let name = node.str_or("name", "")?
+    let place = local_matrix(node)?
+    let mesh = node.opt_u64("mesh")?
+    if name.starts_with("Col_") {
+        let points: Vec<math.Vec3> = []
+        for p in s.points(mesh ?? 0)? {
+            // Corners are there once per side.
+            let q = place.transform_point3(p)
+            if !points.any({ known => known.distance(q) < 0.0005 }) { points.push(q) }
+        }
+        out.parts.push(shapes.Part { node: parent, points })
+        return
+    }
+    let world = frame.mul(place)
+    // The inside of the cockpit cannot be seen from outside.
+    if mesh is .Some(m) && name != "Cockpit" {
+        for p in s.points(m)? {
+            let q = world.transform_point3(p)
+            out.low = out.low.min(q)
+            out.high = out.high.max(q)
+        }
+    }
+    let empty = std.json.Cursor.new("{}")
+    let extras = node.opt_field("extras")? ?? empty
+    let t = floats(node, "translation", [0.0, 0.0, 0.0])?
+    let r = floats(node, "rotation", [0.0, 0.0, 0.0, 1.0])?
+    let radius = extras.f64_or("radius", 0.0)?.to_f32()
+    let own = out.nodes.len().to_u32()
+    out.nodes.push(shapes.Node {
+        name: name.clone()
+        position: math.Vec3 { x: t[0], y: t[1], z: t[2] }
+        rotation: math.Quat { x: r[0], y: r[1], z: r[2], w: r[3] }
+        radius: if radius > 0.0 { .Some(radius) } else { .None }
+        color: extras.str_or("color", "")?
+        parent
+    })
+    for child in elements(node, "children")? { s.walk(child.as_u64()?, .Some(own), world, mut out)? }
+}
+
+/// All corners of a mesh.
+priv fn Scene.points(s: Scene, mesh: u64) -> Vec<math.Vec3> fails { std.json.Bad } {
+    let out: Vec<math.Vec3> = []
+    for prim in elements(s.json.field("meshes")?.index(mesh)?, "primitives")? {
+        let at = accessor(s.json, prim.field("attributes")?.field("POSITION")?.as_u64()?, s.binary)?
+        for i in 0..at.count {
+            let q = at.at + i * 12
+            out.push(math.Vec3 { x: f32_at(s.bytes, q), y: f32_at(s.bytes, q + 4), z: f32_at(s.bytes, q + 8) })
+        }
+    }
+    out
+}

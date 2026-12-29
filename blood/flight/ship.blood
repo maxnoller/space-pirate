@@ -138,9 +138,9 @@ pub fn Ship.steer(mut ship: Ship, command: Command, dt: f64, mut events: Vec<Eve
 /// Moves the ship by its velocity and spin.
 pub fn Ship.drift(mut ship: Ship, dt: f64) {
     let step = dt.to_f32()
-    let pivot = ship.position.add(ship.basis().mul_vec3(ship.center_of_mass)).add(ship.velocity.scale(step))
-    ship.rotation = core.turned(ship.rotation, ship.spin.scale(step))
-    ship.position = pivot.sub(ship.basis().mul_vec3(ship.center_of_mass))
+    let (position, rotation) = core.moved(ship.position, ship.rotation, ship.center_of_mass, ship.velocity.scale(step), ship.spin.scale(step))
+    ship.position = position
+    ship.rotation = rotation
 }
 
 /// The hull hit something: these are the velocities after the impact.

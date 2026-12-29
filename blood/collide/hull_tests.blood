@@ -1,0 +1,83 @@
+namespace collide
+
+test "a hull is around its points and has no more planes than sides" {
+    let box = Hull.box(math.Vec3 { x: 2.0, y: 4.0, z: 6.0 }, math.Vec3 { x: 10.0, y: 0.0, z: 0.0 })
+    assert box.points.len() == 8
+    assert box.planes.len() == 6
+    assert box.edges.len() == 3
+    assert (box.volume - 48.0).abs() < 1.0e-9
+    assert core.distance(box.centroid, math.Vec3 { x: 10.0, y: 0.0, z: 0.0 }) < 1.0e-5
+    assert (box.radius - core.length(math.Vec3 { x: 1.0, y: 2.0, z: 3.0 })).abs() < 1.0e-5
+
+    let ball = Hull.ball(2.4)
+    assert ball.points.len() == 162
+    assert ball.planes.len() == 320
+    assert ball.volume < 57.91 && ball.volume > 55.0
+}
+
+test "points inside and in a flat side are no corners" {
+    let points = Hull.box(math.Vec3.splat(2.0), math.Vec3.ZERO).points
+    points.push(math.Vec3 { x: 0.3, y: 0.2, z: -0.1 })
+    points.push(math.Vec3 { x: 1.0, y: 0.2, z: -0.1 })
+    points.push(math.Vec3 { x: 1.0, y: 1.0, z: 0.5 })
+    let hull = Hull.around(points)
+    assert hull.points.len() == 8
+    assert hull.planes.len() == 6
+}
+
+test "random hulls contain their points, and every corner touches three planes" {
+    let rng = core.Rng.new(8)
+    for _ in 0..200 {
+        let points: Vec<math.Vec3> = []
+        for _ in 0..rng.randi_range(4, 60) { points.push(some_point(mut rng, 20.0)) }
+        let hull = Hull.around(points)
+        for p in points {
+            for plane in hull.planes { assert plane.normal.dot(p) <= plane.distance + 1.0e-4 }
+        }
+        for corner in hull.points {
+            assert hull.planes.count({ plane => plane.normal.dot(corner) > plane.distance - 0.01 }) >= 3
+        }
+    }
+}
+
+test "rays stop where walking along them does" {
+    let rng = core.Rng.new(9)
+    let hits: u64 = 0
+    for _ in 0..400 {
+        let hull = some_hull(mut rng, 10.0)
+        let from = some_point(mut rng, 16.0)
+        let way = some_point(mut rng, 30.0)
+        let starts_inside = hull.above(from) <= 0.0
+        // The first of 3000 steps that is on the other side of the surface.
+        let first: Option<u64> = .None
+        for i in 0u64..=3000 {
+            if (hull.above(from.add(way.scale(i.to_f32() / 3000.0))) <= 0.0) != starts_inside {
+                first = .Some(i)
+                break
+            }
+        }
+        let cut = hull.cut(from, way, .Leaves)
+        match (first, cut) {
+            (.Some(i), .Some(c)) => {
+                hits += 1
+                assert (c.share * 3000.0 - i.to_f32()).abs() < 1.1
+                assert (core.length(c.normal) - 1.0).abs() < 1.0e-5
+                assert c.normal.dot(way) < 0.0
+                assert hull.above(from.add(way.scale(c.share))).abs() < 1.0e-3
+            }
+            (.None, .None) => {}
+            // Walking may step over a corner.
+            (.None, .Some(c)) => assert hull.above(from.add(way.scale(c.share + 1.0 / 3000.0))) > -0.02
+            (.Some(_), .None) => assert false
+        }
+        if hull.cut(from, way, .Hits) is .Some(c) {
+            if starts_inside {
+                assert c.share == 0.0
+                assert c.normal.length_sq() == 0.0
+            }
+        } else {
+            assert !starts_inside && cut is .None
+        }
+    }
+    assert hits > 50
+}

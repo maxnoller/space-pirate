@@ -1,0 +1,122 @@
+namespace collide
+
+priv const DT: f64 = 1.0 / 60.0
+
+/// A body of 1 kg/dm³ that can be pushed.
+priv fn Space.drop(mut s: Space, move hull: Hull, position: math.Vec3, velocity: math.Vec3) -> u32 {
+    let size = hull.radius
+    let mass = (hull.volume * 1000.0).to_f32()
+    let solid = s.add_solid(Solid.new([move hull]))
+    s.add(Body {
+        of: .Rock(solid)
+        center_of_mass: s.solids[solid].center_of_mass
+        inverse_inertia: math.Vec3.splat(1.0 / (mass * size * size * 0.3))
+        inverse_mass: 1.0 / mass
+        friction: 0.3
+        bounce: 0.3
+        solid, position, velocity
+    })
+}
+
+/// A wall 1 m thick in the plane z = 0.
+priv fn walled() -> Space {
+    let s = Space {}
+    let wall = s.add_solid(Solid.new([Hull.box(math.Vec3 { x: 200.0, y: 200.0, z: 1.0 }, math.Vec3.ZERO)]))
+    let _ = s.add(Body { of: .Station(0), solid: wall, position: math.Vec3.ZERO })
+    s
+}
+
+test "nothing passes a wall, however fast, and a third of the speed comes back" {
+    for speed in [3.0f32, 40.0, 220.0, 700.0, 3000.0] {
+        let s = walled()
+        let box = Hull.box(math.Vec3 { x: 3.0, y: 2.0, z: 4.0 }, math.Vec3.ZERO)
+        let ship = s.drop(box, math.Vec3 { x: 5.0, y: 0.0, z: 60.0 }, math.Vec3 { x: 0.0, y: 0.0, z: -speed })
+        for _ in 0..(60.0 / speed * 60.0).to_u64() + 5 { s.step(DT) }
+        let b = s.bodies[ship]
+        assert (b.velocity.z - speed * 0.3).abs() < speed * 0.01
+        assert b.position.z > 2.4
+        assert core.length(b.spin) < 0.05
+    }
+}
+
+test "a slow push against a wall comes to rest" {
+    let s = walled()
+    let ship = s.drop(Hull.box(math.Vec3.splat(2.0), math.Vec3.ZERO), math.Vec3 { x: 0.0, y: 0.0, z: 2.0 }, math.Vec3.ZERO)
+    for _ in 0..600 {
+        s.bodies[ship].velocity.z -= 0.3
+        s.step(DT)
+    }
+    assert core.length(s.bodies[ship].velocity) < 0.01
+    assert (s.bodies[ship].position.z - 1.5).abs() < 0.02
+}
+
+test "a corner that hits makes a body turn, and friction slows what slides" {
+    let s = walled()
+    let long = Hull.box(math.Vec3 { x: 20.0, y: 2.0, z: 2.0 }, math.Vec3.ZERO)
+    let ship = s.drop(long, math.Vec3 { x: 0.0, y: 0.0, z: 12.0 }, math.Vec3 { x: 50.0, y: 0.0, z: -20.0 })
+    s.place(ship, s.bodies[ship].position, core.turned(math.Quat.IDENTITY, math.Vec3 { x: 0.0, y: 0.5, z: 0.0 }))
+    for _ in 0..25 { s.step(DT) }
+    let b = s.bodies[ship]
+    // Its right end was the lower one.
+    assert b.spin.y < -0.5
+    assert b.velocity.x < 49.0
+    assert b.position.z > 0.0
+}
+
+/// Sum of mass times velocity, and of the energy, of everything that can move.
+priv fn Space.motion(s: Space) -> (math.Vec3, f64) {
+    let sum = math.Vec3.ZERO
+    let energy: f64 = 0.0
+    for b in s.bodies {
+        if b.inverse_mass == 0.0 { continue }
+        sum = sum.add(core.divide(b.velocity, b.inverse_mass))
+        energy += (b.velocity.length_sq() / b.inverse_mass + b.spin.length_sq() / b.inverse_inertia.x).to_f64() / 2.0
+    }
+    (sum, energy)
+}
+
+test "a swarm of lumps keeps its momentum, gains no energy and never overlaps" {
+    let rng = core.Rng.new(6)
+    let s = Space {}
+    for _ in 0..30 {
+        let position = some_point(mut rng, 40.0)
+        // Towards the middle.
+        let velocity = position.scale(-0.8).add(some_point(mut rng, 5.0))
+        let i = s.drop(some_hull(mut rng, 5.0), position, velocity)
+        // Some overlap at the start.
+        if s.ray(position, position.add(math.Vec3 { x: 0.1, y: 0.0, z: 0.0 }), .Some(i), .Hits) is .Some(_) { s.remove(i) }
+    }
+    for _ in 0..30 { s.step(1.0e-9) }
+    let (before, energy) = s.motion()
+    let slowest = energy
+    for _ in 0..180 {
+        s.step(DT)
+        let (_, now) = s.motion()
+        assert now < slowest * 1.001
+        slowest = now
+    }
+    let (after, last) = s.motion()
+    assert core.distance(before, after) < core.length(before).max(1.0e5) * 1.0e-3
+    assert last < energy * 0.7
+    let corners: Vec<math.Vec3> = []
+    for i in 0..s.bodies.len() {
+        for j in 0..i {
+            let (a, b) = (s.bodies[i], s.bodies[j])
+            if a.gone || b.gone { continue }
+            let touch = contact(s.solids[a.solid].hulls[0], b.pose().local(a.pose()), s.solids[b.solid].hulls[0], mut corners)
+            if touch is .Some(c) { assert c.depth < 0.1 }
+        }
+    }
+}
+
+test "a turning arm sweeps away what is in its way" {
+    let s = Space {}
+    let arm = s.add_solid(Solid.new([Hull.box(math.Vec3 { x: 100.0, y: 4.0, z: 4.0 }, math.Vec3.ZERO)]))
+    let spin = math.Vec3 { x: 0.0, y: 0.5, z: 0.0 }
+    let _ = s.add(Body { of: .Station(0), solid: arm, position: math.Vec3.ZERO, spin })
+    let ship = s.drop(Hull.box(math.Vec3.splat(2.0), math.Vec3.ZERO), math.Vec3 { x: 40.0, y: 0.0, z: -8.0 }, math.Vec3.ZERO)
+    for _ in 0..120 { s.step(DT) }
+    // The arm's end moves towards -Z at 20 m/s.
+    assert s.bodies[ship].velocity.z < -15.0
+    assert (s.bodies[0].rotation.y - (0.5f32).sin()).abs() < 1.0e-3
+}

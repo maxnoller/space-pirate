@@ -1,0 +1,80 @@
+// Kernel: Spheres.near_way measures the distance of eight spheres to a line at once.
+// Reference: collide/spheres_tests.blood#ref_near_way
+// Test: collide/spheres_tests.blood#eight spheres at once give what one at a time gives
+/// Many spheres that are asked, over and over, which of them a line passes. This sorts out almost everything
+/// before anybody looks at a hull.
+namespace collide
+
+/// Numbered from 0. The columns are a multiple of 8 long; empty places are infinitely far away.
+pub struct Spheres {
+    priv x: Vec<f32> = []
+    priv y: Vec<f32> = []
+    priv z: Vec<f32> = []
+    priv radius: Vec<f32> = []
+}
+
+/// Puts a sphere at a number, which may be a new one.
+pub fn Spheres.set(mut s: Spheres, i: u64, center: math.Vec3, radius: f32) {
+    while s.x.len() <= i {
+        for _ in 0..8 {
+            s.x.push(std.f32.INFINITY)
+            s.y.push(0.0)
+            s.z.push(0.0)
+            s.radius.push(0.0)
+        }
+    }
+    s.x[i] = center.x
+    s.y[i] = center.y
+    s.z[i] = center.z
+    s.radius[i] = radius
+}
+
+pub fn Spheres.remove(mut s: Spheres, i: u64) { s.x[i] = std.f32.INFINITY }
+
+/// How many groups of eight there are to ask.
+@inline
+pub fn Spheres.groups(s: Spheres) -> u64 { s.x.len() / 8 }
+
+/// A stretch from one point to another, with some width around it.
+pub struct Way {
+    priv from_x: simd<f32, 8>
+    priv from_y: simd<f32, 8>
+    priv from_z: simd<f32, 8>
+    priv x: simd<f32, 8>
+    priv y: simd<f32, 8>
+    priv z: simd<f32, 8>
+    /// 1 / length²
+    priv scale: simd<f32, 8>
+    priv width: simd<f32, 8>
+}
+
+pub fn Way.new(from: math.Vec3, way: math.Vec3, width: f32) -> Way {
+    let square = way.length_sq()
+    Way {
+        from_x: std.simd.f32x8.splat(from.x)
+        from_y: std.simd.f32x8.splat(from.y)
+        from_z: std.simd.f32x8.splat(from.z)
+        x: std.simd.f32x8.splat(way.x)
+        y: std.simd.f32x8.splat(way.y)
+        z: std.simd.f32x8.splat(way.z)
+        scale: std.simd.f32x8.splat(if square > 0.0 { 1.0 / square } else { 0.0 })
+        width: std.simd.f32x8.splat(width)
+    }
+}
+
+/// Which spheres of a group come within the width of the way: bit `k` stands for sphere `group * 8 + k`.
+@inline
+pub fn Spheres.near_way(s: Spheres, group: u64, way: Way) -> u32 {
+    let at = group * 8
+    let x = std.simd.f32x8.load_slice(s.x, at) - way.from_x
+    let y = std.simd.f32x8.load_slice(s.y, at) - way.from_y
+    let z = std.simd.f32x8.load_slice(s.z, at) - way.from_z
+    let zero = std.simd.f32x8.splat(0.0)
+    let one = std.simd.f32x8.splat(1.0)
+    let share = std.simd.f32x8.min(std.simd.f32x8.max((x * way.x + y * way.y + z * way.z) * way.scale, zero), one)
+    let off_x = x - share * way.x
+    let off_y = y - share * way.y
+    let off_z = z - share * way.z
+    let reach = std.simd.f32x8.load_slice(s.radius, at) + way.width
+    std.simd.boolx8.bitmask(off_x * off_x + off_y * off_y + off_z * off_z <= reach * reach)
+}

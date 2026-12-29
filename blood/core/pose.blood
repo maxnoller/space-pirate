@@ -1,0 +1,41 @@
+/// Where something is and how it is turned: Godot's `Transform3D` without scale.
+namespace core
+
+@derive(Copy)
+pub struct Pose {
+    pub position: math.Vec3 = math.Vec3.ZERO
+    /// Columns of length 1 at right angles.
+    pub basis: math.Mat3 = math.Mat3.IDENTITY
+}
+
+pub fn Pose.new(position: math.Vec3, rotation: math.Quat) -> Pose { Pose { position, basis: basis_of(rotation) } }
+
+/// A point given in this frame, in the world.
+@inline
+pub fn Pose.point(p: Pose, v: math.Vec3) -> math.Vec3 { p.basis.mul_vec3(v).add(p.position) }
+
+/// A direction given in this frame, in the world.
+@inline
+pub fn Pose.direction(p: Pose, v: math.Vec3) -> math.Vec3 { p.basis.mul_vec3(v) }
+
+/// The inverse of `point`.
+@inline
+pub fn Pose.local_point(p: Pose, v: math.Vec3) -> math.Vec3 { to_local(p.basis, v.sub(p.position)) }
+
+/// The inverse of `direction`.
+@inline
+pub fn Pose.local_direction(p: Pose, v: math.Vec3) -> math.Vec3 { to_local(p.basis, v) }
+
+/// `inner`, a pose given in this frame, in the world.
+pub fn Pose.then(p: Pose, inner: Pose) -> Pose {
+    Pose { position: p.point(inner.position), basis: p.basis.mul(inner.basis) }
+}
+
+/// The inverse of `then`: `outer`, a pose in the world, given in this frame.
+pub fn Pose.local(p: Pose, outer: Pose) -> Pose {
+    Pose { position: p.local_point(outer.position), basis: p.basis.transpose().mul(outer.basis) }
+}
+
+/// The way the pose looks: -Z.
+@inline
+pub fn Pose.ahead(p: Pose) -> math.Vec3 { p.basis.z_axis.neg() }

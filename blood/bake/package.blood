@@ -5,6 +5,7 @@ Package {
     entry: "bake.main"
     caps: [.Env, .Fs, .Scheduler, .Stdio]
     deps: [
+        Dep { name: "shapes" },
         Dep { name: "math", source: .Blood },
         Dep { name: "image", source: .Blood },
         Dep { name: "text.font", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "5e4c59655105afcd1f4a3e4072f892e65ac4f12b", path: "pkg/text/font" } },

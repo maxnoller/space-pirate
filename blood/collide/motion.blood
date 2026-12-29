@@ -1,0 +1,208 @@
+/// Moves the bodies and keeps them from passing through each other. Nothing rests on anything in space, so this
+/// is simpler than a general physics engine: whatever sinks in is pushed back at once, and the impact is spread
+/// over all contacts of the moment.
+namespace collide
+
+/// Bodies that may touch are looked at after every stretch of this length, in metres: less than anything is thick.
+priv const STRIDE: f32 = 0.75
+priv const MOST_STEPS: f32 = 100.0
+/// Room around the bodies when looking for pairs, for how they turn.
+priv const MARGIN: f32 = 0.3
+/// Bodies may sink in this far.
+priv const SLACK: f32 = 0.005
+/// Slower impacts do not bounce, m/s.
+priv const SOFT: f32 = 1.0
+priv const ROUNDS: u64 = 8
+
+/// Two bodies that may touch during a step. The first one can be pushed.
+@derive(Copy)
+priv struct Pair { a: u32, b: u32 }
+
+priv struct Touch {
+    pair: Pair
+    contact: Contact
+    /// Where the bodies were when they touched.
+    from_a: math.Vec3
+    from_b: math.Vec3
+    /// The speed at which they should part.
+    part: f32
+    /// The impulses so far, along the normal and across it.
+    push: f32 = 0.0
+    rub: f32 = 0.0
+}
+
+/// Moves every body by its velocity and spin for `dt` seconds. Those that meet push each other away: afterwards
+/// velocity, spin and place are what the impact left.
+pub fn Space.step(mut s: Space, dt: f64) {
+    let time = dt.to_f32()
+    let pairs: Vec<Pair> = []
+    let steps = s.find_pairs(time, mut pairs)
+    let busy: Vec<bool> = Vec.filled(s.bodies.len(), false)
+    for pair in pairs {
+        busy[pair.a] = true
+        busy[pair.b] = true
+    }
+    for i in 0..busy.len() {
+        if !busy[i] { s.move_body(i.to_u32(), time) }
+    }
+    if pairs.is_empty() { return }
+    let touches: Vec<Touch> = []
+    for _ in 0..steps {
+        for i in 0..busy.len() {
+            if busy[i] { s.move_body(i.to_u32(), time / steps.to_f32()) }
+        }
+        touches.clear()
+        for pair in pairs { s.touch(pair, mut touches) }
+        s.part(mut touches)
+    }
+}
+
+priv fn Space.move_body(mut s: Space, i: u32, time: f32) {
+    let b = s.bodies[i]
+    if b.gone || b.velocity.length_sq() == 0.0 && b.spin.length_sq() == 0.0 { return }
+    let (position, rotation) = core.moved(b.position, b.rotation, b.center_of_mass, b.velocity.scale(time), b.spin.scale(time))
+    s.place(i, position, rotation)
+}
+
+/// Gives the number of steps the fastest pair needs.
+priv fn Space.find_pairs(s: Space, time: f32, mut out: Vec<Pair>) -> u64 {
+    let fastest: f32 = 0.0
+    for b in s.bodies {
+        if !b.gone { fastest = fastest.max(b.velocity.length_sq()) }
+    }
+    let longest = fastest.sqrt() * time
+    let steps: f32 = 1.0
+    for i in 0..s.bodies.len() {
+        let a = s.bodies[i]
+        if a.gone || a.inverse_mass == 0.0 { continue }
+        let solid = s.solids[a.solid]
+        let center = a.pose().point(solid.center)
+        let line = Way.new(center, a.velocity.scale(time), solid.radius + longest + MARGIN)
+        for group in 0..s.spheres.groups() {
+            let bits = s.spheres.near_way(group, line)
+            while bits != 0 {
+                let j = group * 8 + bits.trailing_zeros().to_u64()
+                bits &= bits - 1
+                let b = s.bodies[j]
+                // Two that can be pushed are found twice.
+                if j == i || b.inverse_mass > 0.0 && j < i { continue }
+                let way = a.velocity.sub(b.velocity).scale(time)
+                if s.may_meet(center, way, solid.radius + MARGIN, b) {
+                    out.push(Pair { a: i.to_u32(), b: j.to_u32() })
+                    steps = steps.max(core.length(way) / STRIDE)
+                }
+            }
+        }
+    }
+    steps.min(MOST_STEPS).ceil().to_u64()
+}
+
+/// Whether a ball on its way comes near one of the hulls of a body.
+priv fn Space.may_meet(s: Space, center: math.Vec3, way: math.Vec3, radius: f32, b: Body) -> bool {
+    let pose = b.pose()
+    let solid = s.solids[b.solid]
+    let line = Way.new(pose.local_point(center), pose.local_direction(way), radius)
+    for group in 0..solid.spheres.groups() {
+        if solid.spheres.near_way(group, line) != 0 { return true }
+    }
+    false
+}
+
+/// Notes every contact between the hulls of two bodies.
+priv fn Space.touch(mut s: Space, pair: Pair, mut out: Vec<Touch>) {
+    let a = s.bodies[pair.a]
+    let b = s.bodies[pair.b]
+    let pose = b.pose()
+    let frame = pose.local(a.pose())
+    let hulls = s.solids[b.solid]
+    for hull in s.solids[a.solid].hulls {
+        let ball = Way.new(frame.point(hull.center), math.Vec3.ZERO, hull.radius)
+        for group in 0..hulls.spheres.groups() {
+            let bits = hulls.spheres.near_way(group, ball)
+            while bits != 0 {
+                let other = hulls.hulls[group * 8 + bits.trailing_zeros().to_u64()]
+                bits &= bits - 1
+                let .Some(c) = contact(hull, frame, other, mut s.corners) else { continue }
+                let normal = pose.direction(c.normal)
+                let point = pose.point(c.point)
+                let closing = -a.velocity_at(point).sub(b.velocity_at(point)).dot(normal)
+                let bounce = (a.bounce + b.bounce).clamp(0.0, 1.0)
+                out.push(Touch {
+                    pair
+                    contact: Contact { normal, depth: c.depth, point }
+                    from_a: a.position
+                    from_b: b.position
+                    part: if closing > SOFT { closing * bounce } else { 0.0 }
+                })
+            }
+        }
+    }
+}
+
+/// Changes the velocities so that the bodies part, and takes them out of each other.
+priv fn Space.part(mut s: Space, mut touches: Vec<Touch>) {
+    for _ in 0..ROUNDS {
+        for touch in mut touches {
+            let Contact { normal, point, .. } = touch.contact
+            let Pair { a, b } = touch.pair
+            let speed = s.bodies[a].velocity_at(point).sub(s.bodies[b].velocity_at(point))
+            let more = (touch.part - speed.dot(normal)) / (s.bodies[a].give(point, normal) + s.bodies[b].give(point, normal))
+            let push = (touch.push + more).max(0.0)
+            s.push(touch.pair, normal.scale(push - touch.push), point)
+            touch.push = push
+
+            let across = speed.sub(normal.scale(speed.dot(normal)))
+            let slide = core.length(across)
+            if slide < 1.0e-4 { continue }
+            let way = core.divide(across, -slide)
+            let friction = s.bodies[a].friction.min(s.bodies[b].friction)
+            let needed = slide / (s.bodies[a].give(point, way) + s.bodies[b].give(point, way))
+            let rub = needed.min(friction * push - touch.rub)
+            if rub > 0.0 {
+                s.push(touch.pair, way.scale(rub), point)
+                touch.rub += rub
+            }
+        }
+    }
+    for touch in touches {
+        let Pair { a, b } = touch.pair
+        let normal = touch.contact.normal
+        // Another contact may have pushed them out already.
+        let out = s.bodies[a].position.sub(touch.from_a).sub(s.bodies[b].position.sub(touch.from_b)).dot(normal)
+        let sunk = touch.contact.depth - SLACK - out
+        if sunk <= 0.0 { continue }
+        let share = s.bodies[a].inverse_mass / (s.bodies[a].inverse_mass + s.bodies[b].inverse_mass)
+        s.shift(a, normal.scale(sunk * share))
+        if share < 1.0 { s.shift(b, normal.scale(-sunk * (1.0 - share))) }
+    }
+}
+
+priv fn Space.shift(mut s: Space, i: u32, by: math.Vec3) { s.place(i, s.bodies[i].position.add(by), s.bodies[i].rotation) }
+
+/// Pushes the first body of a pair, and the other one the opposite way.
+priv fn Space.push(mut s: Space, pair: Pair, impulse: math.Vec3, point: math.Vec3) {
+    s.bodies[pair.a].push(impulse, point)
+    s.bodies[pair.b].push(impulse.neg(), point)
+}
+
+/// An impulse in N s at a point in the world.
+pub fn Body.push(mut b: Body, impulse: math.Vec3, point: math.Vec3) {
+    if b.inverse_mass == 0.0 { return }
+    let pose = b.pose()
+    let arm = point.sub(pose.point(b.center_of_mass))
+    b.velocity = b.velocity.add(impulse.scale(b.inverse_mass))
+    b.spin = b.spin.add(b.turned_by(pose, arm.cross(impulse)))
+}
+
+/// The spin an angular impulse gives.
+priv fn Body.turned_by(b: Body, pose: core.Pose, impulse: math.Vec3) -> math.Vec3 {
+    pose.direction(pose.local_direction(impulse).mul(b.inverse_inertia))
+}
+
+/// How much faster along `way` a point gets for an impulse of 1 N s in that direction.
+priv fn Body.give(b: Body, point: math.Vec3, way: math.Vec3) -> f32 {
+    if b.inverse_mass == 0.0 { return 0.0 }
+    let pose = b.pose()
+    let arm = point.sub(pose.point(b.center_of_mass))
+    b.inverse_mass + way.dot(b.turned_by(pose, arm.cross(way)).cross(arm))
+}

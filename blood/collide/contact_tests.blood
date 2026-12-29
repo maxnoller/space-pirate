@@ -1,0 +1,75 @@
+namespace collide
+
+test "a box on a box is pushed up by as much as it sinks in" {
+    let floor = Hull.box(math.Vec3 { x: 100.0, y: 2.0, z: 100.0 }, math.Vec3.ZERO)
+    let block = Hull.box(math.Vec3 { x: 2.0, y: 2.0, z: 4.0 }, math.Vec3.ZERO)
+    let corners: Vec<math.Vec3> = []
+    let place = core.Pose { position: math.Vec3 { x: 20.0, y: 1.9, z: -5.0 } }
+    let .Some(c) = contact(block, place, floor, mut corners) else { assert false; return }
+    assert core.distance(c.normal, math.Vec3.Y) < 1.0e-5
+    assert (c.depth - 0.1).abs() < 1.0e-5
+    assert core.distance(c.point, math.Vec3 { x: 20.0, y: 0.9, z: -5.0 }) < 1.0e-4
+    // The other way round it is the floor that has to go down.
+    let back = core.Pose { position: place.position.neg() }
+    let .Some(d) = contact(floor, back, block, mut corners) else { assert false; return }
+    assert core.distance(d.normal, math.Vec3.NEG_Y) < 1.0e-5
+    assert core.distance(d.point, math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }) < 1.0e-4
+    assert contact(block, core.Pose { position: math.Vec3 { x: 20.0, y: 2.01, z: -5.0 } }, floor, mut corners) is .None
+}
+
+test "crossed beams touch where they cross" {
+    let beam = Hull.box(math.Vec3 { x: 100.0, y: 2.0, z: 2.0 }, math.Vec3.ZERO)
+    let corners: Vec<math.Vec3> = []
+    // Both stand on an edge, one along x and one along z.
+    let tilt = std.f32.PI / 4.0
+    let turned = core.rotation(math.Vec3.X, tilt)
+    let across = core.rotation(math.Vec3.Y, std.f32.PI / 2.0).mul(turned)
+    let lower = core.Pose { basis: turned }
+    let upper = core.Pose { position: math.Vec3 { x: 30.0, y: 2.8, z: 10.0 }, basis: across }
+    let frame = core.Pose { position: lower.local_point(upper.position), basis: lower.basis.transpose().mul(upper.basis) }
+    let .Some(c) = contact(beam, frame, beam, mut corners) else { assert false; return }
+    assert core.distance(lower.direction(c.normal), math.Vec3.Y) < 1.0e-3
+    assert (c.depth - 0.0284).abs() < 1.0e-3
+    let at = lower.point(c.point)
+    assert (at.x - 30.0).abs() < 0.1
+    assert at.z.abs() < 0.1
+}
+
+/// Hulls that overlap have a common point, hulls that do not have a plane between them.
+test "random hulls touch exactly if they have a point in common, and part when pushed" {
+    let rng = core.Rng.new(4)
+    let corners: Vec<math.Vec3> = []
+    let touching: u64 = 0
+    for _ in 0..400 {
+        let a = some_hull(mut rng, 6.0)
+        let b = some_hull(mut rng, 6.0)
+        let frame = core.Pose.new(some_point(mut rng, 10.0), some_rotation(mut rng))
+        if contact(a, frame, b, mut corners) is .Some(c) {
+            touching += 1
+            assert (core.length(c.normal) - 1.0).abs() < 1.0e-4
+            // Pushed out they are apart; pushed by a little less they still touch.
+            let apart = core.Pose { position: frame.position.add(c.normal.scale(c.depth + 0.002)), basis: frame.basis }
+            assert contact(a, apart, b, mut corners) is .None
+            let nearly = core.Pose { position: frame.position.add(c.normal.scale(c.depth * 0.9 - 0.01)), basis: frame.basis }
+            assert c.depth < 0.1 || contact(a, nearly, b, mut corners) is .Some(_)
+            // No other direction is shorter.
+            for _ in 0..50 {
+                let way = core.normalized(some_point(mut rng, 1.0))
+                let other = core.Pose { position: frame.position.add(way.scale(c.depth * 0.9 - 0.01)), basis: frame.basis }
+                assert c.depth < 0.1 || contact(a, other, b, mut corners) is .Some(_)
+            }
+            // Where they barely touch, the point is on both.
+            let barely = core.Pose { position: frame.position.add(c.normal.scale(c.depth - 0.01)), basis: frame.basis }
+            if contact(a, barely, b, mut corners) is .Some(d) {
+                assert d.depth < 0.0101
+                assert b.above(d.point).abs() < 0.03
+                assert a.above(barely.local_point(d.point)).abs() < 0.03
+            }
+        } else {
+            for p in a.points { assert b.above(frame.point(p)) > -1.0e-4 }
+            for p in b.points { assert a.above(frame.local_point(p)) > -1.0e-4 }
+        }
+    }
+    assert touching > 100
+    assert touching < 300
+}

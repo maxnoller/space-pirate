@@ -16,3 +16,12 @@ pub fn lerpf(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
 
 /// GDScript's `roundi`: halves go away from zero.
 pub fn roundi(x: f64) -> i64 { x.round().to_i64() }
+
+/// Turns the angle `from` towards `to` the shorter way round, by `step` at most.
+pub fn rotate_toward(from: f64, to: f64, step: f64) -> f64 {
+    let turn = std.f64.PI * 2.0
+    let way = (to - from) % turn
+    let difference = (2.0 * way) % turn - way
+    let size = difference.abs()
+    from + step.clamp(size - std.f64.PI, size) * (if difference >= 0.0 { 1.0 } else { -1.0 })
+}

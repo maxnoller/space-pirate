@@ -8,6 +8,7 @@ priv fn run(assets: str, font: str, out: str) needs { std.sys.Fs } fails { std.j
     let hub = read_glb("$assets/stations/trade_hub.glb", GlbOptions { merge: true })?
     std.sys.Fs.write("$out/trade_hub.pack", hub.to_bytes())?
     std.sys.Fs.write("$out/rocks.pack", make_rocks(8).to_bytes())?
+    std.sys.Fs.write("$out/shapes.bin", shapes.write(read_shapes(assets)?))?
     std.sys.Fs.write("$out/font.sdf", make_font(std.sys.Fs.read(font)?)?)?
 }
 

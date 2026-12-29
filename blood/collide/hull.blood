@@ -1,0 +1,286 @@
+namespace collide
+
+/// A convex solid, the only simple shape there is: models are cut into them.
+pub struct Hull {
+    pub points: Vec<math.Vec3>
+    pub planes: Vec<Plane>
+    /// The directions of its edges, each once.
+    pub edges: Vec<math.Vec3>
+    /// A sphere around it.
+    pub center: math.Vec3
+    pub radius: f32
+    /// For the centre of mass of a whole.
+    pub volume: f64
+    pub centroid: math.Vec3
+}
+
+/// Everything with `normal · p <= distance` is inside. `normal` has length 1 and points outwards.
+@derive(Copy)
+pub struct Plane { pub normal: math.Vec3, pub distance: f32 }
+
+/// The convex hull around at least four points that do not lie in a plane. Bumps of a few millimetres are
+/// flattened: models are exported with rounded coordinates.
+pub fn Hull.around(points: [math.Vec3]) -> Hull {
+    let low = points[0]
+    let high = points[0]
+    for p in points {
+        low = low.min(p)
+        high = high.max(p)
+    }
+    let slack = (core.distance(low, high).to_f64() * 1.0e-4).max(0.002)
+    let exact = [math.DVec3.from_f32(p) for p in points]
+    let faces = wrap(exact, slack)
+    let planes = planes_of(exact, mut faces, slack)
+    let corners = corners_of(faces, exact.len())
+    let center = core.lerp(low, high, 0.5)
+    let radius: f32 = 0.0
+    for i in corners { radius = radius.max(core.distance(points[i], center)) }
+    let (volume, centroid) = measure(exact, faces)
+    Hull {
+        points: [points[i] for i in corners]
+        edges: edges_of(exact, faces)
+        planes, center, radius, volume, centroid
+    }
+}
+
+/// A box around the origin of its own frame.
+pub fn Hull.box(size: math.Vec3, at: math.Vec3) -> Hull {
+    let half = size.scale(0.5)
+    let points: Vec<math.Vec3> = []
+    for x in [-1.0f32, 1.0] {
+        for y in [-1.0f32, 1.0] {
+            for z in [-1.0f32, 1.0] { points.push(at.add(half.mul(math.Vec3 { x, y, z }))) }
+        }
+    }
+    Hull.around(points)
+}
+
+/// A ball with 162 corners.
+pub fn Hull.ball(radius: f32) -> Hull {
+    let points = icosahedron()
+    for _ in 0..2 {
+        // The middle of every short edge becomes a corner.
+        let shortest = std.f32.INFINITY
+        for i in 1..points.len() { shortest = shortest.min(core.distance(points[0], points[i])) }
+        let known = points.len()
+        for i in 0..known {
+            for j in i + 1..known {
+                if core.distance(points[i], points[j]) < shortest * 1.3 {
+                    points.push(core.normalized(points[i].add(points[j])))
+                }
+            }
+        }
+    }
+    Hull.around([p.scale(radius) for p in points])
+}
+
+priv fn icosahedron() -> Vec<math.Vec3> {
+    let long: f32 = 1.618_034
+    let out: Vec<math.Vec3> = []
+    for a in [-1.0f32, 1.0] {
+        for b in [-long, long] {
+            out.push(core.normalized(math.Vec3 { x: 0.0, y: a, z: b }))
+            out.push(core.normalized(math.Vec3 { x: a, y: b, z: 0.0 }))
+            out.push(core.normalized(math.Vec3 { x: b, y: 0.0, z: a }))
+        }
+    }
+    out
+}
+
+/// A triangle of the hull, its corners counted anticlockwise from outside.
+@derive(Copy)
+priv struct Face { corners: [u64; 3], normal: math.DVec3, distance: f64, group: u64 = 0 }
+
+priv fn Face.new(points: [math.DVec3], a: u64, b: u64, c: u64) -> Face {
+    let normal = points[b].sub(points[a]).cross(points[c].sub(points[a])).normalize_or_zero()
+    Face { corners: [a, b, c], normal, distance: normal.dot(points[a]) }
+}
+
+priv fn Face.above(f: Face, p: math.DVec3) -> f64 { f.normal.dot(p) - f.distance }
+
+/// Less than this is no distance, in metres.
+priv const ROUNDING: f64 = 1.0e-9
+
+/// The triangles around the points. Always takes in the point that sticks out farthest: rounding matters most
+/// when it does not stick out far.
+priv fn wrap(points: [math.DVec3], slack: f64) -> Vec<Face> {
+    let faces = first_four(points)
+    loop {
+        let farthest = slack
+        let next: Option<u64> = .None
+        for i in 0..points.len() {
+            for face in faces {
+                let out = face.above(points[i])
+                if out > farthest {
+                    farthest = out
+                    next = .Some(i)
+                }
+            }
+        }
+        let .Some(tip) = next else { return faces }
+        let seen = [face for face in faces if face.above(points[tip]) > ROUNDING]
+        faces.retain({ face => face.above(points[tip]) <= ROUNDING })
+        for face in seen {
+            for k in 0..3 {
+                let a = face.corners[k]
+                let b = face.corners[(k + 1) % 3]
+                // An edge between two faces that both see the point disappears.
+                if !seen.any({ other => other.has_edge(b, a) }) { faces.push(Face.new(points, a, b, tip)) }
+            }
+        }
+    }
+}
+
+priv fn Face.has_edge(f: Face, a: u64, b: u64) -> bool {
+    let c = f.corners
+    c[0] == a && c[1] == b || c[1] == a && c[2] == b || c[2] == a && c[0] == b
+}
+
+/// A tetrahedron of points far from each other.
+priv fn first_four(points: [math.DVec3]) -> Vec<Face> {
+    let a = farthest(points, { p => p.x })
+    let b = farthest(points, { p => p.distance_sq(points[a]) })
+    let line = points[b].sub(points[a])
+    let c = farthest(points, { p => p.sub(points[a]).cross(line).length_sq() })
+    let normal = line.cross(points[c].sub(points[a]))
+    let d = farthest(points, { p => p.sub(points[a]).dot(normal).abs() })
+    let height = points[d].sub(points[a]).dot(normal)
+    // Flat points have no inside.
+    assert height != 0.0
+    let (b, c) = if height < 0.0 { (b, c) } else { (c, b) }
+    [Face.new(points, a, b, c), Face.new(points, a, d, b), Face.new(points, b, d, c), Face.new(points, c, d, a)]
+}
+
+priv fn farthest(points: [math.DVec3], measure: math.DVec3 -> f64) -> u64 {
+    let best: u64 = 0
+    let most = -std.f64.INFINITY
+    for i in 0..points.len() {
+        let value = measure(points[i])
+        if value > most {
+            most = value
+            best = i
+        }
+    }
+    best
+}
+
+/// One plane for all triangles of a flat side. Marks the triangles with the number of their plane.
+priv fn planes_of(points: [math.DVec3], mut faces: Vec<Face>, slack: f64) -> Vec<Plane> {
+    // The largest triangles know the direction best.
+    faces.sort_by({ (a, b) -> Ordering => area(points, b).cmp(area(points, a)) })
+    let sides: Vec<Face> = []
+    for i in 0..faces.len() {
+        let face = faces[i]
+        let group = sides.find_index({ side =>
+            side.normal.dot(face.normal) > 0.9 && face.corners.all({ c => side.above(points[c]).abs() < slack })
+        }) ?? sides.len()
+        faces[i].group = group
+        if group == sides.len() { sides.push(face) }
+    }
+    let out: Vec<Plane> = []
+    for side in sides {
+        let distance = -std.f64.INFINITY
+        for p in points { distance = distance.max(side.normal.dot(p)) }
+        out.push(Plane { normal: side.normal.to_f32(), distance: distance.to_f32() })
+    }
+    out
+}
+
+priv fn area(points: [math.DVec3], face: Face) -> f64 {
+    let c = face.corners
+    points[c[1]].sub(points[c[0]]).cross(points[c[2]].sub(points[c[0]])).length_sq()
+}
+
+/// The points that are corners of the hull.
+priv fn corners_of(faces: [Face], count: u64) -> Vec<u64> {
+    [i for i in 0..count if faces.any({ face => face.corners.any({ c => c == i }) })]
+}
+
+priv fn edges_of(points: [math.DVec3], faces: [Face]) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    for face in faces {
+        for k in 0..3 {
+            let a = face.corners[k]
+            let b = face.corners[(k + 1) % 3]
+            // Every edge once, and none inside a flat side.
+            if a > b || faces.any({ other => other.group == face.group && other.has_edge(b, a) }) { continue }
+            let way = points[b].sub(points[a]).normalize_or_zero().to_f32()
+            if !out.any({ known => known.dot(way).abs() > 0.9999 }) { out.push(way) }
+        }
+    }
+    out
+}
+
+/// Volume and its centre.
+priv fn measure(points: [math.DVec3], faces: [Face]) -> (f64, math.Vec3) {
+    let origin = points[faces[0].corners[0]]
+    let volume: f64 = 0.0
+    let sum = math.DVec3.ZERO
+    for face in faces {
+        let a = points[face.corners[0]].sub(origin)
+        let b = points[face.corners[1]].sub(origin)
+        let c = points[face.corners[2]].sub(origin)
+        let part = a.dot(b.cross(c)) / 6.0
+        volume += part
+        sum = sum.add(a.add(b).add(c).scale(part * 0.25))
+    }
+    (volume, sum.scale(1.0 / volume).add(origin).to_f32())
+}
+
+/// How far a point is outside, below 0 inside.
+pub fn Hull.above(h: Hull, p: math.Vec3) -> f32 {
+    let most = -std.f32.INFINITY
+    for plane in h.planes { most = most.max(plane.normal.dot(p) - plane.distance) }
+    most
+}
+
+/// Where a ray meets a hull.
+@derive(Copy)
+pub struct Cut {
+    /// Of the way from its start to its end, 0..=1.
+    pub share: f32
+    /// Length 1, against the ray. Zero if the ray starts inside.
+    pub normal: math.Vec3
+}
+
+/// What a ray does with the solid it starts in.
+@derive(Copy, Eq)
+pub enum Inside {
+    /// It hits it at once.
+    Hits
+    /// It hits its surface from the inside.
+    Leaves
+}
+
+/// The ray from `from` to `from + way`, in the hull's frame.
+pub fn Hull.cut(h: Hull, from: math.Vec3, way: math.Vec3, inside: Inside) -> Option<Cut> {
+    let enter = -std.f32.INFINITY
+    let leave = std.f32.INFINITY
+    let enter_normal = math.Vec3.ZERO
+    let leave_normal = math.Vec3.ZERO
+    for plane in h.planes {
+        let above = plane.normal.dot(from) - plane.distance
+        let along = plane.normal.dot(way)
+        if along == 0.0 {
+            if above > 0.0 { return .None }
+            continue
+        }
+        let share = -above / along
+        if along < 0.0 {
+            if share > enter {
+                enter = share
+                enter_normal = plane.normal
+            }
+        } else if share < leave {
+            leave = share
+            leave_normal = plane.normal
+        }
+        if enter > leave { return .None }
+    }
+    if enter > 1.0 || leave < 0.0 { return .None }
+    if enter >= 0.0 { return .Some(Cut { share: enter, normal: enter_normal }) }
+    match inside {
+        .Hits => .Some(Cut { share: 0.0, normal: math.Vec3.ZERO })
+        .Leaves => if leave <= 1.0 { .Some(Cut { share: leave, normal: leave_normal.neg() }) } else { .None }
+    }
+}

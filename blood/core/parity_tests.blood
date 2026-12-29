@@ -33,7 +33,7 @@ priv fn check_random_numbers(mut r: parity.Reader) needs { std.sys.Stdio } {
         for i in 0..52 { deck[i] = i.to_i64() }
         global.shuffle(mut deck)
         for card in deck { shuffles.i64(card, r.i64()) }
-        for _ in 0..r.cases { doubles.f64(global.randd() * 4.0 - 1.0, r.f64()) }
+        for _ in 0..r.cases { doubles.f64(global.randd_range(-1.0, 3.0), r.f64()) }
     }
     numbers.check_exact()
     shuffles.check_exact()
@@ -47,6 +47,7 @@ priv fn check_vectors(mut r: parity.Reader) needs { std.sys.Stdio } {
     let turns = parity.Tally.new("rotated, up to 5 km from the axis")
     let slerps = parity.Tally.new("slerp")
     let quats = parity.Tally.new("basis_of, look_rotation")
+    let angles = parity.Tally.new("angle_between")
     for _ in 0..r.cases {
         let a = r.vec3()
         let b = r.vec3()
@@ -70,6 +71,10 @@ priv fn check_vectors(mut r: parity.Reader) needs { std.sys.Stdio } {
         turns.vec3(rotated(a, axis, angle), r.vec3())
         let u = r.vec3()
         slerps.vec3(slerp(u, axis, k.to_f32()), r.vec3())
+        angles.f64(angle_between(u, axis).to_f64(), r.f64())
+        let c = r.vec3()
+        plain.vec3(closest_on_segment(c, a, b), r.vec3())
+        plain.bool(is_near(c, r.vec3()), r.bool())
         let x = r.f32()
         let y = r.f32()
         let z = r.f32()
@@ -86,6 +91,7 @@ priv fn check_vectors(mut r: parity.Reader) needs { std.sys.Stdio } {
     matrices.check_within(2.0e-7)
     turns.check_within(2.0e-3)
     slerps.check_within(5.0e-7)
+    angles.check_within(5.0e-7)
 }
 
 priv fn check_scalars(mut r: parity.Reader) needs { std.sys.Stdio } {
@@ -112,6 +118,8 @@ priv fn check_scalars(mut r: parity.Reader) needs { std.sys.Stdio } {
         simple.f64(lerpf(x, y, 0.3), r.f64())
         simple.i64(roundi(x), r.i64())
         simple.i64(roundi((y * 2.0).round() * 0.5), r.i64())
+        simple.f64(rotate_toward(x, y, 0.4), r.f64())
+        simple.f64(std.f64.smoothstep(-2.0, 3.0, x), r.f64())
         let whole = r.i64()
         hashes.i64(hash_ints([whole, i.to_i64(), -1]).to_i64(), r.i64())
         hashes.i64(hash_ints([i.to_i64(), whole]).to_i64(), r.i64())

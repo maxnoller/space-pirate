@@ -1,0 +1,37 @@
+namespace shapes
+
+/// The shapes of everything there is.
+pub struct Library {
+    /// `ships[class.tag()]`
+    pub ships: Vec<ShipShape>
+    /// One per model.
+    pub stations: Vec<StationShape>
+    pub gate: GateShape
+}
+
+/// Reads the file that `bake` writes.
+pub fn Library.open(bytes: [u8]) -> Library fails { Malformed } {
+    let models = read(bytes)?
+    let ships: Vec<ShipShape> = []
+    for class in data.SHIP_CLASSES {
+        let (name, scale) = ship_model(class)
+        ships.push(ShipShape.new(models[model(models, name)?], scale))
+    }
+    let stations: Vec<StationShape> = []
+    for kind in data.STATION_TYPES {
+        let name = station_model(kind)
+        if !stations.any({ s => s.model == name }) { stations.push(StationShape.new(models[model(models, name)?])?) }
+    }
+    Library { ships, stations, gate: GateShape.new(models[model(models, "gate")?])? }
+}
+
+priv fn model(models: [Model], name: str) -> u64 fails { Malformed } {
+    let .Some(i) = models.find_index({ m => m.name == name }) else { fail Malformed { what: "no model called $name" } }
+    i
+}
+
+/// The place in `stations` of a type's shape.
+pub fn Library.station(l: Library, kind: data.StationType) -> u64 {
+    let name = station_model(kind)
+    l.stations.find_index({ s => s.model == name }) ?? 0
+}
