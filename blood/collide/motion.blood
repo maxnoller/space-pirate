@@ -13,6 +13,8 @@ priv const SLACK: f32 = 0.005
 /// Slower impacts do not bounce, m/s.
 priv const SOFT: f32 = 1.0
 priv const ROUNDS: u64 = 8
+/// No impact makes a body turn faster, rad/s.
+priv const MOST_SPIN: f32 = 47.0
 
 /// Two bodies that may touch during a step. The first one can be pushed.
 @derive(Copy)
@@ -166,6 +168,8 @@ priv fn Space.part(mut s: Space, mut touches: Vec<Touch>) {
     }
     for touch in touches {
         let Pair { a, b } = touch.pair
+        s.bodies[a].spin = core.limit_length(s.bodies[a].spin, MOST_SPIN)
+        s.bodies[b].spin = core.limit_length(s.bodies[b].spin, MOST_SPIN)
         let normal = touch.contact.normal
         // Another contact may have pushed them out already.
         let out = s.bodies[a].position.sub(touch.from_a).sub(s.bodies[b].position.sub(touch.from_b)).dot(normal)

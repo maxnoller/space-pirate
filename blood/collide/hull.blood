@@ -243,13 +243,13 @@ pub struct Cut {
     pub normal: math.Vec3
 }
 
-/// What a ray does with the solid it starts in.
+/// What a ray does with a hull it starts in.
 @derive(Copy, Eq)
 pub enum Inside {
     /// It hits it at once.
     Hits
-    /// It hits its surface from the inside.
-    Leaves
+    /// It passes through it.
+    Passes
 }
 
 /// The ray from `from` to `from + way`, in the hull's frame.
@@ -257,7 +257,6 @@ pub fn Hull.cut(h: Hull, from: math.Vec3, way: math.Vec3, inside: Inside) -> Opt
     let enter = -std.f32.INFINITY
     let leave = std.f32.INFINITY
     let enter_normal = math.Vec3.ZERO
-    let leave_normal = math.Vec3.ZERO
     for plane in h.planes {
         let above = plane.normal.dot(from) - plane.distance
         let along = plane.normal.dot(way)
@@ -271,9 +270,8 @@ pub fn Hull.cut(h: Hull, from: math.Vec3, way: math.Vec3, inside: Inside) -> Opt
                 enter = share
                 enter_normal = plane.normal
             }
-        } else if share < leave {
-            leave = share
-            leave_normal = plane.normal
+        } else {
+            leave = leave.min(share)
         }
         if enter > leave { return .None }
     }
@@ -281,6 +279,6 @@ pub fn Hull.cut(h: Hull, from: math.Vec3, way: math.Vec3, inside: Inside) -> Opt
     if enter >= 0.0 { return .Some(Cut { share: enter, normal: enter_normal }) }
     match inside {
         .Hits => .Some(Cut { share: 0.0, normal: math.Vec3.ZERO })
-        .Leaves => if leave <= 1.0 { .Some(Cut { share: leave, normal: leave_normal.neg() }) } else { .None }
+        .Passes => .None
     }
 }

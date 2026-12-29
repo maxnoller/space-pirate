@@ -41,6 +41,29 @@ pub struct Nozzle { pub position: math.Vec3, pub radius: f32 }
 
 pub fn ShipShape.half_length(s: ShipShape) -> f64 { ((s.high.z - s.low.z) * 0.5).to_f64() }
 
+/// Friction and bounce of a hull.
+priv const RUB: f32 = 0.3
+
+/// The ship as a body that can be pushed. `solid` is the number of its shape in the space.
+pub fn ShipShape.body(s: ShipShape, of: collide.Of, solid: u32, mass_kg: f64) -> collide.Body {
+    let inverse_mass = (1.0 / mass_kg).to_f32()
+    let size = s.high.sub(s.low)
+    let squares = size.mul(size)
+    collide.Body {
+        of, solid, inverse_mass
+        position: math.Vec3.ZERO
+        center_of_mass: s.solid.center_of_mass
+        // That of a box around the ship.
+        inverse_inertia: math.Vec3 {
+            x: 12.0 * inverse_mass / (squares.y + squares.z)
+            y: 12.0 * inverse_mass / (squares.x + squares.z)
+            z: 12.0 * inverse_mass / (squares.x + squares.y)
+        }
+        friction: RUB
+        bounce: RUB
+    }
+}
+
 /// The model of a class and its scale: some borrow that of another class at a different size.
 pub fn ship_model(class: data.ShipClass) -> (str, f32) {
     match class {

@@ -11,6 +11,6 @@ export PARITY_DIR
 godot=${GODOT:-godot-standard-4.6.2}
 project=$(cd ../game && pwd)
 [ -d "$project/.godot/imported" ] || "$godot" --headless --path "$project" --import > /dev/null 2>&1
-for script in ${3:-core data flight ship sim shapes}; do
+for script in ${3:-core data flight ship sim shapes collide}; do
 	"$godot" --headless --path "$project" --fixed-fps 60 -s "$PWD/parity/godot/$script.gd" 2>&1 | grep -v "^Godot Engine\|^$"
 done

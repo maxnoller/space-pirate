@@ -12,6 +12,8 @@ pub struct Space {
     priv corners: Vec<math.Vec3> = []
 }
 
+pub fn Space.new() -> Space { Space {} }
+
 /// Whom a body belongs to; this package only passes it on.
 @derive(Copy, Eq, Show)
 pub enum Of { Ship(u32), Station(u32), Gate(u32), Rock(u32) }

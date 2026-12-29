@@ -20,7 +20,7 @@ priv fn Space.drop(mut s: Space, move hull: Hull, position: math.Vec3, velocity:
 
 /// A wall 1 m thick in the plane z = 0.
 priv fn walled() -> Space {
-    let s = Space {}
+    let s = Space.new()
     let wall = s.add_solid(Solid.new([Hull.box(math.Vec3 { x: 200.0, y: 200.0, z: 1.0 }, math.Vec3.ZERO)]))
     let _ = s.add(Body { of: .Station(0), solid: wall, position: math.Vec3.ZERO })
     s
@@ -77,7 +77,7 @@ priv fn Space.motion(s: Space) -> (math.Vec3, f64) {
 
 test "a swarm of lumps keeps its momentum, gains no energy and never overlaps" {
     let rng = core.Rng.new(6)
-    let s = Space {}
+    let s = Space.new()
     for _ in 0..30 {
         let position = some_point(mut rng, 40.0)
         // Towards the middle.
@@ -110,7 +110,7 @@ test "a swarm of lumps keeps its momentum, gains no energy and never overlaps" {
 }
 
 test "a turning arm sweeps away what is in its way" {
-    let s = Space {}
+    let s = Space.new()
     let arm = s.add_solid(Solid.new([Hull.box(math.Vec3 { x: 100.0, y: 4.0, z: 4.0 }, math.Vec3.ZERO)]))
     let spin = math.Vec3 { x: 0.0, y: 0.5, z: 0.0 }
     let _ = s.add(Body { of: .Station(0), solid: arm, position: math.Vec3.ZERO, spin })

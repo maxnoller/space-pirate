@@ -1,0 +1,146 @@
+/// Rays and impacts against the same solids in Godot. The solver there is another one, so impacts are compared
+/// as a whole: what a ship keeps of its speed, and that nothing passes through.
+namespace shapes
+
+priv const TICKS: u64 = 60
+priv const DT: f64 = 1.0 / 60.0
+
+/// Solids for every name in the file.
+priv struct Yard {
+    library: Library
+    space: collide.Space
+}
+
+priv fn open_yard() -> Yard needs { std.sys.Fs } fails { std.sys.IoError, Malformed } {
+    let library = Library.open(std.sys.Fs.read("parity/data/shapes.bin")?)?
+    Yard { library, space: collide.Space.new() }
+}
+
+/// Adds a ship, a station or the gate, whichever is called `name`.
+priv fn Yard.add(mut y: Yard, name: str, position: math.Vec3, rotation: math.Quat) -> u32 {
+    let body = if data.ShipClass.from_id(name) is .Some(class) {
+        let shape = y.library.ships[class.tag()]
+        let solid = y.space.add_solid(shape.solid.clone())
+        shape.body(.Ship(0), solid, class.stats().mass_kg)
+    } else {
+        let solid = if y.library.stations.find({ s => s.model == name }) is .Some(station) { still(station) } else { y.library.gate.solid.clone() }
+        collide.Body { of: .Station(0), solid: y.space.add_solid(solid), position }
+    }
+    let i = y.space.add(body)
+    y.space.place(i, position, rotation)
+    i
+}
+
+/// A station with its wheels as part of it.
+priv fn still(station: StationShape) -> collide.Solid {
+    let hulls = station.solid.hulls.clone()
+    for wheel in station.wheels {
+        let .Some(solid) = wheel.solid else { continue }
+        let place = core.Pose.new(wheel.position, wheel.rotation)
+        for hull in solid.hulls { hulls.push(collide.Hull.around([place.point(p) for p in hull.points])) }
+    }
+    collide.Solid.new(hulls)
+}
+
+test "rays and impacts are those of the game" {
+    provide { std.sys.Host } {
+        let r = parity.Reader.open("collide.bin")?
+        compare_rays(mut r)?
+        compare_impacts(mut r)?
+        assert r.at_end()
+    }
+}
+
+priv fn compare_rays(mut r: parity.Reader) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Malformed } {
+    let yard = open_yard()?
+    for _ in 0..r.count() { yard.add(r.text(), r.vec3(), r.quat()) }
+    let who = parity.Tally.new("rays: what they meet")
+    let point = parity.Tally.new("rays: where, m")
+    let normal = parity.Tally.new("rays: the normal there")
+    for i in 0..r.count() {
+        let from = r.vec3()
+        let to = r.vec3()
+        let skipped = r.i64()
+        let ignored = if skipped < 0 { Option<u32>.None } else { Option<u32>.Some(skipped.to_u32()) }
+        for inside in [collide.Inside.Hits, .Passes] {
+            let hit = yard.space.ray(from, to, ignored, inside)
+            if !r.bool() {
+                who.i64(if hit is .Some(h) { h.body.to_i64() } else { -1 }, -1)
+                continue
+            }
+            let body = r.i64()
+            let at = r.vec3()
+            let up = r.vec3()
+            let .Some(h) = hit else {
+                who.i64(-1, body)
+                std.sys.Stdio.eprintln("ray $i missed $body")
+                continue
+            }
+            // If it starts in two bodies, either will do.
+            let both = inside == .Hits && core.distance(from, at) == 0.0 && core.distance(from, h.point) == 0.0
+            if !both { who.i64(h.body.to_i64(), body) }
+            point.f32(core.distance(h.point, at), 0.0)
+            normal.f32(core.distance(h.normal, up), 0.0)
+        }
+    }
+    who.check_exact()
+    point.check_within(0.01)
+    normal.check_within(0.01)
+}
+
+priv fn compare_impacts(mut r: parity.Reader) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Malformed } {
+    let both: u64 = 0
+    let one: u64 = 0
+    let other_time: u64 = 0
+    // As shares of the speed before, summed over all impacts of those that both engines have.
+    let kept: f64 = 0.0
+    let kept_there: f64 = 0.0
+    let apart: f64 = 0.0
+    let pivots = parity.Tally.new("ships: center of mass, m")
+    for i in 0..r.count() {
+        let yard = open_yard()?
+        let class = r.text()
+        let other = r.text()
+        let _ = yard.add(other, r.vec3(), r.quat())
+        let ship = yard.add(class, r.vec3(), r.quat())
+        let before = r.vec3()
+        yard.space.bodies[ship].velocity = before
+        let spin = r.vec3()
+        yard.space.bodies[ship].spin = spin
+        let first: Option<(i64, math.Vec3)> = .None
+        for tick in 0..TICKS {
+            let last = yard.space.bodies[ship].velocity
+            yard.space.step(DT)
+            let now = yard.space.bodies[ship].velocity
+            if first is .None && core.distance(now, last) > 0.05 { first = .Some((tick.to_i64() + 1, now)) }
+        }
+        let tick = r.i64()
+        let after = if tick > 0 { r.vec3() } else { before }
+        pivots.f32(core.distance(yard.space.bodies[ship].center_of_mass, r.vec3()), 0.0)
+        let speed = core.length(before).to_f64()
+        // Whatever happened, no point of the hull comes out faster than it went in.
+        let body = yard.space.bodies[ship]
+        assert core.length(body.velocity) < core.length(before) * 1.001 + core.length(spin) * yard.space.solids[body.solid].radius
+        let .Some((t, v)) = first else {
+            if tick > 0 { one += 1 }
+            continue
+        }
+        if tick < 0 {
+            one += 1
+            continue
+        }
+                both += 1
+        if (t - tick).abs() > 1 { other_time += 1 }
+        kept += core.length(v).to_f64() / speed
+        kept_there += core.length(after).to_f64() / speed
+        apart += core.distance(v, after).to_f64() / speed
+    }
+    let n = both.to_f64()
+    std.sys.Stdio.eprintln("impacts: $both in both engines, $one in one only, $other_time at another time; speed left ${kept / n}, in Godot ${kept_there / n}; difference ${apart / n}")
+    assert both > 50
+    assert one * 50 <= both
+    assert other_time * 30 <= both
+    assert (kept - kept_there).abs() / n < 0.05
+    assert apart / n < 0.15
+    pivots.check_within(0.02)
+}
