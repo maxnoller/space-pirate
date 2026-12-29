@@ -21,6 +21,9 @@ blood build game.main --release -o build/game
 build/game                         # its options are at the top of game/main.blood
 ```
 
+`./pack.sh` makes `build/space-pirate/`: the game with everything it needs in one folder, to be copied anywhere, with a
+README for players, the licences and a script that puts it into the desktop's menu. What its program looks for and where: `game/files.blood`.
+
 F1 shows all keys over the flight; Settings > Key bindings changes them. For a start: mouse, W and S fly, F asks to dock and launches,
 P lets the autopilot fly to the destination, M opens the map, K the company, L the missions, Esc pauses, F5 saves.
 Settings and saved games are in `~/.config/space-pirate`; `--data DIR` puts them elsewhere.

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Space Pirate
+GenericName=Space game
+Comment=Fly, trade, fight and build a company in space
+Exec="@FOLDER@/space-pirate"
+Path=@FOLDER@
+Icon=space-pirate
+Terminal=false
+Categories=Game;Simulation;
+Keywords=space;ship;trade;
+StartupNotify=true
+StartupWMClass=space-pirate

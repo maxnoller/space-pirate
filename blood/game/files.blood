@@ -1,0 +1,43 @@
+/// Where the game's files lie, and what a player reads if it cannot start.
+namespace game
+
+pub const VERSION: std.ffi.CStr = c"0.1"
+
+/// Folders, always seen from where the program lies: from which folder it is started does not matter.
+pub struct Files {
+    /// From `bake`: models, rocks, shapes, the font.
+    pub packs: str
+    /// With the folders `ui`, `weapons` and `rocks`.
+    pub sounds: str
+    pub shaders: str
+    /// The window's picture.
+    pub icon: str
+}
+
+/// `program`: the folder it is in. As `pack.sh` makes it, everything is in `data`; in the checkout the program is in
+/// `blood/build`.
+pub fn Files.beside(program: str) -> Files needs { std.sys.Fs } {
+    if std.sys.Fs.exists("${program}data") ?? false { return Files { packs: "${program}data/packs", sounds: "${program}data/sounds", shaders: "${program}data/shaders", icon: "${program}space-pirate.png" } }
+    Files { packs: "${program}packs", sounds: "${program}../../game/assets/audio", shaders: "${program}../engine/shaders/spv", icon: "${program}../game/desktop/space-pirate.png" }
+}
+
+/// What the game cannot do without and is not there. Of sounds and shaders one stands for all.
+pub fn Files.missing(f: Files) -> Vec<str> needs { std.sys.Fs } {
+    let needed = ["${f.packs}/shapes.bin", "${f.packs}/font.sdf", "${f.packs}/marlin.pack", "${f.packs}/models.pack", "${f.packs}/rocks.pack", "${f.shaders}/screen.vert.spv", "${f.sounds}/ui/click.wav"]
+    [path.clone() for path in needed if !(std.sys.Fs.exists(path) ?? false)]
+}
+
+// Why the game does not start, in words for its player. X11's box does not break lines.
+
+pub fn missing_text(missing: Vec<str>) -> str {
+    "Some of the game's files are missing:\n\n${std.text.join(missing, "\n")}\n\nThe folder of the game has to stay together: the program,\nlibSDL3.so.0 and the folder \"data\". Unpack it again."
+}
+
+pub fn old_sdl_text(version: (i32, i32, i32)) -> str {
+    "Space Pirate needs SDL 3.4 or newer, but found SDL ${version.0}.${version.1}.${version.2}.\n\nThe file libSDL3.so.0 that came with the game has to lie beside the program."
+}
+
+/// `why`: SDL's words.
+pub fn no_card_text(why: str) -> str {
+    "Space Pirate found no graphics card it can use.\nIt needs one with Vulkan, and the driver for it:\n\nDebian, Ubuntu, Fedora: mesa-vulkan-drivers\nArch: vulkan-radeon or vulkan-intel\nNVIDIA cards: NVIDIA's own driver\n\n($why)"
+}
