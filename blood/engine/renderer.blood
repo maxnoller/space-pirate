@@ -584,7 +584,8 @@ pub fn Renderer.lamp(mut r: Renderer, position: math.DVec3, range: f32, color: m
 
 priv fn vec4(mut out: Vec<f32>, v: math.Vec3, w: f32) { out.append_copy([v.x, v.y, v.z, w]) }
 
-priv fn write_frame(mut r: Renderer) {
+/// Returns where the size of the picture is, which the flat drawing replaces.
+priv fn write_frame(mut r: Renderer) -> u64 {
     let v = r.view
     r.frame.clear()
     v.push_projection(mut r.frame)
@@ -600,11 +601,13 @@ priv fn write_frame(mut r: Renderer) {
     vec4(mut r.frame, r.env.fill.color, 0.0)
     vec4(mut r.frame, r.env.ambient, r.env.sky_share)
     let (w, h) = (r.targets.width.to_f32(), r.targets.height.to_f32())
+    let size_at = r.frame.len()
     r.frame.append_copy([w, h, 1.0 / w, 1.0 / h])
     push_turn(mut r.frame, r.turn)
     r.frame.append_copy([(r.lamps.len() / 8).to_f32(), 0.0, 0.0, 0.0])
     r.frame.append_copy(r.lamps)
     for _ in r.lamps.len()..MOST_LAMPS * 8 { r.frame.push(0.0) }
+    size_at
 }
 
 /// A direction in the world to one in the galaxy map, as rows of a matrix.
@@ -705,7 +708,7 @@ pub fn Renderer.end(mut r: Renderer, wait: bool) needs { sdl.Sdl } fails { GpuEr
     let t0 = thread_time()
     r.draws = 0
     r.triangles = 0
-    write_frame(mut r)
+    let size_at = write_frame(mut r)
     let planet_first: u32 = 0
     if r.planet is .Some(p) {
         let c = p.direction.scale(p.distance)
@@ -735,7 +738,7 @@ pub fn Renderer.end(mut r: Renderer, wait: bool) needs { sdl.Sdl } fails { GpuEr
             let _ = sdl.Sdl.wait_idle(g.device)
             release_targets(g, r.targets)
             r.targets = make_targets(g, w, h, r.quality)?
-            write_frame(mut r)
+            size_at = write_frame(mut r)
         }
     } else {
         target = r.targets.output
@@ -876,8 +879,8 @@ pub fn Renderer.end(mut r: Renderer, wait: bool) needs { sdl.Sdl } fails { GpuEr
     if r.canvas.data.len() > 0 {
         // The flat drawing counts in pixels of the screen, not of the 3D picture.
         let (w, h) = (r.targets.full_width.to_f32(), r.targets.full_height.to_f32())
-        r.frame.truncate(r.frame.len() - 4)
-        r.frame.append_copy([w, h, 1.0 / w, 1.0 / h])
+        let screen = [w, h, 1.0 / w, 1.0 / h]
+        for i in 0..screen.len() { r.frame[size_at + i] = screen[i] }
         sdl.Sdl.push_vertex(commands, 0, r.frame, (r.frame.len() * 4).to_u32())
         sdl.Sdl.bind_pipeline(pass, r.pipes.ui)
         sdl.Sdl.bind_vertex_storage(pass, 0, [r.geometry.vertices, r.data], 2)

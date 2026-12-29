@@ -13,6 +13,21 @@ test "text is as wide as its letters, whatever the size, and unknown letters sho
     }
 }
 
+test "every kind of shape has a number of its own" {
+    let c = Canvas {}
+    let white = Color { r: 1.0, g: 1.0, b: 1.0 }
+    c.box(0.0, 0.0, 9.0, 9.0, white, 0.0)
+    c.line(0.0, 0.0, 9.0, 9.0, 1.0, white)
+    c.arc(5.0, 5.0, 4.0, 1.0, 0.0, 1.0, white)
+    c.triangle(math.Vec2.ZERO, math.Vec2.X, math.Vec2.Y, white)
+    c.picture(7, 0.0, 0.0, 9.0, 9.0, [0.0, 0.0, 1.0, 1.0], white, 0.0)
+    c.cover(9.0, 9.0, 0.5, 0.0, 0.0)
+    let kinds: Vec<f32> = []
+    for i in 0u64..6 { assert !kinds.contains(c.data[i * 16 + 12]); kinds.push(c.data[i * 16 + 12]) }
+    c.dim(0.5)
+    assert c.data[11] == 0.5
+}
+
 test "a canvas splits its shapes where the clip box or the picture changes" {
     let c = Canvas {}
     let white = Color { r: 1.0, g: 1.0, b: 1.0 }

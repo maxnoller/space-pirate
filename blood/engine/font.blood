@@ -91,6 +91,9 @@ priv fn Canvas.run(mut c: Canvas, texture: u64, clip: Option<[f32; 4]>) {
     c.data.append_copy([a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], color.r, color.g, color.b, color.a, d[0], d[1], d[2], d[3]])
 }
 
+/// Everything drawn so far lets more of the picture through, 0..1.
+pub fn Canvas.dim(mut c: Canvas, by: f32) { let i: u64 = 11; while i < c.data.len() { c.data[i] *= by; i += 16 } }
+
 pub fn Canvas.box(mut c: Canvas, x: f32, y: f32, w: f32, h: f32, color: Color, corner: f32) {
     put(mut c, [x, y, w, h], [0.0; 4], color, [0.0, corner, 0.0, 0.0])
 }
@@ -115,7 +118,7 @@ pub fn Canvas.picture(mut c: Canvas, texture: u64, x: f32, y: f32, w: f32, h: f3
     let n = c.runs.len()
     let clip: Option<[f32; 4]> = if n > 0 { c.runs[n - 1].clip } else { .None }
     c.run(texture, clip)
-    put(mut c, [x, y, w, h], part, tint, [5.0, corner, 0.0, 0.0])
+    put(mut c, [x, y, w, h], part, tint, [6.0, corner, 0.0, 0.0])
     c.run(0, clip)
 }
 
