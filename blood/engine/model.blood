@@ -94,10 +94,63 @@ priv fn level_size(format: u32, w: u32, h: u32) -> u32 {
     if format == sdl.R8G8B8A8_UNORM || format == sdl.R8G8B8A8_SRGB { w * h * 4 } else { (w + 3) / 4 * ((h + 3) / 4) * 16 }
 }
 
-/// `blank`: the textures a material without its own gets (white, white, flat normal, white).
-pub fn Geometry.add(mut geo: Geometry, g: Gpu, pack: [u8], blank: [u64; 4]) -> Model needs { sdl.Sdl } fails { GpuError } {
+/// Where a model goes in the shared buffers.
+@derive(Copy) pub struct Place { pub vertices: u32, pub indices: u32 }
+
+/// Sets space aside for a pack.
+pub fn Geometry.reserve(mut geo: Geometry, pack: [u8]) -> Place fails { GpuError } {
     let w = Words { at: 0 }
     if pack.len() < 36 || w.next(pack) != 0x314B5053 { fail GpuError { what: "not a model pack" } }
+    let vertex_count = w.next(pack)
+    let index_count = w.next(pack)
+    if (geo.vertex_count + vertex_count) * 32 > VERTEX_SPACE || (geo.index_count + index_count) * 4 > INDEX_SPACE { fail GpuError { what: "geometry buffers are full" } }
+    let place = Place { vertices: geo.vertex_count, indices: geo.index_count }
+    geo.vertex_count = geo.vertex_count + vertex_count
+    geo.index_count = geo.index_count + index_count
+    place
+}
+
+/// Some bytes of a pack on their way to the card.
+@derive(Copy) priv struct Piece { at: u32, size: u32, buffer: u64, to: u32, texture: Option<sdl.TextureRegion> }
+
+/// Bytes sent to the card in one go. More at once would hold up the picture drawn meanwhile.
+priv const PORTION: u32 = 8 * 1024 * 1024
+
+priv fn send(g: Gpu, pack: [u8], pieces: [Piece]) needs { sdl.Sdl } fails { GpuError } {
+    let first: u64 = 0
+    while first < pieces.len() {
+        let last = first
+        let size: u32 = 0
+        while last < pieces.len() && (last == first || size + pieces[last].size <= PORTION) {
+            size = size + (pieces[last].size + 15) / 16 * 16
+            last = last + 1
+        }
+        let staging = g.staging(size, false)?
+        let memory = checked(sdl.Sdl.map(g.device, staging, false), "map")?
+        let at: u64 = 0
+        for i in first..last {
+            let from = pieces[i].at.to_u64()
+            let _ = sdl.Sdl.copy_in(memory + at, pack[from..from + pieces[i].size.to_u64()], pieces[i].size.to_u64())
+            at = at + ((pieces[i].size + 15) / 16 * 16).to_u64()
+        }
+        sdl.Sdl.unmap(g.device, staging)
+        let commands = checked(sdl.Sdl.acquire_commands(g.device), "commands")?
+        let up = Upload { pass: sdl.Sdl.begin_copy(commands), staging, commands }
+        let offset: u32 = 0
+        for i in first..last {
+            let p = pieces[i]
+            if p.texture is .Some(region_of) { up.to_texture(offset, region_of) } else { up.to_buffer(offset, p.buffer, p.to, p.size) }
+            offset = offset + (p.size + 15) / 16 * 16
+        }
+        g.end_upload(up)?
+        first = last
+    }
+}
+
+/// Creates the textures of a pack and copies it to the card. Runs on any thread.
+/// `blank`: the textures a material without its own gets (white, white, flat normal, white).
+pub fn upload_model(g: Gpu, vertices: u64, indices: u64, place: Place, pack: [u8], blank: [u64; 4]) -> Model needs { sdl.Sdl } fails { GpuError } {
+    let w = Words { at: 4 }
     let vertex_count = w.next(pack)
     let index_count = w.next(pack)
     let texture_count = w.next(pack)
@@ -106,10 +159,22 @@ pub fn Geometry.add(mut geo: Geometry, g: Gpu, pack: [u8], blank: [u64; 4]) -> M
     let marker_count = w.next(pack)
     let vertex_at = w.next(pack)
     let index_at = w.next(pack)
-    if (geo.vertex_count + vertex_count) * 32 > VERTEX_SPACE || (geo.index_count + index_count) * 4 > INDEX_SPACE { fail GpuError { what: "geometry buffers are full" } }
 
     let textures: Vec<u64> = []
-    let regions: Vec<(u32, sdl.TextureRegion)> = []
+    let pieces: Vec<Piece> = []
+    let steps: u32 = 1024 * 1024 * 4
+    loop (done: u32 = 0) {
+        if done >= vertex_count * 32 { break }
+        let size = std.num.min(vertex_count * 32 - done, steps)
+        pieces.push(Piece { at: vertex_at + done, size, buffer: vertices, to: place.vertices * 32 + done, texture: .None })
+        continue(done + size)
+    }
+    loop (done: u32 = 0) {
+        if done >= index_count * 4 { break }
+        let size = std.num.min(index_count * 4 - done, steps)
+        pieces.push(Piece { at: index_at + done, size, buffer: indices, to: place.indices * 4 + done, texture: .None })
+        continue(done + size)
+    }
     for _ in 0u32..texture_count {
         let format = w.next(pack)
         let width = w.next(pack)
@@ -121,7 +186,7 @@ pub fn Geometry.add(mut geo: Geometry, g: Gpu, pack: [u8], blank: [u64; 4]) -> M
         for level in 0u32..levels {
             let lw = std.num.max(width >> level, 1)
             let lh = std.num.max(height >> level, 1)
-            regions.push((at, sdl.TextureRegion { texture, level, layer: 0, x: 0, y: 0, z: 0, w: lw, h: lh, d: 1 }))
+            pieces.push(Piece { at, size: level_size(format, lw, lh), buffer: 0, to: 0, texture: .Some(sdl.TextureRegion { texture, level, layer: 0, x: 0, y: 0, z: 0, w: lw, h: lh, d: 1 }) })
             at = at + level_size(format, lw, lh)
         }
         textures.push(texture)
@@ -148,7 +213,7 @@ pub fn Geometry.add(mut geo: Geometry, g: Gpu, pack: [u8], blank: [u64; 4]) -> M
         let first = four(mut w, pack)
         let count = four(mut w, pack)
         for i in 0..4 {
-            first[i] = first[i] + geo.index_count
+            first[i] = first[i] + place.indices
             triangles[i] = triangles[i] + count[i] / 3
             model_error[i] = std.f32.max(model_error[i], w.float(pack))
         }
@@ -165,13 +230,21 @@ pub fn Geometry.add(mut geo: Geometry, g: Gpu, pack: [u8], blank: [u64; 4]) -> M
         let r = w.floats3(pack)
         markers.push(Marker { name, position, rotation: math.Quat.from_xyzw(r.x, r.y, r.z, w.float(pack)) })
     }
-    let upload = g.begin_upload(pack)?
-    upload.to_buffer(vertex_at, geo.vertices, geo.vertex_count * 32, vertex_count * 32)
-    upload.to_buffer(index_at, geo.indices, geo.index_count * 4, index_count * 4)
-    for (at, target) in regions { upload.to_texture(at, target) }
-    g.end_upload(upload)?
-    let model = Model { materials: move materials, parts: move parts, markers: move markers, textures: move textures, radius, error: model_error, triangles, base: geo.vertex_count.to_i32() }
-    geo.vertex_count = geo.vertex_count + vertex_count
-    geo.index_count = geo.index_count + index_count
-    model
+    send(g, pack, pieces)?
+    Model { materials: move materials, parts: move parts, markers: move markers, textures: move textures, radius, error: model_error, triangles, base: place.vertices.to_i32() }
+}
+
+/// A model that is not there yet: nothing is drawn for it.
+pub fn Model.empty() -> Model {
+    Model { materials: [], parts: [], markers: [], textures: [], radius: 0.0, error: [0.0; 4], triangles: [0; 4], base: 0 }
+}
+
+/// The parts of a pack that holds separate shapes, each as a model of its own. The first one owns the textures.
+pub fn Model.split(move m: Model) -> Vec<Model> {
+    let out: Vec<Model> = []
+    for part in m.parts {
+        let triangles: [u32; 4] = [part.count[0] / 3, part.count[1] / 3, part.count[2] / 3, part.count[3] / 3]
+        out.push(Model { materials: m.materials.clone(), parts: [part], markers: [], textures: if out.len() == 0 { m.textures.clone() } else { [] }, radius: m.radius, error: m.error, triangles, base: m.base })
+    }
+    out
 }

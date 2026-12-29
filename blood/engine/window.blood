@@ -1,0 +1,184 @@
+/// The window: its settings, and the events that come through it.
+namespace engine
+
+@derive(Copy, Eq, Show) pub enum WindowMode { Windowed, Borderless, Exclusive }
+/// `Mailbox`: newest picture at the next refresh, without waiting for it.
+@derive(Copy, Eq, Show) pub enum Present { Vsync, Mailbox, Immediate }
+
+@derive(Copy, Eq) pub struct WindowSettings {
+    pub mode: WindowMode = .Windowed
+    /// Which monitor, counted from 0; -1: wherever the window is.
+    pub monitor: i32 = -1
+    pub width: u32 = 1600
+    pub height: u32 = 900
+    pub present: Present = .Vsync
+    /// Pictures per second at most; 0: no limit.
+    pub frame_limit: u32 = 0
+}
+
+pub struct Window {
+    pub handle: u64
+    pub settings: WindowSettings
+    pub captured: bool = false
+    typing: bool = false
+    pads: Vec<(u32, u64)> = []
+}
+
+/// Opens a window without a picture yet; `apply` with the graphics card gives it the rest of its settings.
+pub fn Window.open(title: std.ffi.CStr, settings: WindowSettings) -> Window needs { sdl.Sdl } fails { GpuError } {
+    let handle = checked(sdl.Sdl.create_window(title, settings.width.to_i32(), settings.height.to_i32(), sdl.WINDOW_RESIZABLE | sdl.WINDOW_HIGH_PIXEL_DENSITY), "window")?
+    Window { handle, settings: WindowSettings { mode: .Windowed, ..settings } }
+}
+
+/// No window, for drawing without one.
+pub fn Window.none() -> Window { Window { handle: 0, settings: WindowSettings {} } }
+
+/// Names of the monitors in the order of `WindowSettings.monitor`.
+pub fn monitors() -> Vec<str> needs { sdl.Sdl } {
+    let out: Vec<str> = []
+    for id in monitor_ids() {
+        let name = if sdl.Sdl.display_name(id) is .Some(n) { n.to_str() ?? "?" } else { "?" }
+        out.push(name)
+    }
+    out
+}
+
+priv fn monitor_ids() -> Vec<u32> needs { sdl.Sdl } {
+    let count = 0i32
+    let list = sdl.Sdl.displays(mut count)
+    if list == 0 { return [] }
+    let ids: Vec<u32> = Vec.filled(count.to_u64(), 0u32)
+    let _ = sdl.Sdl.copy_ids(mut ids, list, count.to_u64() * 4)
+    sdl.Sdl.free(list)
+    ids
+}
+
+/// Changes what differs from the current settings. A present mode the driver does not have falls back to
+/// vsync, which always exists; `settings` then says so.
+pub fn Window.apply(mut w: Window, wanted: WindowSettings, gpu: Option<Gpu>) needs { sdl.Sdl } {
+    let now = w.settings
+    let settings = wanted
+    let ids = monitor_ids()
+    let place = settings.mode != now.mode || settings.monitor != now.monitor || settings.width != now.width || settings.height != now.height
+    if place {
+        let _ = sdl.Sdl.set_fullscreen(w.handle, false)
+        let _ = sdl.Sdl.sync_window(w.handle)
+        let _ = sdl.Sdl.set_window_size(w.handle, settings.width.to_i32(), settings.height.to_i32())
+        let display = if settings.monitor >= 0 && settings.monitor.to_u64() < ids.len() { ids[settings.monitor.to_u64()] } else { sdl.Sdl.display_of(w.handle) }
+        if settings.monitor >= 0 {
+            let _ = sdl.Sdl.set_window_position(w.handle, (sdl.CENTERED | display).to_i32(), (sdl.CENTERED | display).to_i32())
+        }
+        if settings.mode != .Windowed {
+            let mode = sdl.DisplayMode { display: 0, format: 0, w: 0, h: 0, density: 0.0, refresh: 0.0, refresh_over: 0, refresh_under: 0, private: 0 }
+            if settings.mode == .Exclusive && sdl.Sdl.closest_mode(display, settings.width.to_i32(), settings.height.to_i32(), 0.0, true, mut mode) {
+                let _ = sdl.Sdl.set_fullscreen_mode(w.handle, mode)
+            } else {
+                let _ = sdl.Sdl.set_borderless_fullscreen(w.handle, 0)
+            }
+            let _ = sdl.Sdl.set_fullscreen(w.handle, true)
+        }
+        let _ = sdl.Sdl.sync_window(w.handle)
+    }
+    if gpu is .Some(g) && g.window != 0 {
+        let mode = match settings.present { .Vsync => sdl.VSYNC, .Mailbox => sdl.MAILBOX, .Immediate => sdl.IMMEDIATE }
+        if mode != sdl.VSYNC && !sdl.Sdl.supports_present(g.device, g.window, mode) { mode = sdl.VSYNC; settings.present = .Vsync }
+        if settings.present != now.present && !sdl.Sdl.set_swapchain(g.device, g.window, 0, mode) { settings.present = now.present }
+    }
+    w.settings = settings
+}
+
+/// Hides the pointer and reports raw movement without acceleration instead.
+pub fn Window.capture(mut w: Window, on: bool) needs { sdl.Sdl } {
+    if w.captured != on && sdl.Sdl.capture_mouse(w.handle, on) { w.captured = on }
+}
+
+/// While on, `Input.text` receives what is typed, with dead keys and input methods.
+pub fn Window.type_text(mut w: Window, on: bool) needs { sdl.Sdl } {
+    if w.typing == on { return }
+    w.typing = on
+    let _ = if on { sdl.Sdl.start_text(w.handle) } else { sdl.Sdl.stop_text(w.handle) }
+}
+
+pub fn Window.rumble(w: Window, low: f32, high: f32, seconds: f32) needs { sdl.Sdl } {
+    for (_, pad) in w.pads {
+        let _ = sdl.Sdl.rumble(pad, (std.f32.clamp(low, 0.0, 1.0) * 65535.0).to_u16(), (std.f32.clamp(high, 0.0, 1.0) * 65535.0).to_u16(), (seconds * 1000.0).to_u32())
+    }
+}
+
+/// Reads everything that has happened since the last frame.
+pub fn Window.poll(mut w: Window, mut input: Input) needs { sdl.Sdl } {
+    input.next_frame()
+    let e = sdl.Event { words: [0; 32] }
+    while sdl.Sdl.poll_event(mut e) {
+        let kind = e.words[0]
+        if kind == sdl.EVENT_QUIT || kind == sdl.EVENT_WINDOW_CLOSE { input.quit = true }
+        else if kind == sdl.EVENT_PAD_ADDED {
+            let pad = sdl.Sdl.open_pad(e.words[4])
+            if pad != 0 {
+                let type_of = sdl.Sdl.pad_kind(pad)
+                input.playstation = type_of >= 4 && type_of <= 6
+                w.pads.push((e.words[4], pad))
+            }
+        } else if kind == sdl.EVENT_PAD_REMOVED {
+            for (id, pad) in w.pads { if id == e.words[4] { sdl.Sdl.close_pad(pad) } }
+            w.pads.retain(|p: (u32, u64)| -> bool { p.0 != e.words[4] })
+            // Whatever it held is let go.
+            for a in 0u32..6 { input.feed(.Axis { axis: a, value: 0.0 }) }
+            for b in 0u32..32 { input.feed(.Up { key: .Pad(b) }) }
+        } else if kind == sdl.EVENT_TEXT_INPUT {
+            let at = e.words[6].to_u64() | (e.words[7].to_u64() << 32)
+            if at != 0 {
+                let size = sdl.Sdl.string_length(at)
+                let bytes: Vec<u8> = Vec.filled(size, 0u8)
+                let _ = sdl.Sdl.copy_out(mut bytes, at, size)
+                input.text.push(bytes.into_str_lossy())
+            }
+        } else if translate(e) is .Some(event) {
+            input.feed(event)
+            if kind == sdl.EVENT_MOUSE_MOTION { input.feed(.Pointer { x: std.f32.from_bits(e.words[7]), y: std.f32.from_bits(e.words[8]) }) }
+        }
+    }
+}
+
+pub fn Window.close(move w: Window) needs { sdl.Sdl } {
+    for (_, pad) in w.pads { sdl.Sdl.close_pad(pad) }
+    if w.handle != 0 { sdl.Sdl.destroy_window(w.handle) }
+}
+
+/// Both Shift, Ctrl, Alt and Super keys count as one.
+priv fn one_modifier(scancode: u32) -> u32 { if scancode >= 228 && scancode <= 231 { scancode - 4 } else { scancode } }
+
+/// What an SDL event means for `Input`, if anything.
+pub fn translate(e: sdl.Event) -> Option<InputEvent> {
+    let w = e.words
+    let kind = w[0]
+    if kind == sdl.EVENT_KEY_DOWN || kind == sdl.EVENT_KEY_UP {
+        let key = Source.Key(one_modifier(w[6]))
+        let right = w[6] >= 228 && w[6] <= 231
+        return .Some(if kind == sdl.EVENT_KEY_UP { .Up { key } } else { .Down { key, label: .Label(if right { w[7] - 4 } else { w[7] }), repeat: (w[9] >> 8) & 0xFF != 0 } })
+    }
+    if kind == sdl.EVENT_MOUSE_MOTION {
+        return .Some(.Motion { x: std.f32.from_bits(w[9]), y: std.f32.from_bits(w[10]) })
+    }
+    if kind == sdl.EVENT_MOUSE_DOWN || kind == sdl.EVENT_MOUSE_UP {
+        let key = Source.Mouse(w[6] & 0xFF)
+        return .Some(if kind == sdl.EVENT_MOUSE_UP { .Up { key } } else { .Down { key, label: .None, repeat: false } })
+    }
+    if kind == sdl.EVENT_MOUSE_WHEEL {
+        let y = std.f32.from_bits(w[7])
+        if y == 0.0 { return .None }
+        return .Some(.Down { key: .Mouse(if y > 0.0 { WHEEL_UP } else { WHEEL_DOWN }), label: .None, repeat: false })
+    }
+    if kind == sdl.EVENT_PAD_AXIS {
+        let raw = (w[6] & 0xFFFF).to_i32()
+        let value = (if raw > 32767 { raw - 65536 } else { raw }).to_f32() / 32767.0
+        return .Some(.Axis { axis: w[5] & 0xFF, value: std.f32.max(value, -1.0) })
+    }
+    if kind == sdl.EVENT_PAD_DOWN || kind == sdl.EVENT_PAD_UP {
+        let key = Source.Pad(w[5] & 0xFF)
+        return .Some(if kind == sdl.EVENT_PAD_UP { .Up { key } } else { .Down { key, label: .None, repeat: false } })
+    }
+    if kind == sdl.EVENT_WINDOW_FOCUS_LOST { return .Some(.Focus(false)) }
+    if kind == sdl.EVENT_WINDOW_FOCUS_GAINED { return .Some(.Focus(true)) }
+    .None
+}

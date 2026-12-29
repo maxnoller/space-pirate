@@ -1,0 +1,12 @@
+/// The game itself: puts the simulation, the pilot and the engine together.
+Package {
+    name: "game"
+    entry: "game.main"
+    caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "core" }, Dep { name: "data" }, Dep { name: "flight" },
+        Dep { name: "engine", allow_ffi: true, caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "sector", allow_ffi: true, caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "math", source: .Blood }, Dep { name: "image", source: .Blood },
+    ]
+}

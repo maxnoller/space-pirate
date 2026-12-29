@@ -1,0 +1,159 @@
+/// The player's camera: from the cockpit or from behind, with a smooth change between them, free look, zoom, and
+/// a head that feels acceleration. After `camera_rig.gd`; pure, driven by what the ship shows this frame.
+namespace game
+
+@derive(Copy, Eq, Show) pub enum CameraMode { Cockpit, Chase }
+
+priv const HEAD_OFFSET: f32 = 0.004
+priv const HEAD_MOST: f32 = 0.12
+priv const HEAD_TURN: f32 = 0.03
+priv const BOOST_SHAKE: f32 = 0.0035
+priv const ENGINE_SHAKE: f32 = 0.0004
+priv const JOLT: f32 = 0.012
+/// Right, up and back from the ship.
+priv const CHASE_OFFSET: math.Vec3 = math.Vec3.new(0.0, 3.6, 17.0)
+priv const LOOK_AHEAD: f32 = 40.0
+priv const LOOK_HEIGHT: f32 = 1.2
+priv const FOLLOW: f32 = 5.0
+priv const TURN_LEAD: f32 = 9.0
+priv const ACCEL_PULL: f32 = 0.035
+/// The camera follows the ship's roll slowly: the ship rolls, not the universe.
+priv const ROLL_MOST: f32 = 0.6981317
+priv const ROLL_FOLLOW: f32 = 1.5
+priv const BLEND_TIME: f32 = 0.5
+priv const LOOK_SPEED: f32 = 0.003
+priv const DEGREE: f32 = 0.01745329
+
+/// What the camera needs to know of the ship.
+@derive(Copy) pub struct Followed {
+    pub position: math.DVec3
+    pub rotation: math.Quat
+    /// Both in the world's directions.
+    pub spin: math.Vec3
+    pub felt_accel: math.Vec3
+    pub speed: f32
+    pub engine_output: f32
+    pub boosting: bool
+    pub travelling: bool
+}
+
+pub struct CameraRig {
+    pub mode: CameraMode = .Chase
+    /// In degrees.
+    pub cockpit_fov: f32 = 76.0
+    pub chase_fov: f32 = 68.0
+    /// The pilot's eyes in the ship.
+    pub eye: math.Vec3 = math.Vec3.new(0.0, 1.08, -0.4)
+    /// Bigger ships are seen from further away.
+    pub distance: f32 = 1.0
+    /// Yaw and pitch in radians.
+    pub free_look: math.Vec2 = math.Vec2.ZERO
+    blend: f32 = 1.0
+    behind: math.Quat = math.Quat.IDENTITY
+    head: math.Vec3 = math.Vec3.ZERO
+    head_velocity: math.Vec3 = math.Vec3.ZERO
+    head_turn: math.Vec3 = math.Vec3.ZERO
+    zoom: f32 = 1.0
+    zoom_target: f32 = 1.0
+    time: f32 = 0.0
+    roll_lag: f32 = 0.0
+    shake: f32 = 0.0
+    travel: f32 = 0.0
+    started: bool = false
+}
+
+pub fn CameraRig.toggle(mut c: CameraRig) { c.mode = if c.mode == .Chase { .Cockpit } else { .Chase } }
+
+/// A jolt from a hit or a crash, 0..1.
+pub fn CameraRig.jolt(mut c: CameraRig, amount: f32) { c.shake = std.f32.min(c.shake + amount, 1.0) }
+
+/// Snaps behind the ship, for instance after it was moved somewhere else.
+pub fn CameraRig.reset(mut c: CameraRig) { c.started = false }
+
+pub fn CameraRig.zoom_by(mut c: CameraRig, factor: f32) { c.zoom_target = std.f32.clamp(c.zoom_target * factor, 0.6, 3.0) }
+
+/// `turn`: how far mouse (pixels) and gamepad (radians) move the view; without `on` it glides back.
+pub fn CameraRig.look(mut c: CameraRig, on: bool, mouse: math.Vec2, pad: math.Vec2, dt: f32) {
+    if on {
+        c.free_look = math.Vec2.new(std.f32.clamp(c.free_look.x - mouse.x * LOOK_SPEED + pad.x * 2.5 * dt, -2.6, 2.6),
+            std.f32.clamp(c.free_look.y - mouse.y * LOOK_SPEED + pad.y * 2.5 * dt, -1.3, 1.3))
+    } else {
+        c.free_look = c.free_look.scale(std.f32.exp(-6.0 * dt))
+    }
+}
+
+priv fn toward(from: f32, to: f32, step: f32) -> f32 { if std.f32.abs(to - from) <= step { to } else if to > from { from + step } else { from - step } }
+priv fn smooth(x: f32) -> f32 { let t = std.f32.clamp(x, 0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+priv fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+/// Yaw, then pitch, then roll.
+priv fn turn(pitch: f32, yaw: f32, roll: f32) -> math.Quat { math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(pitch)).mul(math.Quat.from_rotation_z(roll)) }
+
+/// Moves on by `dt` seconds and says where the picture is taken from.
+pub fn CameraRig.update(mut c: CameraRig, ship: Followed, dt: f32) -> engine.Camera {
+    if !c.started { c.started = true; c.behind = ship.rotation; c.roll_lag = 0.0; c.head = math.Vec3.ZERO; c.head_velocity = math.Vec3.ZERO }
+    c.time = c.time + dt
+    c.blend = toward(c.blend, if c.mode == .Chase { 1.0 } else { 0.0 }, dt / BLEND_TIME)
+    let s = smooth(c.blend)
+    c.zoom = mix(c.zoom, c.zoom_target, 1.0 - std.f32.exp(-8.0 * dt))
+    let to_ship = ship.rotation.conjugate()
+    let spin = to_ship.mul_vec3(ship.spin)
+    let accel = to_ship.mul_vec3(ship.felt_accel)
+
+    let (cockpit_at, cockpit_turn) = c.cockpit(ship, spin, accel, dt)
+    let (chase_at, chase_turn) = c.chase(ship, spin, accel, dt)
+    // Offsets from the ship stay exact far from the origin.
+    let at = cockpit_at.scale(1.0 - s).add(chase_at.scale(s))
+    let rotation = if s <= 0.0 { cockpit_turn } else if s >= 1.0 { chase_turn } else { cockpit_turn.slerp(chase_turn, s) }
+    if c.shake > 0.001 {
+        c.shake = c.shake * std.f32.exp(-6.0 * dt)
+        let k = c.shake * JOLT
+        rotation = rotation.mul(turn(std.f32.sin(c.time * 83.0) * k, std.f32.sin(c.time * 71.0 + 1.0) * k, std.f32.sin(c.time * 59.0 + 2.0) * k))
+    }
+    let fast = std.f32.clamp((ship.speed - 120.0) / 280.0, 0.0, 1.0)
+    // Slowly and only a little: fast changes make people sick.
+    c.travel = toward(c.travel, if ship.travelling { 1.0 } else { 0.0 }, dt * 0.6)
+    let fov = mix(c.cockpit_fov + fast * 3.2, c.chase_fov + fast * 8.0, s) + smooth(c.travel) * 5.0
+    engine.Camera { position: ship.position.add(math.DVec3.from_f32(at)), rotation: rotation.normalize_or_identity(), fov: fov * DEGREE, near: mix(0.03, 0.25, s) }
+}
+
+/// Place relative to the ship, in the world's directions, and rotation.
+priv fn CameraRig.cockpit(mut c: CameraRig, ship: Followed, spin: math.Vec3, accel: math.Vec3, dt: f32) -> (math.Vec3, math.Quat) {
+    // The head hangs back on a damped spring, solved so that long frames cannot make it swing up.
+    let target = core.limit_length(accel.scale(-HEAD_OFFSET), HEAD_MOST)
+    let k: f32 = 70.0
+    let damping = 2.0 * std.f32.sqrt(k)
+    let step = std.f32.min(dt, 0.1)
+    c.head_velocity = c.head_velocity.add(target.sub(c.head).scale(step * k)).scale(1.0 / (1.0 + step * damping + step * step * k))
+    c.head = core.limit_length(c.head.add(c.head_velocity.scale(step)), HEAD_MOST * 1.5)
+    let wanted = math.Vec3.new(head_turn(-spin.x), head_turn(-spin.y), head_turn(-spin.z * 0.4))
+    c.head_turn = c.head_turn.add(wanted.sub(c.head_turn).scale(1.0 - std.f32.exp(-10.0 * dt)))
+    let amount = (if ship.boosting { BOOST_SHAKE } else { 0.0 }) + ENGINE_SHAKE * std.f32.min(ship.engine_output, 1.0)
+    let t = c.time
+    let look = turn(
+        c.free_look.y + c.head_turn.x + (wave(t * 47.0) + wave(t * 31.3 + 1.7) * 0.6) * amount,
+        c.free_look.x + c.head_turn.y + (wave(t * 53.0 + 0.4) + wave(t * 27.1 + 2.9) * 0.6) * amount,
+        c.head_turn.z + wave(t * 41.0 + 2.2) * 0.5 * amount)
+    (ship.rotation.mul_vec3(c.eye.add(c.head)), ship.rotation.mul(look))
+}
+
+priv fn CameraRig.chase(mut c: CameraRig, ship: Followed, spin: math.Vec3, accel: math.Vec3, dt: f32) -> (math.Vec3, math.Quat) {
+    c.behind = c.behind.slerp(ship.rotation, 1.0 - std.f32.exp(-FOLLOW * dt)).normalize_or_identity()
+    c.roll_lag = c.roll_lag + spin.z * dt
+    c.roll_lag = c.roll_lag - std.f32.clamp(c.roll_lag * ROLL_FOLLOW, -ROLL_MOST, ROLL_MOST) * dt
+    if c.roll_lag > std.f32.PI { c.roll_lag = c.roll_lag - std.f32.TAU } else if c.roll_lag < -std.f32.PI { c.roll_lag = c.roll_lag + std.f32.TAU }
+    let basis = c.behind.mul(math.Quat.from_rotation_z(-c.roll_lag))
+    let orbit = turn(c.free_look.y * 0.8, c.free_look.x, 0.0)
+    let offset = orbit.mul_vec3(CHASE_OFFSET.scale(c.zoom * c.distance))
+    offset.z = offset.z + std.f32.clamp(-accel.z * ACCEL_PULL, -1.5, 3.0)
+    let at = basis.mul_vec3(offset)
+    // Aim ahead of the ship and into the turn; at the ship itself while looking around.
+    let free = std.f32.clamp(c.free_look.length() * 1.5, 0.0, 1.0)
+    let ahead = math.Vec3.new(-spin.y * TURN_LEAD, LOOK_HEIGHT + spin.x * TURN_LEAD, -LOOK_AHEAD)
+    let aim = ahead.scale(1.0 - free).add(math.Vec3.new(0.0, LOOK_HEIGHT * 0.5, 0.0).scale(free))
+    let way = ship.rotation.mul_vec3(aim).sub(at)
+    if way.length() < 0.1 { way = ship.rotation.mul_vec3(math.Vec3.NEG_Z) }
+    (at, core.look_rotation(way, basis.mul_vec3(math.Vec3.Y)))
+}
+
+priv fn head_turn(x: f32) -> f32 { std.f32.clamp(x * HEAD_TURN, -0.07, 0.07) }
+priv fn wave(x: f32) -> f32 { std.f32.sin(x) }

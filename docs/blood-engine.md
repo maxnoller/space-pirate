@@ -1,7 +1,9 @@
 # The engine
 
 `blood/engine` draws with SDL 3's GPU interface (Vulkan below it) from plain Blood, without a line of C.
-SDL also opens the window and will deliver input and sound.
+SDL also opens the window and delivers input and sound. It must be **SDL 3.4 or newer**: 3.2 has no
+`SDL_GetGPUDeviceProperties`. `toolchain.sh` unpacks an older one where the system has none; that is enough
+for the tests, not for a program that draws.
 
 ## Why not Fletch
 
@@ -35,6 +37,22 @@ Rules that keep it cheap and exact:
 SDL's limits: no timestamps on the card (`--gpu` waits for the frame instead), no reading of multisampled
 textures (distance is therefore a second colour target that gets resolved).
 
+## The other parts
+
+| File | What | Good to know |
+|---|---|---|
+| `window` | size, borderless, exclusive, monitor, vsync / mailbox / immediate, capturing the mouse, rumble | `apply` changes only what differs; a present mode the driver lacks becomes vsync, and `settings` says so |
+| `input` | keys by place or by letter, mouse, gamepad; actions with four slots each, by number and by name | fed with plain events, so tests press keys without a window; `text` is what was typed, for menus |
+| `pacing` | `Steps`: 60 simulation steps a second and the fraction to draw at; `Pacer`: frame limit | after a hitch the simulation slows down rather than doing more than 8 steps at once |
+| `sound` | WAV, buses, 3D positions, volume and pitch while playing | mixed on its own thread; the game only sends lists of commands; silent without a device |
+| `loader` | packs and sounds on two or more threads | returns a number at once; nothing is drawn or heard for it until the file is there |
+
+Without a window everything works the same: `Gpu.open(0, ...)`, `Window.none()`, `run_sound(line, false)`,
+then `Renderer.picture()`. In `game` that is `--demo SECONDS OUT.png`: a scripted flight, always the same.
+
+Not there yet: adaptive vsync (SDL's GPU interface has none), upscaling from a lower resolution, lights at the
+nozzles that shine on the ship, compressed sound files.
+
 ## Files
 
 `bake` turns GLB models, the asteroids and a font into packs that are uploaded as they are: BC7/BC5
@@ -42,9 +60,14 @@ textures with mipmaps, four levels of detail. Packs are not in Git. In `blood/`,
 `eval "$(./toolchain.sh)"`:
 
     blood build bake.main --release -o build/bake
-    build/bake ../game/assets /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf build/packs
+    build/bake ../game/assets fonts/OpenSans-SemiBold.ttf build/packs
     blood build acceptance.main --release -o build/acceptance
     build/acceptance --window --frames 2000
+    blood build game.main --release -o build/game
+    build/game --mode borderless
+
+The font is Open Sans SemiBold, Godot's own, under the SIL Open Font License: `fonts/OFL.txt` has to be
+shipped with the game.
 
 Shaders are GLSL in `engine/shaders`, compiled by `build.sh` there into `spv` (in Git).
 

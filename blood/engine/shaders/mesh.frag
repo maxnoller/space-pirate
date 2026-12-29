@@ -24,7 +24,7 @@ layout(location = 0) out vec4 out_color;
 layout(location = 1) out float out_depth;
 #endif
 void main() {
-	vec4 albedo = texture(base_map, uv) * base;
+	vec4 albedo = texture(base_map, uv) * base * color;
 	vec3 orm = texture(orm_map, uv).rgb;
 	vec3 g = normalize(gl_FrontFacing ? normal : -normal);
 	vec3 t = normalize(tangent.xyz - g * dot(g, tangent.xyz));

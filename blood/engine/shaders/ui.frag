@@ -7,6 +7,8 @@ layout(location = 3) in flat vec4 color;
 layout(location = 4) in flat vec4 kind;
 layout(location = 5) in flat vec4 atlas;
 layout(location = 0) out vec4 out_color;
+// Distance to the line through a and b, positive on its left.
+float side(vec2 a, vec2 b) { vec2 d = normalize(b - a); return dot(at - a, vec2(-d.y, d.x)); }
 void main() {
 	float a;
 	if (kind.x == 1.0) {          // y = pixels per unit of the distance field, z = weight
@@ -21,6 +23,9 @@ void main() {
 		float turn = atan(q.y, q.x) - kind.z;
 		turn = abs(turn - 6.2831853 * round(turn / 6.2831853));
 		a *= clamp((kind.w - turn) * length(q) + 0.5, 0.0, 1.0);
+	} else if (kind.x == 4.0) {
+		vec3 d = vec3(side(box.xy, box.zw), side(box.zw, atlas.xy), side(atlas.xy, box.xy));
+		a = clamp(max(min(d.x, min(d.y, d.z)), min(-d.x, min(-d.y, -d.z))) + 0.5, 0.0, 1.0);
 	} else {                      // y = corner radius
 		vec2 q = abs(at - box.xy - box.zw * 0.5) - box.zw * 0.5 + kind.y;
 		a = clamp(kind.y + 0.5 - length(max(q, 0.0)) - min(max(q.x, q.y), 0.0), 0.0, 1.0);

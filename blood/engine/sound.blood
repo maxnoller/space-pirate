@@ -1,0 +1,344 @@
+/// Sound: any number of voices mixed to stereo in software.
+///
+/// `Mixer` is plain state that turns commands into samples, so tests hear it without a device. `Sounds` is
+/// what the game talks to; it collects commands and hands them once per frame to `run_sound`, which mixes
+/// on a thread of its own.
+namespace engine
+
+pub const RATE: u32 = 48000
+/// Samples per channel that are mixed at once. Volumes and pitches glide over this time (5 ms).
+pub const BLOCK: u64 = 256
+priv const MOST_VOICES: u64 = 96
+/// -0.5 dB.
+priv const CEILING: f32 = 0.944
+/// Channel samples: how much the limiter may let go per block.
+priv const RELEASE: f32 = 1.02
+
+@derive(Show) pub struct SoundError { pub what: str }
+
+/// The groups a player can balance.
+@derive(Copy, Eq, Show) pub enum Bus { Music, Effects, Engine, Interface, Voice }
+
+priv fn Bus.index(b: Bus) -> u64 { match b { .Music => 0, .Effects => 1, .Engine => 2, .Interface => 3, .Voice => 4 } }
+
+/// A sound in memory, channels interleaved.
+pub struct Clip { samples: Vec<f32>, stereo: bool, rate: u32 }
+
+pub fn Clip.frames(c: Clip) -> u64 { c.samples.len() / (if c.stereo { 2 } else { 1 }) }
+
+/// Reads WAV files with 16 bit or 32 bit float samples, one or two channels.
+pub fn Clip.from_wav(file: [u8]) -> Clip fails { SoundError } {
+    if file.len() < 12 { fail SoundError { what: "not a WAV file" } }
+    let w = Words { at: 0 }
+    if w.next(file) != 0x46464952 { fail SoundError { what: "not a WAV file" } }
+    let _ = w.next(file)
+    if w.next(file) != 0x45564157 { fail SoundError { what: "not a WAV file" } }
+    let format: u32 = 0
+    let channels: u32 = 0
+    let rate: u32 = 0
+    let bits: u32 = 0
+    while w.at + 8 <= file.len() {
+        let kind = w.next(file)
+        let size = w.next(file).to_u64()
+        let start = w.at
+        if kind == 0x20746D66 && start + 16 <= file.len() {
+            let head = w.next(file)
+            format = head & 0xFFFF
+            channels = head >> 16
+            rate = w.next(file)
+            let _ = w.next(file)
+            bits = w.next(file) >> 16
+            // "Extensible": the real format comes later.
+            if format == 0xFFFE && start + 26 <= file.len() { format = file[start + 24].to_u32() }
+        } else if kind == 0x61746164 {
+            let end = std.num.min(start + size, file.len())
+            let known = format == 1 && bits == 16 || format == 3 && bits == 32
+            if !known || channels == 0 || channels > 2 || rate == 0 { fail SoundError { what: "unknown kind of WAV: format $format, $bits bits, $channels channels" } }
+            let step = (bits / 8).to_u64()
+            let samples: Vec<f32> = Vec.with_capacity((end - start) / step)
+            let at = start
+            while at + step * channels.to_u64() <= end {
+                for _ in 0u32..channels {
+                    if bits == 16 {
+                        let raw = file[at].to_i32() | (file[at + 1].to_i32() << 8)
+                        samples.push((if raw > 32767 { raw - 65536 } else { raw }).to_f32() / 32768.0)
+                    } else {
+                        let one = Words { at }
+                        samples.push(one.float(file))
+                    }
+                    at = at + step
+                }
+            }
+            return Clip { samples: move samples, stereo: channels == 2, rate }
+        }
+        w.at = start + size + size % 2
+    }
+    fail SoundError { what: "a WAV file without sound" }
+}
+
+/// How to play a sound. Volumes are factors; `db` makes one from decibels.
+@derive(Copy) pub struct Play {
+    pub bus: Bus = .Effects
+    pub volume: f32 = 1.0
+    /// 2: an octave higher and twice as fast.
+    pub pitch: f32 = 1.0
+    pub looped: bool = false
+    /// Where in the world; without a place it sounds the same everywhere.
+    pub place: Option<math.DVec3> = .None
+    /// With a place: at this distance the volume is as given, further away it falls with 1 / distance ...
+    pub reach: f32 = 90.0
+    /// ... and here it is silent.
+    pub silent_at: f32 = 3500.0
+    /// Seconds from silence to full volume.
+    pub fade_in: f32 = 0.0
+}
+
+pub fn db(decibels: f32) -> f32 { std.f32.pow(10.0, decibels / 20.0) }
+
+@derive(Copy, Eq, Show) pub struct ClipId { index: u64 }
+@derive(Copy, Eq, Show) pub struct VoiceId { number: u64 }
+
+pub enum SoundCommand {
+    Fill { clip: ClipId, sound: Clip }
+    Play { voice: VoiceId, clip: ClipId, how: Play }
+    Tune { voice: VoiceId, volume: f32, pitch: f32 }
+    Place { voice: VoiceId, at: math.DVec3 }
+    Stop { voice: VoiceId, fade: f32 }
+    StopAll
+    Listen { at: math.DVec3, rotation: math.Quat }
+    Bus { bus: Bus, volume: f32 }
+    Master(f32)
+}
+
+priv struct Playing {
+    id: VoiceId
+    clip: u64
+    how: Play
+    /// Next frame of the clip.
+    at: f64 = 0.0
+    /// What the last block ended with.
+    left: f32
+    right: f32
+    pitch: f32
+    /// Fading in or out: a factor and its change per block.
+    fade: f32
+    fade_step: f32
+    fresh: bool = true
+}
+
+pub struct Mixer {
+    clips: Vec<Clip> = []
+    voices: Vec<Playing> = []
+    buses: [f32; 5] = [1.0; 5]
+    master: f32 = 1.0
+    ear: math.DVec3 = math.DVec3.ZERO
+    /// Turns directions in the world into the listener's.
+    facing: math.Quat = math.Quat.IDENTITY
+    /// The block that goes out next: the limiter looks one ahead.
+    waiting: Vec<f32> = Vec.filled(512, 0.0f32)
+    waiting_need: f32 = 1.0
+    limit: f32 = 1.0
+}
+
+pub fn Mixer.playing(m: Mixer) -> u64 { m.voices.len() }
+
+pub fn Mixer.handle(mut m: Mixer, move command: SoundCommand) {
+    match move command {
+        .Fill { clip, sound } => {
+            while m.clips.len() <= clip.index { m.clips.push(Clip { samples: [], stereo: false, rate: RATE }) }
+            m.clips[clip.index] = move sound
+        }
+        .Play { voice, clip, how } => {
+            if clip.index >= m.clips.len() || m.clips[clip.index].frames() == 0 { return }
+            if m.voices.len() >= MOST_VOICES { m.drop_quietest() }
+            let start: f32 = if how.fade_in > 0.0 { 0.0 } else { 1.0 }
+            let step = if how.fade_in > 0.0 { BLOCK.to_f32() / RATE.to_f32() / how.fade_in } else { 0.0 }
+            m.voices.push(Playing { id: voice, clip: clip.index, how, left: 0.0, right: 0.0, pitch: how.pitch, fade: start, fade_step: step })
+        }
+        .Tune { voice, volume, pitch } => { for v in mut m.voices { if v.id == voice { v.how.volume = volume; v.how.pitch = pitch } } }
+        .Place { voice, at } => { for v in mut m.voices { if v.id == voice { v.how.place = .Some(at) } } }
+        .Stop { voice, fade } => { for v in mut m.voices { if v.id == voice { v.fade_step = -BLOCK.to_f32() / RATE.to_f32() / std.f32.max(fade, 0.005) } } }
+        .StopAll => m.voices.clear()
+        .Listen { at, rotation } => { m.ear = at; m.facing = rotation.conjugate() }
+        .Bus { bus, volume } => m.buses[bus.index()] = volume
+        .Master(volume) => m.master = volume
+    }
+}
+
+priv fn Mixer.drop_quietest(mut m: Mixer) {
+    let worst: u64 = 0
+    let least: f32 = std.f32.INFINITY
+    for i in 0..m.voices.len() {
+        let v = m.voices[i]
+        // Loops and new voices stay as long as possible.
+        let loud = v.left + v.right + (if v.how.looped || v.fresh { 100.0 } else { 0.0 })
+        if loud < least { least = loud; worst = i }
+    }
+    let _ = m.voices.swap_remove(worst) ?? return
+}
+
+/// Volume on the left and the right.
+priv fn Mixer.gains(m: Mixer, v: Playing) -> (f32, f32) {
+    let volume = v.how.volume * m.buses[v.how.bus.index()] * m.master * v.fade
+    if v.how.place is .Some(p) {
+        let to = p.sub(m.ear).to_f32()
+        let away = to.length()
+        // Close by at most 3 dB louder than at `reach`.
+        volume = volume * std.f32.min(v.how.reach / std.f32.max(away, 0.01), 1.4125) * std.f32.max(1.0 - away / v.how.silent_at, 0.0)
+        let side = if away > 0.01 { m.facing.mul_vec3(to.scale(1.0 / away)).x * 0.75 } else { 0.0 }
+        return (volume * std.f32.sqrt(1.0 - side), volume * std.f32.sqrt(1.0 + side))
+    }
+    (volume, volume)
+}
+
+/// Smooth curve through four samples.
+@inline priv fn between(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+    let c1 = 0.5 * (c - a)
+    let c2 = a - 2.5 * b + 2.0 * c - 0.5 * d
+    let c3 = 0.5 * (d - a) + 1.5 * (b - c)
+    ((c3 * t + c2) * t + c1) * t + b
+}
+
+priv fn sample(clip: Clip, frame: i64, channel: u64, looped: bool) -> f32 {
+    let n = clip.frames().to_i64()
+    let f = if looped { ((frame % n) + n) % n } else if frame < 0 || frame >= n { return 0.0 } else { frame }
+    clip.samples[if clip.stereo { f.to_u64() * 2 + channel } else { f.to_u64() }]
+}
+
+/// Adds one voice to the block; false when it is over.
+priv fn add_voice(clip: Clip, mut v: Playing, gains: (f32, f32), mut out: [f32]) -> bool {
+    let n = BLOCK.to_f32()
+    if v.fresh { v.left = gains.0; v.right = gains.1; v.fresh = false }
+    let (step_left, step_right) = ((gains.0 - v.left) / n, (gains.1 - v.right) / n)
+    let base = clip.rate.to_f64() / RATE.to_f64()
+    let pitch = std.f32.clamp(v.how.pitch, 0.05, 8.0)
+    let speed = v.pitch.to_f64() * base
+    let faster = (pitch - v.pitch).to_f64() * base / n.to_f64()
+    let frames = clip.frames().to_f64()
+    let silent = v.left == 0.0 && v.right == 0.0 && gains.0 == 0.0 && gains.1 == 0.0
+    if silent {
+        v.at = v.at + (v.pitch + pitch).to_f64() * 0.5 * base * n.to_f64()
+    } else {
+        for i in 0..BLOCK {
+            let f = v.at.to_i64()
+            let t = (v.at - f.to_f64()).to_f32()
+            let l = between(sample(clip, f - 1, 0, v.how.looped), sample(clip, f, 0, v.how.looped), sample(clip, f + 1, 0, v.how.looped), sample(clip, f + 2, 0, v.how.looped), t)
+            let r = if clip.stereo { between(sample(clip, f - 1, 1, v.how.looped), sample(clip, f, 1, v.how.looped), sample(clip, f + 1, 1, v.how.looped), sample(clip, f + 2, 1, v.how.looped), t) } else { l }
+            v.left = v.left + step_left
+            v.right = v.right + step_right
+            out[i * 2] = out[i * 2] + l * v.left
+            out[i * 2 + 1] = out[i * 2 + 1] + r * v.right
+            v.at = v.at + speed + faster * i.to_f64()
+        }
+    }
+    v.left = gains.0
+    v.right = gains.1
+    v.pitch = pitch
+    v.fade = std.f32.clamp(v.fade + v.fade_step, 0.0, 1.0)
+    if v.fade >= 1.0 && v.fade_step > 0.0 { v.fade_step = 0.0 }
+    if v.how.looped { if v.at >= frames { v.at = v.at - std.f64.floor(v.at / frames) * frames } } else if v.at >= frames { return false }
+    // Faded out completely: the block that just ended reached zero.
+    !(v.fade_step < 0.0 && gains.0 == 0.0 && gains.1 == 0.0)
+}
+
+/// Mixes the next `BLOCK` frames into `out` (stereo: twice as many numbers). Never louder than the ceiling.
+pub fn Mixer.mix(mut m: Mixer, mut out: [f32]) requires out.len() == 512 {
+    let next: Vec<f32> = Vec.filled(512, 0.0f32)
+    let i: u64 = 0
+    while i < m.voices.len() {
+        let gains = m.gains(m.voices[i])
+        let c = m.voices[i].clip
+        if add_voice(m.clips[c], mut m.voices[i], gains, mut next) { i = i + 1 } else { let _ = m.voices.swap_remove(i) ?? return }
+    }
+    let peak: f32 = 0.0
+    for x in next { peak = std.f32.max(peak, std.f32.abs(x)) }
+    let need = if peak > CEILING { CEILING / peak } else { 1.0 }
+    // The block going out must be low enough at both ends, and the next one at its start.
+    let end = std.f32.min(std.f32.min(m.waiting_need, need), m.limit * RELEASE)
+    let step = (end - m.limit) / BLOCK.to_f32()
+    for k in 0..BLOCK {
+        let g = m.limit + step * (k + 1).to_f32()
+        out[k * 2] = m.waiting[k * 2] * g
+        out[k * 2 + 1] = m.waiting[k * 2 + 1] * g
+    }
+    m.limit = end
+    m.waiting_need = need
+    m.waiting = move next
+}
+
+/// The game's side. Everything takes effect with the next `send`, within about 40 ms.
+pub struct Sounds { pending: Vec<SoundCommand> = [], clips: u64 = 0, voices: u64 = 0 }
+
+/// A place for a sound that is loaded later; until then playing it does nothing.
+pub fn Sounds.new_clip(mut s: Sounds) -> ClipId {
+    s.clips = s.clips + 1
+    ClipId { index: s.clips - 1 }
+}
+
+pub fn Sounds.fill(mut s: Sounds, clip: ClipId, move sound: Clip) { s.pending.push(.Fill { clip, sound: move sound }) }
+
+pub fn Sounds.play(mut s: Sounds, clip: ClipId, how: Play) -> VoiceId {
+    s.voices = s.voices + 1
+    let voice = VoiceId { number: s.voices }
+    s.pending.push(.Play { voice, clip, how })
+    voice
+}
+
+/// Changes a sound while it plays. Voices that are over are ignored, here and below.
+pub fn Sounds.tune(mut s: Sounds, voice: VoiceId, volume: f32, pitch: f32) { s.pending.push(.Tune { voice, volume, pitch }) }
+pub fn Sounds.place(mut s: Sounds, voice: VoiceId, at: math.DVec3) { s.pending.push(.Place { voice, at }) }
+pub fn Sounds.stop(mut s: Sounds, voice: VoiceId, fade: f32) { s.pending.push(.Stop { voice, fade }) }
+pub fn Sounds.stop_all(mut s: Sounds) { s.pending.push(.StopAll) }
+pub fn Sounds.listen(mut s: Sounds, at: math.DVec3, rotation: math.Quat) { s.pending.push(.Listen { at, rotation }) }
+
+/// A slider from 0 to 100. A little steeper than linear, so its lower half is useful too.
+priv fn slider(percent: f32) -> f32 { if percent < 0.5 { 0.0 } else { std.f32.pow(percent / 100.0, 1.6) } }
+pub fn Sounds.set_bus(mut s: Sounds, bus: Bus, percent: f32) { s.pending.push(.Bus { bus, volume: slider(percent) }) }
+pub fn Sounds.set_master(mut s: Sounds, percent: f32) { s.pending.push(.Master(slider(percent))) }
+
+pub fn Sounds.send(mut s: Sounds, line: std.sync.Channel<Vec<SoundCommand>>) {
+    if s.pending.len() == 0 { return }
+    let batch = std.mem.replace(mut s.pending, [])
+    match line.try_send(move batch) { .Ok(_) => {}, .Err(_) => {} }
+}
+
+/// Everything that has arrived, and whether more may come.
+priv fn take_all(line: std.sync.Channel<Vec<SoundCommand>>) -> (Vec<SoundCommand>, bool) {
+    let all: Vec<SoundCommand> = []
+    loop {
+        let next = line.try_recv()
+        match move next {
+            .Ok(batch) => all.append_move(move batch)
+            .Err(e) => return (move all, e is .Empty)
+        }
+    }
+}
+
+/// Mixes and plays until the channel is closed. Without a device time passes all the same, in silence;
+/// `audible` false does not even look for one: for tests and pictures without a window.
+pub fn run_sound(line: std.sync.Channel<Vec<SoundCommand>>, audible: bool) needs { sdl.Sdl } {
+    let m = Mixer {}
+    let _ = sdl.Sdl.set_hint(c"SDL_AUDIO_DEVICE_SAMPLE_FRAMES", c"512")
+    let _ = sdl.Sdl.set_hint(c"SDL_AUDIO_DEVICE_STREAM_ROLE", c"game")
+    let stream = if audible && sdl.Sdl.init(sdl.INIT_AUDIO) { sdl.Sdl.open_audio(sdl.DEFAULT_PLAYBACK, sdl.AudioSpec { format: sdl.AUDIO_F32, channels: 2, rate: RATE.to_i32() }, 0, 0) } else { 0 }
+    if stream != 0 { let _ = sdl.Sdl.resume_audio(stream) }
+    // Late mixing is heard at once, so go before other work.
+    let _ = sdl.Sdl.thread_priority(3)
+    let out: Vec<f32> = Vec.filled(512, 0.0f32)
+    let done: u64 = 0
+    let start = now()
+    let open = true
+    while open {
+        let news = take_all(line)
+        open = news.1
+        for command in move news.0 { m.handle(move command) }
+        // 1,536 frames ahead: three of the device's bites.
+        while stream != 0 && sdl.Sdl.queued_audio(stream) < 1536 * 8 || stream == 0 && done * 1000000000 < (now() - start) * RATE.to_u64() {
+            m.mix(mut out)
+            done = done + BLOCK
+            if stream != 0 && !sdl.Sdl.put_audio(stream, out, 2048) { break }
+        }
+        sdl.Sdl.delay(3)
+    }
+    if stream != 0 { sdl.Sdl.close_audio(stream) }
+}
