@@ -1,0 +1,146 @@
+/// The camera and everything derived from it once per frame.
+namespace engine
+
+pub const CASCADES: u64 = 4
+
+@derive(Copy) pub struct Camera {
+    /// Metres from the sector's origin. Everything on the card is relative to this.
+    pub position: math.DVec3
+    pub rotation: math.Quat
+    /// Vertical, in radians.
+    pub fov: f32 = 1.2
+    pub near: f32 = 0.05
+}
+
+@derive(Copy) pub struct Light {
+    /// Towards the light.
+    pub direction: math.Vec3
+    pub color: math.Vec3
+}
+
+@derive(Copy) pub struct Environment {
+    pub sun: Light
+    pub fill: Light
+    pub ambient: math.Vec3
+    pub sky_share: f32 = 0.4
+    /// View distances where the four shadow maps end.
+    pub shadow_ends: [f32; 4] = [18.0, 72.0, 270.0, 900.0]
+}
+
+@derive(Copy) pub struct Cascade {
+    /// Middle relative to the camera, and the half size of the square it covers.
+    pub center: math.Vec3
+    pub radius: f32
+}
+
+@derive(Copy) pub struct View {
+    pub camera: Camera
+    pub right: math.Vec3
+    pub up: math.Vec3
+    pub forward: math.Vec3
+    pub tan_x: f32
+    pub tan_y: f32
+    /// Pixels per metre at a distance of one metre.
+    pub pixels: f32
+    pub light_right: math.Vec3
+    pub light_up: math.Vec3
+    pub sun: math.Vec3
+    pub cascades: [Cascade; 4]
+    /// Lengths of the side planes' normals (right/left, top/bottom).
+    pub side_x: f32
+    pub side_y: f32
+}
+
+/// How far towards the sun shadow casters are looked for.
+priv const SHADOW_DEPTH: f32 = 4000.0
+
+pub fn View.new(camera: Camera, env: Environment, width: u32, height: u32, shadow_size: u32) -> View {
+    let q = camera.rotation
+    let forward = q.mul_vec3(math.Vec3.NEG_Z)
+    let tan_y = std.f32.tan(camera.fov * 0.5)
+    let tan_x = tan_y * width.to_f32() / height.to_f32()
+    let sun = env.sun.direction
+    let light_right = (if std.f32.abs(sun.y) < 0.95 { math.Vec3.Y } else { math.Vec3.X }).cross(sun).normalize_or_zero()
+    let light_up = sun.cross(light_right)
+    let cascades: [Cascade; 4] = [Cascade { center: math.Vec3.ZERO, radius: 1.0 }; 4]
+    let from: f32 = camera.near
+    let spread = tan_x * tan_x + tan_y * tan_y
+    for i in 0..4 {
+        let to = env.shadow_ends[i]
+        // The smallest sphere around the slice of the view keeps its size while the camera turns.
+        let middle = std.f32.min((from + to) * 0.5 * (1.0 + spread), to)
+        let radius = std.f32.ceil(std.f32.sqrt((to - middle) * (to - middle) + to * to * spread) * 1.02)
+        // Whole texel steps in the world stop the edges from crawling.
+        let texel = (radius * 2.0 / shadow_size.to_f32()).to_f64()
+        let world = camera.position.add(math.DVec3.from_f32(forward.scale(middle)))
+        let along = world.dot(math.DVec3.from_f32(light_right))
+        let above = world.dot(math.DVec3.from_f32(light_up))
+        let dx = (std.f64.round(along / texel) * texel - along).to_f32()
+        let dy = (std.f64.round(above / texel) * texel - above).to_f32()
+        cascades[i] = Cascade { center: forward.scale(middle).add(light_right.scale(dx)).add(light_up.scale(dy)), radius }
+        from = to
+    }
+    View {
+        camera, right: q.mul_vec3(math.Vec3.X), up: q.mul_vec3(math.Vec3.Y), forward, tan_x, tan_y,
+        pixels: height.to_f32() * 0.5 / tan_y, light_right, light_up, sun, cascades,
+        side_x: std.f32.sqrt(1.0 + tan_x * tan_x), side_y: std.f32.sqrt(1.0 + tan_y * tan_y),
+    }
+}
+
+/// Bit 0: seen by the camera; bits 1 to 4: throws a shadow into that cascade.
+@inline pub fn View.sees(v: View, p: math.Vec3, radius: f32) -> u32 {
+    let mask: u32 = 0
+    let depth = p.dot(v.forward)
+    if depth > -radius {
+        let x = std.f32.abs(p.dot(v.right))
+        let y = std.f32.abs(p.dot(v.up))
+        if x - depth * v.tan_x < radius * v.side_x && y - depth * v.tan_y < radius * v.side_y { mask = 1 }
+    }
+    let lx = p.dot(v.light_right)
+    let ly = p.dot(v.light_up)
+    let lz = p.dot(v.sun)
+    for i in 0..4 {
+        let c = v.cascades[i]
+        let reach = c.radius + radius
+        // Too small to cover a texel or two: no shadow worth drawing.
+        if radius * 300.0 < c.radius { continue }
+        if std.f32.abs(lx - c.center.dot(v.light_right)) < reach && std.f32.abs(ly - c.center.dot(v.light_up)) < reach
+            && lz - c.center.dot(v.sun) > -reach && lz - c.center.dot(v.sun) < SHADOW_DEPTH { mask = mask | (2u32 << i.to_u32()) }
+    }
+    mask
+}
+
+priv fn push_rows(mut out: Vec<f32>, x: math.Vec4, y: math.Vec4, z: math.Vec4, w: math.Vec4) {
+    for r in [math.Vec4.X, math.Vec4.Y, math.Vec4.Z, math.Vec4.W] {
+        out.push(x.dot(r)); out.push(y.dot(r)); out.push(z.dot(r)); out.push(w.dot(r))
+    }
+}
+
+/// Camera relative position to a cascade's clip space (`map` = false) or to its texture (`map` = true).
+pub fn View.push_cascade(v: View, i: u64, map: bool, mut out: Vec<f32>) {
+    let c = v.cascades[i]
+    let k = 1.0 / c.radius
+    let d = 0.5 / SHADOW_DEPTH
+    let x = v.light_right.scale(k).extend(-c.center.dot(v.light_right) * k)
+    let y = v.light_up.scale(k).extend(-c.center.dot(v.light_up) * k)
+    let z = v.sun.scale(-d).extend(c.center.dot(v.sun) * d + 0.5)
+    if map {
+        push_rows(mut out, x.scale(0.5).add(math.Vec4.W.scale(0.5)), y.scale(-0.5).add(math.Vec4.W.scale(0.5)), z, math.Vec4.W)
+    } else {
+        push_rows(mut out, x, y, z, math.Vec4.W)
+    }
+}
+
+/// Reversed depth without a far plane: 1 at the near plane, 0 at infinity.
+pub fn View.push_projection(v: View, mut out: Vec<f32>) {
+    push_rows(mut out, v.right.scale(1.0 / v.tan_x).extend(0.0), v.up.scale(1.0 / v.tan_y).extend(0.0),
+        math.Vec4.W.scale(v.camera.near), v.forward.extend(0.0))
+}
+
+/// The point's place on a screen of this size in pixels, if it is in front of the camera.
+pub fn View.project(v: View, world: math.DVec3, width: u32, height: u32) -> Option<math.Vec2> {
+    let p = world.sub(v.camera.position).to_f32()
+    let depth = p.dot(v.forward)
+    if depth <= v.camera.near { return .None }
+    .Some(math.Vec2.new((p.dot(v.right) / depth / v.tan_x * 0.5 + 0.5) * width.to_f32(), (0.5 - p.dot(v.up) / depth / v.tan_y * 0.5) * height.to_f32()))
+}

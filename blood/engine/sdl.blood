@@ -1,0 +1,320 @@
+/// The part of SDL 3.4 the engine uses, one to one. C pointers are plain `u64` (0 = null) and never
+/// leave this package. Struct layouts and numbers are those of `SDL_gpu.h`.
+namespace engine.sdl
+
+pub const INIT_VIDEO: u32 = 0x20
+pub const WINDOW_FULLSCREEN: u64 = 0x1
+pub const WINDOW_HIDDEN: u64 = 0x8
+pub const WINDOW_BORDERLESS: u64 = 0x10
+pub const WINDOW_RESIZABLE: u64 = 0x20
+pub const WINDOW_HIGH_PIXEL_DENSITY: u64 = 0x2000
+
+pub const EVENT_QUIT: u32 = 0x100
+pub const EVENT_WINDOW_CLOSE: u32 = 0x210
+pub const EVENT_KEY_DOWN: u32 = 0x300
+
+pub const R8G8B8A8_UNORM: u32 = 4
+pub const R8_UNORM: u32 = 2
+pub const BC5_RG_UNORM: u32 = 17
+pub const BC7_RGBA_UNORM: u32 = 18
+pub const R16G16B16A16_FLOAT: u32 = 29
+pub const R32_FLOAT: u32 = 30
+pub const R11G11B10_UFLOAT: u32 = 33
+pub const R8G8B8A8_SRGB: u32 = 52
+pub const BC7_RGBA_SRGB: u32 = 57
+pub const D32_FLOAT: u32 = 60
+
+pub const USE_SAMPLER: u32 = 1
+pub const USE_COLOR: u32 = 2
+pub const USE_DEPTH: u32 = 4
+
+pub const BUFFER_INDEX: u32 = 2
+pub const BUFFER_STORAGE: u32 = 8
+
+pub const LOAD: u32 = 0
+pub const CLEAR: u32 = 1
+pub const DISCARD: u32 = 2
+pub const STORE: u32 = 0
+pub const DROP: u32 = 1
+pub const RESOLVE: u32 = 2
+pub const RESOLVE_AND_STORE: u32 = 3
+
+pub const SPIRV: u32 = 2
+
+pub const CULL_NONE: u32 = 0
+pub const CULL_FRONT: u32 = 1
+pub const CULL_BACK: u32 = 2
+
+pub const LESS_OR_EQUAL: u32 = 4
+pub const GREATER: u32 = 5
+pub const GREATER_OR_EQUAL: u32 = 7
+pub const ALWAYS: u32 = 8
+
+pub const ZERO: u32 = 1
+pub const ONE: u32 = 2
+pub const SRC_ALPHA: u32 = 7
+pub const ONE_MINUS_SRC_ALPHA: u32 = 8
+
+pub const VSYNC: u32 = 0
+pub const IMMEDIATE: u32 = 1
+pub const MAILBOX: u32 = 2
+
+@repr(C) @derive(Copy) pub struct TextureInfo {
+    pub kind: u32
+    pub format: u32
+    pub usage: u32
+    pub width: u32
+    pub height: u32
+    pub layers: u32
+    pub levels: u32
+    pub samples: u32
+    pub props: u32
+}
+
+@repr(C) @derive(Copy) pub struct SamplerInfo {
+    pub min_filter: u32
+    pub mag_filter: u32
+    pub mip_mode: u32
+    pub wrap_u: u32
+    pub wrap_v: u32
+    pub wrap_w: u32
+    pub lod_bias: f32
+    pub anisotropy: f32
+    pub compare: u32
+    pub min_lod: f32
+    pub max_lod: f32
+    pub use_anisotropy: bool
+    pub use_compare: bool
+    pub pad: [u8; 2]
+    pub props: u32
+}
+
+@repr(C) @derive(Copy) pub struct ShaderInfo {
+    pub size: u64
+    pub code: u64
+    pub entry: u64
+    pub format: u32
+    pub stage: u32
+    pub samplers: u32
+    pub storage_textures: u32
+    pub storage_buffers: u32
+    pub uniform_buffers: u32
+    pub props: u32
+}
+
+@repr(C) @derive(Copy) pub struct BufferInfo {
+    pub usage: u32
+    pub size: u32
+    pub props: u32
+}
+
+@repr(C) @derive(Copy) pub struct ColorDescription {
+    pub format: u32
+    pub src_color: u32
+    pub dst_color: u32
+    pub color_op: u32
+    pub src_alpha: u32
+    pub dst_alpha: u32
+    pub alpha_op: u32
+    pub write_mask: u8
+    pub blend: bool
+    pub masked: bool
+    pub pad: [u8; 5]
+}
+
+@repr(C) @derive(Copy) pub struct StencilOps {
+    pub fail_op: u32
+    pub pass_op: u32
+    pub depth_fail_op: u32
+    pub compare: u32
+}
+
+@repr(C) @derive(Copy) pub struct PipelineInfo {
+    pub vertex_shader: u64
+    pub fragment_shader: u64
+    pub vertex_buffers: u64
+    pub vertex_buffer_count: u32
+    pub vertex_attributes: u64
+    pub vertex_attribute_count: u32
+    pub pad_vertex: u32
+    pub primitive: u32
+    pub fill: u32
+    pub cull: u32
+    pub front_face: u32
+    pub bias_constant: f32
+    pub bias_clamp: f32
+    pub bias_slope: f32
+    pub use_bias: bool
+    pub depth_clip: bool
+    pub pad_raster: [u8; 2]
+    pub samples: u32
+    pub sample_mask: u32
+    pub use_mask: bool
+    pub alpha_to_coverage: bool
+    pub pad_samples: [u8; 2]
+    pub depth_compare: u32
+    pub stencil_back: StencilOps
+    pub stencil_front: StencilOps
+    pub stencil_read: u8
+    pub stencil_write: u8
+    pub depth_test: bool
+    pub depth_write: bool
+    pub stencil_test: bool
+    pub pad_depth: [u8; 3]
+    pub colors: u64
+    pub color_count: u32
+    pub depth_format: u32
+    pub has_depth: bool
+    pub pad_target: [u8; 7]
+    pub props: u32
+}
+
+@repr(C) @derive(Copy) pub struct ColorTarget {
+    pub texture: u64
+    pub level: u32
+    pub layer: u32
+    pub clear: [f32; 4]
+    pub load: u32
+    pub store: u32
+    pub resolve_texture: u64
+    pub resolve_level: u32
+    pub resolve_layer: u32
+    pub cycle: bool
+    pub cycle_resolve: bool
+    pub pad: [u8; 2]
+}
+
+@repr(C) @derive(Copy) pub struct DepthTarget {
+    pub texture: u64
+    pub clear: f32
+    pub load: u32
+    pub store: u32
+    pub stencil_load: u32
+    pub stencil_store: u32
+    pub cycle: bool
+    pub clear_stencil: u8
+    pub level: u8
+    pub layer: u8
+}
+
+@repr(C) @derive(Copy) pub struct BufferBinding {
+    pub buffer: u64
+    pub offset: u32
+}
+
+@repr(C) @derive(Copy) pub struct BufferRegion {
+    pub buffer: u64
+    pub offset: u32
+    pub size: u32
+}
+
+@repr(C) @derive(Copy) pub struct TextureTransfer {
+    pub buffer: u64
+    pub offset: u32
+    pub pixels_per_row: u32
+    pub rows_per_layer: u32
+}
+
+@repr(C) @derive(Copy) pub struct TextureRegion {
+    pub texture: u64
+    pub level: u32
+    pub layer: u32
+    pub x: u32
+    pub y: u32
+    pub z: u32
+    pub w: u32
+    pub h: u32
+    pub d: u32
+}
+
+@repr(C) @derive(Copy) pub struct TextureBinding {
+    pub texture: u64
+    pub sampler: u64
+}
+
+/// `SDL_Event`: 128 bytes, read as words. `words[0]` is the kind.
+@repr(C) @derive(Copy) pub struct Event {
+    pub words: [u32; 32]
+}
+
+@repr(C) @derive(Copy) pub struct TimeSpec {
+    pub seconds: i64
+    pub nanos: i64
+}
+
+pub shareable extern service Sdl {
+    fn init(flags: u32) -> bool = "SDL_Init"
+    fn quit() = "SDL_Quit"
+    fn set_hint(name: std.ffi.CStr, value: std.ffi.CStr) -> bool = "SDL_SetHint"
+    fn get_error() -> std.ffi.CStr = "SDL_GetError"
+    fn create_window(title: std.ffi.CStr, w: i32, h: i32, flags: u64) -> u64 = "SDL_CreateWindow"
+    fn destroy_window(window: u64) = "SDL_DestroyWindow"
+    fn poll_event(mut event: Event) -> bool = "SDL_PollEvent"
+    fn ticks_ns() -> u64 = "SDL_GetTicksNS"
+    fn delay_precise(ns: u64) = "SDL_DelayPrecise"
+    fn clock(id: i32, mut time: TimeSpec) -> i32 = "clock_gettime"
+
+    /// Memory outside of Blood, for data a C struct points to: the address of a Blood value is only good
+    /// during the call it is passed to.
+    fn allocate(size: u64) -> u64 = "SDL_malloc"
+    fn free(memory: u64) = "SDL_free"
+    fn copy_colors(target: u64, @ptr source: [ColorDescription], size: u64) -> u64 = "SDL_memcpy"
+    fn copy_in(target: u64, @ptr source: [u8], size: u64) -> u64 = "SDL_memcpy"
+    fn copy_floats(target: u64, @ptr source: [f32], size: u64) -> u64 = "SDL_memcpy"
+    fn copy_words(target: u64, @ptr source: [u32], size: u64) -> u64 = "SDL_memcpy"
+    fn copy_out(@ptr mut target: [u8], source: u64, size: u64) -> u64 = "SDL_memcpy"
+
+    fn create_device(formats: u32, debug: bool, name: Option<std.ffi.CStr>) -> u64 = "SDL_CreateGPUDevice"
+    fn destroy_device(device: u64) = "SDL_DestroyGPUDevice"
+    fn device_properties(device: u64) -> u32 = "SDL_GetGPUDeviceProperties"
+    fn property(props: u32, name: std.ffi.CStr, fallback: std.ffi.CStr) -> std.ffi.CStr = "SDL_GetStringProperty"
+    fn claim_window(device: u64, window: u64) -> bool = "SDL_ClaimWindowForGPUDevice"
+    fn release_window(device: u64, window: u64) = "SDL_ReleaseWindowFromGPUDevice"
+    fn supports_present(device: u64, window: u64, mode: u32) -> bool = "SDL_WindowSupportsGPUPresentMode"
+    fn set_swapchain(device: u64, window: u64, composition: u32, mode: u32) -> bool = "SDL_SetGPUSwapchainParameters"
+    fn swapchain_format(device: u64, window: u64) -> u32 = "SDL_GetGPUSwapchainTextureFormat"
+    fn wait_idle(device: u64) -> bool = "SDL_WaitForGPUIdle"
+
+    fn create_shader(device: u64, info: ShaderInfo) -> u64 = "SDL_CreateGPUShader"
+    fn release_shader(device: u64, shader: u64) = "SDL_ReleaseGPUShader"
+    fn create_pipeline(device: u64, info: PipelineInfo) -> u64 = "SDL_CreateGPUGraphicsPipeline"
+    fn release_pipeline(device: u64, pipeline: u64) = "SDL_ReleaseGPUGraphicsPipeline"
+    fn create_texture(device: u64, info: TextureInfo) -> u64 = "SDL_CreateGPUTexture"
+    fn release_texture(device: u64, texture: u64) = "SDL_ReleaseGPUTexture"
+    fn create_sampler(device: u64, info: SamplerInfo) -> u64 = "SDL_CreateGPUSampler"
+    fn release_sampler(device: u64, sampler: u64) = "SDL_ReleaseGPUSampler"
+    fn create_buffer(device: u64, info: BufferInfo) -> u64 = "SDL_CreateGPUBuffer"
+    fn release_buffer(device: u64, buffer: u64) = "SDL_ReleaseGPUBuffer"
+    fn create_transfer(device: u64, info: BufferInfo) -> u64 = "SDL_CreateGPUTransferBuffer"
+    fn release_transfer(device: u64, buffer: u64) = "SDL_ReleaseGPUTransferBuffer"
+    fn map(device: u64, transfer: u64, cycle: bool) -> u64 = "SDL_MapGPUTransferBuffer"
+    fn unmap(device: u64, transfer: u64) = "SDL_UnmapGPUTransferBuffer"
+
+    fn acquire_commands(device: u64) -> u64 = "SDL_AcquireGPUCommandBuffer"
+    fn acquire_swapchain(commands: u64, window: u64, mut texture: u64, mut w: u32, mut h: u32) -> bool = "SDL_WaitAndAcquireGPUSwapchainTexture"
+    fn submit(commands: u64) -> bool = "SDL_SubmitGPUCommandBuffer"
+    fn submit_with_fence(commands: u64) -> u64 = "SDL_SubmitGPUCommandBufferAndAcquireFence"
+    fn wait_fences(device: u64, all: bool, @ptr fences: [u64], count: u32) -> bool = "SDL_WaitForGPUFences"
+    fn release_fence(device: u64, fence: u64) = "SDL_ReleaseGPUFence"
+
+    fn begin_copy(commands: u64) -> u64 = "SDL_BeginGPUCopyPass"
+    fn end_copy(pass: u64) = "SDL_EndGPUCopyPass"
+    fn upload_buffer(pass: u64, source: BufferBinding, target: BufferRegion, cycle: bool) = "SDL_UploadToGPUBuffer"
+    fn upload_texture(pass: u64, source: TextureTransfer, target: TextureRegion, cycle: bool) = "SDL_UploadToGPUTexture"
+    fn download_texture(pass: u64, source: TextureRegion, target: TextureTransfer) = "SDL_DownloadFromGPUTexture"
+    fn generate_mipmaps(commands: u64, texture: u64) = "SDL_GenerateMipmapsForGPUTexture"
+
+    fn begin_pass(commands: u64, @ptr colors: [ColorTarget], count: u32, depth: DepthTarget) -> u64 = "SDL_BeginGPURenderPass"
+    fn begin_color_pass(commands: u64, @ptr colors: [ColorTarget], count: u32, no_depth: u64) -> u64 = "SDL_BeginGPURenderPass"
+    fn begin_depth_pass(commands: u64, no_colors: u64, count: u32, depth: DepthTarget) -> u64 = "SDL_BeginGPURenderPass"
+    fn end_pass(pass: u64) = "SDL_EndGPURenderPass"
+    fn bind_pipeline(pass: u64, pipeline: u64) = "SDL_BindGPUGraphicsPipeline"
+    fn bind_index_buffer(pass: u64, binding: BufferBinding, size: u32) = "SDL_BindGPUIndexBuffer"
+    fn bind_vertex_storage(pass: u64, first: u32, @ptr buffers: [u64], count: u32) = "SDL_BindGPUVertexStorageBuffers"
+    fn bind_vertex_samplers(pass: u64, first: u32, @ptr bindings: [TextureBinding], count: u32) = "SDL_BindGPUVertexSamplers"
+    fn bind_fragment_samplers(pass: u64, first: u32, @ptr bindings: [TextureBinding], count: u32) = "SDL_BindGPUFragmentSamplers"
+    fn push_vertex(commands: u64, slot: u32, @ptr data: [f32], size: u32) = "SDL_PushGPUVertexUniformData"
+    fn push_fragment(commands: u64, slot: u32, @ptr data: [f32], size: u32) = "SDL_PushGPUFragmentUniformData"
+    fn draw(pass: u64, vertices: u32, instances: u32, first_vertex: u32, first_instance: u32) = "SDL_DrawGPUPrimitives"
+    fn draw_indexed(pass: u64, indices: u32, instances: u32, first_index: u32, vertex_offset: i32, first_instance: u32) = "SDL_DrawGPUIndexedPrimitives"
+}

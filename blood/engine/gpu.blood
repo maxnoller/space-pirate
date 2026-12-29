@@ -1,0 +1,177 @@
+/// The graphics card: device, textures, buffers and pipelines, without SDL's bookkeeping. Handles are
+/// plain numbers that stay valid until the device is closed.
+namespace engine
+
+/// Something in SDL or the driver failed.
+@derive(Show) pub struct GpuError { pub what: str }
+
+@derive(Copy) pub struct Gpu {
+    pub device: u64
+    pub window: u64
+    pub linear: u64
+    pub nearest: u64
+    pub material: u64
+    pub sky: u64
+    pub shadow: u64
+}
+
+@derive(Copy, Eq) pub enum Blend { Off, Add, Alpha }
+@derive(Copy, Eq) pub enum Depth { Off, Test, TestAndWrite, Shadow }
+
+pub struct PipelineDesc {
+    pub vertex: str
+    pub fragment: str
+    /// Vertex stage: textures, storage buffers. Fragment stage: textures, uniform blocks.
+    pub vertex_samplers: u32 = 0
+    pub vertex_buffers: u32 = 0
+    pub fragment_samplers: u32 = 0
+    pub fragment_uniforms: u32 = 1
+    pub formats: Vec<u32>
+    pub blend: Blend = .Off
+    pub depth: Depth = .Off
+    pub cull: u32 = sdl.CULL_NONE
+    pub samples: u32 = 0
+    pub strip: bool = false
+    /// Write only the first colour target.
+    pub first_only: bool = false
+}
+
+pub fn failure(what: str) -> GpuError needs { sdl.Sdl } {
+    let text = sdl.Sdl.get_error().to_str() ?? "?"
+    GpuError { what: "$what: $text" }
+}
+
+pub fn checked(handle: u64, what: str) -> u64 needs { sdl.Sdl } fails { GpuError } {
+    if handle == 0 { fail failure(what) }
+    handle
+}
+
+priv fn sampler(device: u64, filter: u32, wrap: u32, anisotropy: f32, compare: bool, wrap_v: u32) -> u64 needs { sdl.Sdl } fails { GpuError } {
+    checked(sdl.Sdl.create_sampler(device, sdl.SamplerInfo {
+        min_filter: filter, mag_filter: filter, mip_mode: filter, wrap_u: wrap, wrap_v, wrap_w: wrap, lod_bias: 0.0,
+        anisotropy, compare: if compare { sdl.LESS_OR_EQUAL } else { 0 }, min_lod: 0.0, max_lod: 32.0,
+        use_anisotropy: anisotropy > 1.0, use_compare: compare, pad: [0, 0], props: 0,
+    }), "sampler")?
+}
+
+/// `debug` turns on Vulkan's validation layer, if installed.
+pub fn Gpu.open(window: u64, debug: bool, anisotropy: f32) -> Gpu needs { sdl.Sdl } fails { GpuError } {
+    let device = checked(sdl.Sdl.create_device(sdl.SPIRV, debug, .None), "graphics device")?
+    if window != 0 && !sdl.Sdl.claim_window(device, window) { fail failure("window surface") }
+    Gpu {
+        device, window,
+        linear: sampler(device, 1, 2, 1.0, false, 2)?, nearest: sampler(device, 0, 2, 1.0, false, 2)?,
+        material: sampler(device, 1, 0, anisotropy, false, 0)?, sky: sampler(device, 1, 0, 1.0, false, 2)?,
+        shadow: sampler(device, 1, 2, 1.0, true, 2)?,
+    }
+}
+
+pub fn Gpu.name(g: Gpu) -> str needs { sdl.Sdl } {
+    let props = sdl.Sdl.device_properties(g.device)
+    let name = sdl.Sdl.property(props, c"SDL.gpu.device.name", c"?").to_str() ?? "?"
+    let driver = sdl.Sdl.property(props, c"SDL.gpu.device.driver_info", c"?").to_str() ?? "?"
+    "$name, $driver"
+}
+
+@derive(Copy) pub struct TextureDesc {
+    pub format: u32
+    pub width: u32
+    pub height: u32
+    pub usage: u32 = sdl.USE_SAMPLER
+    pub layers: u32 = 1
+    pub levels: u32 = 1
+    pub samples: u32 = 0
+}
+
+pub fn Gpu.texture(g: Gpu, t: TextureDesc) -> u64 needs { sdl.Sdl } fails { GpuError } {
+    checked(sdl.Sdl.create_texture(g.device, sdl.TextureInfo {
+        kind: if t.layers > 1 { 1 } else { 0 }, format: t.format, usage: t.usage, width: t.width, height: t.height,
+        layers: t.layers, levels: t.levels, samples: t.samples, props: 0,
+    }), "texture")?
+}
+
+pub fn Gpu.buffer(g: Gpu, usage: u32, size: u32) -> u64 needs { sdl.Sdl } fails { GpuError } {
+    checked(sdl.Sdl.create_buffer(g.device, sdl.BufferInfo { usage, size, props: 0 }), "buffer")?
+}
+
+/// Memory the processor writes and the card copies from.
+pub fn Gpu.staging(g: Gpu, size: u32, download: bool) -> u64 needs { sdl.Sdl } fails { GpuError } {
+    checked(sdl.Sdl.create_transfer(g.device, sdl.BufferInfo { usage: if download { 1 } else { 0 }, size, props: 0 }), "staging buffer")?
+}
+
+/// A running copy from the processor's memory: begin with the bytes, name the targets, end.
+@derive(Copy) pub struct Upload { pub pass: u64, pub staging: u64, commands: u64 }
+
+pub fn Gpu.begin_upload(g: Gpu, bytes: [u8]) -> Upload needs { sdl.Sdl } fails { GpuError } {
+    let staging = g.staging(bytes.len().to_u32(), false)?
+    let memory = checked(sdl.Sdl.map(g.device, staging, false), "map")?
+    let _ = sdl.Sdl.copy_in(memory, bytes, bytes.len())
+    sdl.Sdl.unmap(g.device, staging)
+    let commands = checked(sdl.Sdl.acquire_commands(g.device), "commands")?
+    Upload { pass: sdl.Sdl.begin_copy(commands), staging, commands }
+}
+
+pub fn Upload.to_buffer(u: Upload, offset: u32, buffer: u64, at: u32, size: u32) needs { sdl.Sdl } {
+    sdl.Sdl.upload_buffer(u.pass, sdl.BufferBinding { buffer: u.staging, offset }, sdl.BufferRegion { buffer, offset: at, size }, false)
+}
+
+pub fn Upload.to_texture(u: Upload, offset: u32, target: sdl.TextureRegion) needs { sdl.Sdl } {
+    sdl.Sdl.upload_texture(u.pass, sdl.TextureTransfer { buffer: u.staging, offset, pixels_per_row: 0, rows_per_layer: 0 }, target, false)
+}
+
+pub fn Gpu.end_upload(g: Gpu, u: Upload) needs { sdl.Sdl } fails { GpuError } {
+    sdl.Sdl.end_copy(u.pass)
+    if !sdl.Sdl.submit(u.commands) { fail failure("upload") }
+    sdl.Sdl.release_transfer(g.device, u.staging)
+}
+
+priv fn Gpu.shader(g: Gpu, folder: str, name: str, stage: u32, samplers: u32, buffers: u32, uniforms: u32) -> u64 needs { sdl.Sdl, std.sys.Fs } fails { GpuError, std.sys.IoError } {
+    let code = std.sys.Fs.read("$folder/$name.spv")?
+    let memory = checked(sdl.Sdl.allocate(code.len()), "memory")?
+    defer sdl.Sdl.free(memory)
+    let _ = sdl.Sdl.copy_in(memory, code, code.len())
+    checked(sdl.Sdl.create_shader(g.device, sdl.ShaderInfo {
+        size: code.len(), code: memory, entry: c"main".as_ptr(), format: sdl.SPIRV, stage, samplers,
+        storage_textures: 0, storage_buffers: buffers, uniform_buffers: uniforms, props: 0,
+    }), name)?
+}
+
+pub fn Gpu.pipeline(g: Gpu, folder: str, d: PipelineDesc) -> u64 needs { sdl.Sdl, std.sys.Fs } fails { GpuError, std.sys.IoError } {
+    let vertex = g.shader(folder, d.vertex, 0, d.vertex_samplers, d.vertex_buffers, if d.vertex == "screen.vert" { 0 } else { 1 })?
+    let fragment = g.shader(folder, d.fragment, 1, d.fragment_samplers, 0, d.fragment_uniforms)?
+    let colors: Vec<sdl.ColorDescription> = []
+    for format in d.formats {
+        let skip = d.first_only && colors.len() > 0
+        colors.push(sdl.ColorDescription {
+            format, src_color: if d.blend == .Alpha { sdl.SRC_ALPHA } else { sdl.ONE }, dst_color: if d.blend == .Alpha { sdl.ONE_MINUS_SRC_ALPHA } else { sdl.ONE }, color_op: 1,
+            src_alpha: sdl.ONE, dst_alpha: if d.blend == .Alpha { sdl.ONE_MINUS_SRC_ALPHA } else { sdl.ONE }, alpha_op: 1,
+            write_mask: if skip { 0 } else { 15 }, blend: d.blend != .Off && !skip, masked: skip, pad: [0; 5],
+        })
+    }
+    let size = colors.len() * std.mem.size_of<sdl.ColorDescription>()
+    let memory = checked(sdl.Sdl.allocate(size + 1), "memory")?
+    defer sdl.Sdl.free(memory)
+    let _ = sdl.Sdl.copy_colors(memory, colors, size)
+    let stencil = sdl.StencilOps { fail_op: 0, pass_op: 0, depth_fail_op: 0, compare: 0 }
+    let shadow = d.depth == .Shadow
+    let pipeline = checked(sdl.Sdl.create_pipeline(g.device, sdl.PipelineInfo {
+        vertex_shader: vertex, fragment_shader: fragment, vertex_buffers: 0, vertex_buffer_count: 0, vertex_attributes: 0, vertex_attribute_count: 0, pad_vertex: 0,
+        primitive: if d.strip { 1 } else { 0 }, fill: 0, cull: d.cull, front_face: 0,
+        bias_constant: 0.0, bias_clamp: 0.0, bias_slope: if shadow { 1.5 } else { 0.0 }, use_bias: shadow, depth_clip: !shadow, pad_raster: [0, 0],
+        samples: d.samples, sample_mask: 0, use_mask: false, alpha_to_coverage: false, pad_samples: [0, 0],
+        depth_compare: if shadow { sdl.LESS_OR_EQUAL } else { sdl.GREATER_OR_EQUAL }, stencil_back: stencil, stencil_front: stencil, stencil_read: 0, stencil_write: 0,
+        depth_test: d.depth != .Off, depth_write: shadow || d.depth == .TestAndWrite, stencil_test: false, pad_depth: [0, 0, 0],
+        colors: if colors.len() > 0 { memory } else { 0 }, color_count: colors.len().to_u32(),
+        depth_format: sdl.D32_FLOAT, has_depth: shadow || d.samples > 0, pad_target: [0; 7], props: 0,
+    }), d.fragment)?
+    sdl.Sdl.release_shader(g.device, vertex)
+    sdl.Sdl.release_shader(g.device, fragment)
+    pipeline
+}
+
+pub fn color_target(texture: u64, load: u32, store: u32) -> sdl.ColorTarget {
+    sdl.ColorTarget {
+        texture, level: 0, layer: 0, clear: [0.0, 0.0, 0.0, 0.0], load, store, resolve_texture: 0, resolve_level: 0, resolve_layer: 0,
+        cycle: load != sdl.LOAD, cycle_resolve: false, pad: [0, 0],
+    }
+}

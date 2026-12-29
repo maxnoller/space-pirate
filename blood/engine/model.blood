@@ -1,0 +1,177 @@
+/// Models from packs (written by `bake`): geometry in one shared pair of buffers, textures as they are.
+namespace engine
+
+pub const LODS: u64 = 4
+
+@derive(Copy) pub struct Material {
+    /// Uniform block of `mesh.frag`: base; emissive and clearcoat; metal, rough, normal scale, flags.
+    pub block: [f32; 12]
+    pub blended: bool
+    pub two_sided: bool
+    /// base, occlusion/roughness/metal, normal, emissive
+    pub textures: [u64; 4]
+}
+
+@derive(Copy) pub struct Part {
+    pub first: [u32; 4]
+    pub count: [u32; 4]
+    pub material: u64
+    pub name: u32
+}
+
+@derive(Copy) pub struct Marker {
+    pub name: u32
+    pub position: math.Vec3
+    pub rotation: math.Quat
+}
+
+pub struct Model {
+    pub materials: Vec<Material>
+    pub parts: Vec<Part>
+    pub markers: Vec<Marker>
+    pub textures: Vec<u64>
+    /// Sphere around the origin that holds everything.
+    pub radius: f32
+    /// How far each level of detail is off, in metres.
+    pub error: [f32; 4]
+    pub triangles: [u32; 4]
+    /// First vertex in the shared buffer; the indices count from here.
+    pub base: i32
+}
+
+pub struct Geometry {
+    pub vertices: u64
+    pub indices: u64
+    pub vertex_count: u32
+    pub index_count: u32
+}
+
+pub const VERTEX_SPACE: u32 = 48 * 1024 * 1024
+pub const INDEX_SPACE: u32 = 32 * 1024 * 1024
+
+pub fn Geometry.new(g: Gpu) -> Geometry needs { sdl.Sdl } fails { GpuError } {
+    Geometry { vertices: g.buffer(sdl.BUFFER_STORAGE, VERTEX_SPACE)?, indices: g.buffer(sdl.BUFFER_INDEX, INDEX_SPACE)?, vertex_count: 0, index_count: 0 }
+}
+
+/// The names in a pack are FNV-1a hashes.
+pub fn name_hash(name: str) -> u32 {
+    let hash: u32 = 2166136261
+    for i in 0..name.len() { hash = (hash ^ name.byte(i).to_u32()).wrapping_mul(16777619) }
+    hash
+}
+
+pub fn Model.marker(m: Model, name: str) -> Option<Marker> {
+    let want = name_hash(name)
+    for x in m.markers { if x.name == want { return .Some(x) } }
+    .None
+}
+
+pub struct Words { pub at: u64 }
+
+pub fn Words.next(mut w: Words, b: [u8]) -> u32 {
+    let at = w.at
+    w.at = at + 4
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+pub fn Words.float(mut w: Words, b: [u8]) -> f32 { std.f32.from_bits(w.next(b)) }
+
+pub fn Words.floats3(mut w: Words, b: [u8]) -> math.Vec3 {
+    let x = w.float(b)
+    let y = w.float(b)
+    let z = w.float(b)
+    math.Vec3.new(x, y, z)
+}
+
+priv fn four(mut w: Words, b: [u8]) -> [u32; 4] {
+    let out: [u32; 4] = [0; 4]
+    for i in 0..4 { out[i] = w.next(b) }
+    out
+}
+
+/// Bytes of one mipmap level.
+priv fn level_size(format: u32, w: u32, h: u32) -> u32 {
+    if format == sdl.R8G8B8A8_UNORM || format == sdl.R8G8B8A8_SRGB { w * h * 4 } else { (w + 3) / 4 * ((h + 3) / 4) * 16 }
+}
+
+/// `blank`: the textures a material without its own gets (white, white, flat normal, white).
+pub fn Geometry.add(mut geo: Geometry, g: Gpu, pack: [u8], blank: [u64; 4]) -> Model needs { sdl.Sdl } fails { GpuError } {
+    let w = Words { at: 0 }
+    if pack.len() < 36 || w.next(pack) != 0x314B5053 { fail GpuError { what: "not a model pack" } }
+    let vertex_count = w.next(pack)
+    let index_count = w.next(pack)
+    let texture_count = w.next(pack)
+    let material_count = w.next(pack)
+    let part_count = w.next(pack)
+    let marker_count = w.next(pack)
+    let vertex_at = w.next(pack)
+    let index_at = w.next(pack)
+    if (geo.vertex_count + vertex_count) * 32 > VERTEX_SPACE || (geo.index_count + index_count) * 4 > INDEX_SPACE { fail GpuError { what: "geometry buffers are full" } }
+
+    let textures: Vec<u64> = []
+    let regions: Vec<(u32, sdl.TextureRegion)> = []
+    for _ in 0u32..texture_count {
+        let format = w.next(pack)
+        let width = w.next(pack)
+        let height = w.next(pack)
+        let levels = w.next(pack)
+        let at = w.next(pack)
+        let _ = w.next(pack)
+        let texture = g.texture(TextureDesc { format, width, height, levels })?
+        for level in 0u32..levels {
+            let lw = std.num.max(width >> level, 1)
+            let lh = std.num.max(height >> level, 1)
+            regions.push((at, sdl.TextureRegion { texture, level, layer: 0, x: 0, y: 0, z: 0, w: lw, h: lh, d: 1 }))
+            at = at + level_size(format, lw, lh)
+        }
+        textures.push(texture)
+    }
+    let materials: Vec<Material> = []
+    for _ in 0u32..material_count {
+        let block: [f32; 12] = [0.0; 12]
+        for i in 0..7 { block[i] = w.float(pack) }
+        block[8] = w.float(pack)
+        block[9] = w.float(pack)
+        block[7] = w.float(pack)
+        block[10] = w.float(pack)
+        let flags = w.next(pack)
+        let ids = four(mut w, pack)
+        let maps = blank
+        for i in 0..4 { if ids[i] < texture_count { maps[i] = textures[ids[i].to_u64()] } }
+        materials.push(Material { block, blended: flags & 1 != 0, two_sided: flags & 2 != 0, textures: maps })
+    }
+    let parts: Vec<Part> = []
+    let model_error: [f32; 4] = [0.0; 4]
+    let triangles: [u32; 4] = [0; 4]
+    let radius: f32 = 0.0
+    for _ in 0u32..part_count {
+        let first = four(mut w, pack)
+        let count = four(mut w, pack)
+        for i in 0..4 {
+            first[i] = first[i] + geo.index_count
+            triangles[i] = triangles[i] + count[i] / 3
+            model_error[i] = std.f32.max(model_error[i], w.float(pack))
+        }
+        let material = w.next(pack).to_u64()
+        let center = w.floats3(pack)
+        let part_radius = w.float(pack)
+        radius = std.f32.max(radius, center.length() + part_radius)
+        parts.push(Part { first, count, material, name: w.next(pack) })
+    }
+    let markers: Vec<Marker> = []
+    for _ in 0u32..marker_count {
+        let name = w.next(pack)
+        let position = w.floats3(pack)
+        let r = w.floats3(pack)
+        markers.push(Marker { name, position, rotation: math.Quat.from_xyzw(r.x, r.y, r.z, w.float(pack)) })
+    }
+    let upload = g.begin_upload(pack)?
+    upload.to_buffer(vertex_at, geo.vertices, geo.vertex_count * 32, vertex_count * 32)
+    upload.to_buffer(index_at, geo.indices, geo.index_count * 4, index_count * 4)
+    for (at, target) in regions { upload.to_texture(at, target) }
+    g.end_upload(upload)?
+    let model = Model { materials: move materials, parts: move parts, markers: move markers, textures: move textures, radius, error: model_error, triangles, base: geo.vertex_count.to_i32() }
+    geo.vertex_count = geo.vertex_count + vertex_count
+    geo.index_count = geo.index_count + index_count
+    model
+}

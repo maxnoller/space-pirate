@@ -1,0 +1,15 @@
+namespace engine.sdl
+
+test "structs are as large as in SDL_gpu.h" {
+    // Taken with a C compiler from SDL 3.4.
+    assert std.mem.size_of<TextureInfo>() == 36
+    assert std.mem.size_of<SamplerInfo>() == 52
+    assert std.mem.size_of<ShaderInfo>() == 56
+    assert std.mem.size_of<PipelineInfo>() == 168
+    assert std.mem.size_of<ColorTarget>() == 64
+    assert std.mem.size_of<DepthTarget>() == 32
+    assert std.mem.size_of<ColorDescription>() == 36
+    assert std.mem.size_of<TextureTransfer>() == 24
+    assert std.mem.size_of<TextureRegion>() == 40
+    assert std.mem.size_of<Event>() == 128
+}

@@ -1,0 +1,41 @@
+namespace engine
+
+priv fn test_view(at: math.DVec3) -> View {
+    let sun = Light { direction: math.Vec3.new(1.0, 0.35, 0.15).normalize_or_zero(), color: math.Vec3.ZERO }
+    let env = Environment { sun, fill: sun, ambient: math.Vec3.ZERO }
+    View.new(Camera { position: at, rotation: math.Quat.IDENTITY }, env, 1920, 1080, 2048)
+}
+
+test "what lies ahead is in the middle of the screen, what lies behind is not on it" {
+    let far = math.DVec3.new(20000.0, 5000.0, -10000.0)
+    let v = test_view(far)
+    assert v.project(far.add(math.DVec3.new(0.0, 0.0, -100.0)), 1920, 1080) is .Some(p) && p.x == 960.0 && p.y == 540.0
+    assert v.project(far.add(math.DVec3.new(0.0, 0.0, 100.0)), 1920, 1080) is .None
+}
+
+test "the camera sees spheres that touch its view and no others" {
+    let v = test_view(math.DVec3.ZERO)
+    assert v.sees(math.Vec3.new(0.0, 0.0, -50.0), 1.0) & 1 == 1
+    assert v.sees(math.Vec3.new(0.0, 0.0, 50.0), 1.0) & 1 == 0
+    // The upper edge is 34.4 degrees up.
+    assert v.sees(math.Vec3.new(0.0, 100.0, -100.0), 1.0) & 1 == 0
+    assert v.sees(math.Vec3.new(0.0, 100.0, -100.0), 30.0) & 1 == 1
+    // Around the camera.
+    assert v.sees(math.Vec3.new(0.0, 0.0, 3.0), 5.0) & 1 == 1
+}
+
+test "every shadow map covers its share of the view" {
+    let v = test_view(math.DVec3.new(12345.6, -789.0, 4321.0))
+    let near = v.camera.near
+    for i in 0..4 {
+        let to = [18.0f32, 72.0f32, 270.0f32, 900.0f32][i]
+        for depth in [near, to] {
+            for (sx, sy) in [(-1.0f32, -1.0f32), (1.0f32, -1.0f32), (-1.0f32, 1.0f32), (1.0f32, 1.0f32)] {
+                let corner = math.Vec3.new(sx * v.tan_x * depth, sy * v.tan_y * depth, -depth).sub(v.cascades[i].center)
+                assert std.f32.abs(corner.dot(v.light_right)) < v.cascades[i].radius
+                assert std.f32.abs(corner.dot(v.light_up)) < v.cascades[i].radius
+            }
+        }
+        near = to
+    }
+}

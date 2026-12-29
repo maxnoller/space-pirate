@@ -1,0 +1,10 @@
+/// Window, input and rendering on SDL 3 (its GPU interface runs on Vulkan). The only package that calls C.
+Package {
+    name: "engine"
+    caps: [.Clock, .Fs, .Stdio]
+    deps: [Dep { name: "math", source: .Blood }, Dep { name: "image", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["SDL_*", "clock_gettime"]
+        linux: Link { libs: ["SDL3"] }
+    }
+}

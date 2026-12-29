@@ -1,0 +1,85 @@
+/// Flat drawing in pixels: boxes, lines, arcs and text, all in one draw call.
+namespace engine
+
+@derive(Copy) priv struct Glyph { uv: [f32; 4], x: f32, y: f32, w: f32, h: f32, advance: f32 }
+
+pub struct Font {
+    glyphs: Vec<Glyph>
+    /// Glyph by character for the first 256, 255 = none.
+    index: Vec<u8>
+    pub texture: u64
+    pub ascent: f32
+    pub descent: f32
+    range: f32
+}
+
+@derive(Copy) pub struct Color { pub r: f32, pub g: f32, pub b: f32, pub a: f32 = 1.0 }
+
+/// Reads what `bake` wrote.
+pub fn Font.load(g: Gpu, file: [u8]) -> Font needs { sdl.Sdl } fails { GpuError } {
+    let w = Words { at: 0 }
+    if file.len() < 24 || w.next(file) != 0x314E4653 { fail GpuError { what: "not a font" } }
+    let size = w.next(file)
+    let count = w.next(file)
+    let ascent = w.float(file)
+    let descent = w.float(file)
+    let range = w.float(file)
+    let glyphs: Vec<Glyph> = []
+    let index: Vec<u8> = Vec.filled(256, 255u8)
+    for i in 0u32..count {
+        let code = w.next(file).to_u64()
+        let v: [f32; 9] = [0.0; 9]
+        for k in 0..9 { v[k] = w.float(file) }
+        glyphs.push(Glyph { uv: [v[0], v[1], v[2], v[3]], x: v[4], y: v[5], w: v[6], h: v[7], advance: v[8] })
+        if code < 256 { index[code] = i.to_u8() }
+    }
+    let texture = g.texture(TextureDesc { format: sdl.R8_UNORM, width: size, height: size })?
+    let upload = g.begin_upload(file)?
+    upload.to_texture(w.at.to_u32(), sdl.TextureRegion { texture, level: 0, layer: 0, x: 0, y: 0, z: 0, w: size, h: size, d: 1 })
+    g.end_upload(upload)?
+    Font { glyphs: move glyphs, index: move index, texture, ascent, descent, range }
+}
+
+pub struct Canvas { pub data: Vec<f32> = [] }
+
+@inline priv fn put(mut c: Canvas, a: [f32; 4], b: [f32; 4], color: Color, d: [f32; 4]) {
+    c.data.append_copy([a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], color.r, color.g, color.b, color.a, d[0], d[1], d[2], d[3]])
+}
+
+pub fn Canvas.box(mut c: Canvas, x: f32, y: f32, w: f32, h: f32, color: Color, corner: f32) {
+    put(mut c, [x, y, w, h], [0.0; 4], color, [0.0, corner, 0.0, 0.0])
+}
+
+pub fn Canvas.line(mut c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Color) {
+    put(mut c, [x0, y0, x1, y1], [0.0; 4], color, [2.0, width, 0.0, 0.0])
+}
+
+/// A circle's line, or a piece of it: `half` = half the angle it spans around `middle` (radians).
+pub fn Canvas.arc(mut c: Canvas, x: f32, y: f32, radius: f32, width: f32, middle: f32, half: f32, color: Color) {
+    put(mut c, [x - radius, y - radius, radius * 2.0, radius * 2.0], [0.0; 4], color, [3.0, width, middle, half])
+}
+
+pub fn Font.width(f: Font, text: str, size: f32) -> f32 {
+    let sum: f32 = 0.0
+    for ch in text.chars() {
+        let g = if ch < 256 { f.index[ch.to_u64()] } else { 255u8 }
+        if g != 255 { sum = sum + f.glyphs[g.to_u64()].advance * size }
+    }
+    sum
+}
+
+/// `y` is the baseline. Returns where the text ends.
+pub fn Canvas.text(mut c: Canvas, f: Font, x: f32, y: f32, size: f32, color: Color, text: str) -> f32 {
+    let pen = x
+    let sharp = std.f32.max(f.range * 2.0 * size, 1.0)
+    for ch in text.chars() {
+        let id = if ch < 256 { f.index[ch.to_u64()] } else { 255u8 }
+        if id == 255 { continue }
+        let g = f.glyphs[id.to_u64()]
+        if g.w > 0.0 {
+            put(mut c, [pen + g.x * size, y + g.y * size, g.w * size, g.h * size], g.uv, color, [1.0, sharp, 0.0, 0.0])
+        }
+        pen = pen + g.advance * size
+    }
+    pen
+}
