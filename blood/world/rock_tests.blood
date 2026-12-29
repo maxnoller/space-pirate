@@ -59,6 +59,7 @@ test "a plasma hit leaves a hole and knocks off lumps" {
         assert w.events.any({ e => e is .Rock(.Struck { power: .Some(_), .. }) })
         assert w.events.any({ e => e is .Rock(.Reshaped { .. }) })
         for lump in w.lumps { w.space.fade(lump.body) }
+        std.sys.Stdio.eprintln("rocks: a plasma hit on a rock of ${w.rocks[i].radius} m: the ray goes ${gap(w, from) - before} m deeper")
         assert gap(w, from) > before + 2.0
         // Others of its kind stay whole.
         assert w.space.bodies[w.rocks[i].body].solid != w.belt.solids[0].1
@@ -72,14 +73,22 @@ test "steady fire digs a deep hole into a big rock" {
         w.rocks[0].health = 1.0e6
         let from = math.Vec3 { x: 28.0, y: 40.0, z: 135.0 }
         let before = gap(w, from)
+        // At the spot the first ray met, as a player would.
+        let spot = from.sub(core.normalized(from).scale(before.to_f32()))
+        let times: Vec<u64> = []
         for i in 0..600 {
-            if i % 4 == 0 { shoot(mut w, .WingGuns, from, random_way(mut w.rng)) }
+            if i * 14 % 60 < 14 { shoot(mut w, .WingGuns, from, spot.add(random_way(mut w.rng).scale(0.8))) }
+            let start = std.sys.Clock.now()
             w.act(DT)
+            times.push((std.sys.Clock.now() - start) / 1000)
             assert w.count_loose() <= MOST_LOOSE
         }
+        times.sort()
+        std.sys.Stdio.eprintln("rocks: a step with 14 rounds/s into a rock: median ${times[300]}, 99 % ${times[594]}, worst ${times[599]} us")
         pass(mut w, 1.0)
         for lump in w.lumps { w.space.fade(lump.body) }
         assert w.rock(id) is .Some(_)
+        std.sys.Stdio.eprintln("rocks: after 10 s the hole in a rock of ${w.rocks[0].radius} m is ${gap(w, from) - before} m deep")
         assert gap(w, from) > before + 6.0
     }
 }

@@ -68,7 +68,7 @@ pub fn Space.step(mut s: Space, dt: f64) {
 
 priv fn Space.move_body(mut s: Space, i: u32, time: f32) {
     let b = s.bodies[i]
-    if b.gone || b.velocity.length_sq() == 0.0 && b.spin.length_sq() == 0.0 { return }
+    if b.gone || b.is_still() { return }
     let (position, rotation) = core.moved(b.position, b.rotation, b.center_of_mass, b.velocity.scale(time), b.spin.scale(time))
     s.place(i, position, rotation)
 }
@@ -83,7 +83,8 @@ priv fn Space.find_pairs(s: Space, time: f32, mut out: Vec<Pair>) -> u64 {
     let steps: f32 = 1.0
     for i in 0..s.bodies.len() {
         let a = s.bodies[i]
-        if a.gone || a.ghost || a.inverse_mass == 0.0 || a.is_waiting() { continue }
+        let is_firm = a.inverse_mass == 0.0
+        if a.gone || a.ghost || a.is_waiting() || is_firm && a.is_still() { continue }
         let center = a.pose().point(s.solids[a.solid].center.scale(a.scale))
         let radius = s.solids[a.solid].radius * a.scale + MARGIN
         let line = Way.new(center, a.velocity.scale(time), radius + longest)
@@ -93,11 +94,12 @@ priv fn Space.find_pairs(s: Space, time: f32, mut out: Vec<Pair>) -> u64 {
                 let j = group * 8 + bits.trailing_zeros().to_u64()
                 bits &= bits - 1
                 let b = s.bodies[j]
-                // Two that can be pushed are found twice.
-                if j == i || b.inverse_mass > 0.0 && j < i && !b.is_waiting() || a.kin != 0 && a.kin == b.kin { continue }
+                // Two that can be pushed are found twice; so are those that only one of them looks for.
+                if j == i || a.kin != 0 && a.kin == b.kin { continue }
+                if !b.is_waiting() && (is_firm || b.inverse_mass > 0.0 && j < i) { continue }
                 let way = a.velocity.sub(b.velocity).scale(time)
                 if s.may_meet(center, way, radius, b) {
-                    out.push(Pair { a: i.to_u32(), b: j.to_u32() })
+                    out.push(if is_firm { Pair { a: j.to_u32(), b: i.to_u32() } } else { Pair { a: i.to_u32(), b: j.to_u32() } })
                     steps = steps.max(core.length(way) / STRIDE)
                 }
             }
@@ -106,10 +108,10 @@ priv fn Space.find_pairs(s: Space, time: f32, mut out: Vec<Pair>) -> u64 {
     steps.min(MOST_STEPS).ceil().to_u64()
 }
 
+priv fn Body.is_still(b: Body) -> bool { b.velocity.length_sq() == 0.0 && b.spin.length_sq() == 0.0 }
+
 /// Loose rocks at rest do not look for others: whatever comes to them finds them.
-priv fn Body.is_waiting(b: Body) -> bool {
-    (b.of is .Rock(_) || b.of is .Lump(_)) && b.velocity.length_sq() == 0.0 && b.spin.length_sq() == 0.0
-}
+priv fn Body.is_waiting(b: Body) -> bool { (b.of is .Rock(_) || b.of is .Lump(_)) && b.inverse_mass > 0.0 && b.is_still() }
 
 /// Whether a ball on its way comes near something solid of a body.
 priv fn Space.may_meet(s: Space, center: math.Vec3, way: math.Vec3, radius: f32, b: Body) -> bool {
