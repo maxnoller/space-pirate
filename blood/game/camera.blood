@@ -23,9 +23,18 @@ priv const ROLL_FOLLOW: f32 = 1.5
 priv const BLEND_TIME: f32 = 0.5
 priv const LOOK_SPEED: f32 = 0.003
 priv const DEGREE: f32 = 0.01745329
+/// The camera behind the ship keeps so far away from what stands there, metres, and has so much room to every side:
+/// the picture begins 0.25 m in front of it.
+priv const CLEARANCE: f32 = 0.8
+priv const ELBOWS: f32 = 0.6
+/// How fast it falls back when the way is free again, 1/s. It gives way at once.
+priv const RETURN: f32 = 3.0
+/// Smaller ships that cross between ship and camera are gone again before anybody sees more than a jerk, metres.
+priv const SHIP_IN_THE_WAY: f32 = 12.0
 
 /// What the camera needs to know of the ship.
 @derive(Copy) pub struct Followed {
+    pub id: u32
     pub position: math.DVec3
     pub rotation: math.Quat
     /// Both in the world's directions.
@@ -64,6 +73,9 @@ pub struct CameraRig {
     roll_lag: f32 = 0.0
     shake: f32 = 0.0
     travel: f32 = 0.0
+    /// The share of its height above the ship, and of its way back from there, that the camera can use.
+    lift: f32 = 1.0
+    back: f32 = 1.0
     started: bool = false
     /// Somebody else directs the picture, from this place: at the dock, and after the ship is lost.
     pub directed: Option<Shot> = .None
@@ -103,9 +115,33 @@ priv fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
 /// Yaw, then pitch, then roll.
 priv fn turn(pitch: f32, yaw: f32, roll: f32) -> math.Quat { math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(pitch)).mul(math.Quat.from_rotation_z(roll)) }
 
-/// Moves on by `dt` seconds and says where the picture is taken from.
-pub fn CameraRig.update(mut c: CameraRig, ship: Followed, dt: f32) -> engine.Camera {
-    if !c.started { c.started = true; c.behind = ship.rotation; c.roll_lag = 0.0; c.head = math.Vec3.ZERO; c.head_velocity = math.Vec3.ZERO }
+/// Whether the camera has to stay on this side of it. `own`: the ship it follows.
+priv fn blocks(of: collide.Of, radius: f32, own: u32) -> bool {
+    match of {
+        .Station(_) | .Gate(_) | .Rock(_) => true
+        .Ship(id) => id != own && radius > SHIP_IN_THE_WAY
+        .Drone(_) | .Lump(_) => false
+    }
+}
+
+/// The share of `way`, from `from`, that the camera can go without coming near anything.
+priv fn reach(around: collide.Space, own: u32, from: math.Vec3, way: math.Vec3) -> f32 {
+    let length = way.length()
+    if length < 0.01 { return 1.0 }
+    let more = 1.0 + CLEARANCE / length
+    let free = around.room(from, from.add(way.scale(more)), ELBOWS, { (b: collide.Body, radius: f32) -> bool => blocks(b.of, radius, own) })
+    std.f32.clamp(free * more - CLEARANCE / length, 0.0, 1.0)
+}
+
+/// At once to what is free, and gently back.
+priv fn give_way(last: f32, free: f32, dt: f32) -> f32 {
+    let easy = last + (1.0 - last) * (1.0 - std.f32.exp(-RETURN * dt))
+    std.f32.min(if easy > 0.999 { 1.0 } else { easy }, free)
+}
+
+/// Moves on by `dt` seconds and says where the picture is taken from: never from inside of what is `around`.
+pub fn CameraRig.update(mut c: CameraRig, ship: Followed, around: collide.Space, dt: f32) -> engine.Camera {
+    if !c.started { c.started = true; c.lift = 1.0; c.back = 1.0; c.behind = ship.rotation; c.roll_lag = 0.0; c.head = math.Vec3.ZERO; c.head_velocity = math.Vec3.ZERO }
     c.time = c.time + dt
     c.blend = toward(c.blend, if c.mode == .Chase { 1.0 } else { 0.0 }, dt / BLEND_TIME)
     let s = smooth(c.blend)
@@ -115,7 +151,7 @@ pub fn CameraRig.update(mut c: CameraRig, ship: Followed, dt: f32) -> engine.Cam
     let accel = to_ship.mul_vec3(ship.felt_accel)
 
     let (cockpit_at, cockpit_turn) = c.cockpit(ship, spin, accel, dt)
-    let (chase_at, chase_turn) = c.chase(ship, spin, accel, dt)
+    let (chase_at, chase_turn) = c.chase(ship, spin, accel, around, s > 0.0, dt)
     // Offsets from the ship stay exact far from the origin.
     let at = cockpit_at.scale(1.0 - s).add(chase_at.scale(s))
     let rotation = if s <= 0.0 { cockpit_turn } else if s >= 1.0 { chase_turn } else { cockpit_turn.slerp(chase_turn, s) }
@@ -135,6 +171,12 @@ pub fn CameraRig.update(mut c: CameraRig, ship: Followed, dt: f32) -> engine.Cam
     let k = smooth(c.part)
     if k > 0.0 {
         position = position.add(c.shot.position.sub(position).scale(k.to_f64()))
+        // Where a picture cuts to, somebody has chosen the place.
+        if c.glide > 0.0 {
+            let way = position.sub(ship.position).to_f32()
+            let free = reach(around, ship.id, ship.position.to_f32(), way)
+            position = ship.position.add(math.DVec3.from_f32(way.scale(mix(1.0, free, k))))
+        }
         rotation = rotation.slerp(c.shot.rotation, k)
     }
     c.last = Shot { position, rotation }
@@ -161,7 +203,7 @@ priv fn CameraRig.cockpit(mut c: CameraRig, ship: Followed, spin: math.Vec3, acc
     (ship.rotation.mul_vec3(c.eye.add(c.head)), ship.rotation.mul(look))
 }
 
-priv fn CameraRig.chase(mut c: CameraRig, ship: Followed, spin: math.Vec3, accel: math.Vec3, dt: f32) -> (math.Vec3, math.Quat) {
+priv fn CameraRig.chase(mut c: CameraRig, ship: Followed, spin: math.Vec3, accel: math.Vec3, around: collide.Space, in_use: bool, dt: f32) -> (math.Vec3, math.Quat) {
     c.behind = c.behind.slerp(ship.rotation, 1.0 - std.f32.exp(-FOLLOW * dt)).normalize_or_identity()
     c.roll_lag = c.roll_lag + spin.z * dt
     c.roll_lag = c.roll_lag - std.f32.clamp(c.roll_lag * ROLL_FOLLOW, -ROLL_MOST, ROLL_MOST) * dt
@@ -171,6 +213,15 @@ priv fn CameraRig.chase(mut c: CameraRig, ship: Followed, spin: math.Vec3, accel
     let offset = orbit.mul_vec3(CHASE_OFFSET.scale(c.zoom * c.distance))
     offset.z = offset.z + std.f32.clamp(-accel.z * ACCEL_PULL, -1.5, 3.0) * c.sway
     let at = basis.mul_vec3(offset)
+    if in_use {
+        // First up, then back: so it slides over the ship instead of into it.
+        let up = basis.mul_vec3(orbit.mul_vec3(math.Vec3.new(0.0, CHASE_OFFSET.y * c.zoom * c.distance, 0.0)))
+        let from = ship.position.to_f32()
+        c.lift = give_way(c.lift, reach(around, ship.id, from, up), dt)
+        let low = up.scale(c.lift)
+        c.back = give_way(c.back, reach(around, ship.id, from.add(low), at.sub(up)), dt)
+        at = low.add(at.sub(up).scale(c.back))
+    } else { c.lift = 1.0; c.back = 1.0 }
     // Aim ahead of the ship and into the turn; at the ship itself while looking around.
     let free = std.f32.clamp(c.free_look.length() * 1.5, 0.0, 1.0)
     let ahead = math.Vec3.new(-spin.y * TURN_LEAD, LOOK_HEIGHT + spin.x * TURN_LEAD, -LOOK_AHEAD)

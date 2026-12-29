@@ -285,6 +285,14 @@ priv fn Flight.guns(f: Flight) -> (bool, bool) {
     (firing, if craft.cannon is .Some(cannon) { cannon.charge >= 1.0 } else { false })
 }
 
+/// Where the camera looks at a ship of that half length from, that stands at `at` in a port.
+fn dock_view(at: math.Vec3, p: world.Port, size: f32, port: u64, sway: f32) -> math.Vec3 {
+    let (out, up) = (p.out(), p.pose.basis.y_axis)
+    let side = out.cross(up).scale(if port % 2 == 0 { 1.0 } else { -1.0 })
+    let (wide, high) = if p.large { (21.0f32, 10.0f32) } else { (10.0f32, 4.5f32) }
+    at.add(out.scale((size * 2.4 + 8.0) * (1.0 + sway))).add(side.scale(wide * (0.75 - sway))).add(up.scale(high * 0.8))
+}
+
 /// Where the ship stands at the dock, seen from the side of the hangar.
 priv fn Flight.watch_dock(mut f: Flight, mut r: engine.Renderer, dt: f64) {
     let s = f.session
@@ -303,12 +311,9 @@ priv fn Flight.watch_dock(mut f: Flight, mut r: engine.Renderer, dt: f64) {
     let .Some(k) = s.world.find_station(station) else { return }
     let p = s.world.stations[k].ports[port]
     let size = s.world.crafts[i].half.to_f32()
-    let (out, up) = (p.out(), p.pose.basis.y_axis)
-    let side = out.cross(up).scale(if port % 2 == 0 { 1.0 } else { -1.0 })
-    let sway = std.f64.sin(f.docked * 0.12).to_f32() * 0.25
-    let (wide, high) = if p.large { (21.0f32, 10.0f32) } else { (10.0f32, 4.5f32) }
-    let from = f.seen.position.add(out.scale((size * 2.4 + 8.0) * (1.0 + sway))).add(side.scale(wide * (0.75 - sway))).add(up.scale(high * 0.8))
-    let at = f.seen.position.sub(out.scale(size * 0.4))
+    let up = p.pose.basis.y_axis
+    let from = dock_view(f.seen.position, p, size, port, std.f64.sin(f.docked * 0.12).to_f32() * 0.25)
+    let at = f.seen.position.sub(p.out().scale(size * 0.4))
     f.camera.directed = .Some(Shot { position: place_of(from), rotation: core.look_rotation(at.sub(from), up) })
     f.camera.glide = 1.4
     f.dock_lamp = .Some((place_of(from.add(up.scale(2.0))), size * 7.0 + 20.0))
@@ -335,7 +340,7 @@ pub fn Flight.draw(mut f: Flight, mut r: engine.Renderer, mut scene: Scene, mut 
     f.dock_lamp = .None
     f.watch_dock(mut r, dt.to_f64())
     let camera = f.camera.update(Followed {
-        position, rotation: v.rotation, spin: v.spin, felt_accel: v.felt_accel, speed: v.velocity.length(), engine_output: output, boosting, travelling }, dt)
+        id: f.session.player.ship, position, rotation: v.rotation, spin: v.spin, felt_accel: v.felt_accel, speed: v.velocity.length(), engine_output: output, boosting, travelling }, f.session.world.space, dt)
     let first = if nozzles.is_empty() { math.Vec3.ZERO } else { nozzles[0].at }
     f.exhaust.update(output, throttle, boosting, position.add(math.DVec3.from_f32(v.rotation.mul_vec3(first))), dt)
     if f.sky_is_new { r.set_sky(f.sky.env, f.sky.turn); f.sky_is_new = false }

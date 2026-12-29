@@ -294,6 +294,9 @@ The number of cases is simulated hours times 100, 12 hours at most; from 2000 on
   seen, not where blocks around them are.
 - A small rock that is hit on all sides at once stays. In Godot it vanishes: `drop_floaters` takes it for a crumb if the
   craters of one job reach around it.
+- The camera behind the ship gives way to walls and rocks with five rays instead of one (`Space.room`), so that the picture's corners stay
+  outside, too. It goes up first and then back, never into the ship, and falls back gently when the way is free. Small ships and lumps
+  that cross do not move it.
 - Far rocks become real around the player's ship, not around the camera. Which rocks hold ore is another choice, just as random.
 
 Bugs in Blood itself go to `docs/blood-issues.md`, with a small program that shows them.
