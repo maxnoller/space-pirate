@@ -12,10 +12,11 @@ writes the reference data the Blood tests compare with.
 | `data` | tables: ship classes and their stats, wares, station types, factions | `*.tres`, `game_data.gd`, `ship_factory.gd` |
 | `flight` | one ship under its pilot's command | `flight_model.gd`, `ship_controller.gd` |
 | `sim` | the galaxy: ships and orders, economy, trade, war, missions, the company; saved games | `scripts/sim/` |
-| `collide` | solid things: hulls, rays, impacts | Jolt |
+| `rock` | rocks as grids of distances that can be dug into and broken, and their surfaces as triangles | `asteroid_volume.gd`, `asteroid_shape.gd`, `rock_mesh_generator.gd` |
+| `collide` | solid things: hulls and rocks, rays, impacts | Jolt |
 | `shapes` | what `bake` takes from the ship and station models: solid parts, guns, turrets, ports, lamps | `ship_model.gd`, `world_station.gd` |
 | `combat` | weapons, turrets, aiming, hulls and shields | `scripts/combat/` |
-| `world` | the loaded sector: crafts, stations, gates, drones, rounds, target trackers | `scripts/combat/`, `scripts/world/` |
+| `world` | the loaded sector: crafts, stations, gates, drones, rounds, target trackers, rocks and the belt | `scripts/combat/`, `scripts/world/`, `scripts/environment/asteroid_*.gd` |
 | `ai` | computer pilots | `scripts/ai/` |
 | `session` | the running game without its picture: who is in the world, docks, damage, jumps, the player, the autopilot | `sector_view.gd`, `player_session.gd`, `player_flight_input.gd` |
 | `parity` | reads the reference files and counts differences; tests only | |
@@ -102,6 +103,50 @@ s.clear_events()                                               // clears all thr
   pilots command anew, the galaxy advances, guns fire, rounds fly, everything moves and bumps into each other, and damage
   is settled.
 
+## Rocks
+
+A rock is a grid of distances to its surface (`rock.Volume`), in its own space, in which it is about 1 in radius.
+Digging keeps the larger distance, splitting cuts along bent planes, and the surface is always closed. Rays walk through
+the grid and end on the surface that is drawn; ships feel for it with points on their hulls, so they can fly into a hole.
+
+**What to draw** (`s.world`):
+
+| | What | Shape |
+|---|---|---|
+| `rocks` | can be touched | body `space.bodies[r.body]`: `position`, `rotation`, `scale` (times `r.size` while it shrinks away) |
+| `belt.waiting` | not solid yet, see below | `position`, `rotation`, `size` is its scale; light ball |
+| `belt.far` | only looked at; skip those that are `is_real` | the same in `plan` |
+| `lumps` | loose bits | body as for rocks; `rock.Volume.lump(lump.shape + 1, 18)`, one chunk |
+| `ore` | to pick up | any lump, scaled `0.55 + 0.12 * sqrt(units)` |
+
+- **Undamaged rocks** share the shape of their `kind`: make each once from `space.solids[body.solid].stone`. From further away
+  `rock.Outline.new(kind.seed).ball(level)` has the same outline: level 3 has 1,280 triangles, level 1 has 80. The
+  models that `bake/rock.blood` makes have other outlines: with them rocks would change when they become real. Its
+  textures fit.
+- **`stone.surface(chunk)`** gives a chunk of 24³ cells as points, normals and triangles, for every `rock.Spot` below
+  `stone.chunks()` along the three axes. Many chunks are empty.
+  `looks` says how bright the skin is and how deep a corner is below it: broken stone looks fresh there
+  (`asteroid.gdshader` has the whole material: `COLOR.r * 1.25` is `brightness`, `COLOR.g * 4.0` is `depth * 4.0`).
+- **Damage** (`r.own_shape`): the event `.Rock(.Reshaped { rock, first, last })` says which chunks to make anew, about 0.1 ms each.
+  A piece of a broken rock is a new rock without a `kind`, so make all its chunks. It has the body space of the rock it
+  comes from: cracks, wounds and textures stay where they were, and nothing jumps.
+- **`wounds`**, **`cracks`** and `open` are the shader's inputs in the rock's own space; `rock.BEND` and `Cracks.bend` say how the
+  cracks are bent.
+- **`vein`** says which ore is in a rock and how dense. Its looks are `ORE_LOOKS` in `asteroid_field.gd`, its strength is
+  `density * 90`, between 0.2 and 0.7.
+- **The other rock events** are for dust, chips, sparks and sound: `Struck`, `Chipped`, `Breaking`, `Vented`, `Broke`, `Crumbled`, `Collected`.
+
+**Heavy work.** Making the shape of a kind takes 40 to 180 ms (up to 24 of them in a sector), cutting a big rock into pieces up to
+100 ms. Whoever runs the game should do this on other threads. Jobs carry everything they need, and nothing breaks if they take
+long: rocks are drawn, but not solid, until then, and cracks stay open a little longer. What nobody has taken after a moment, a step
+does itself, and stutters. Complete, with a test, in `session/belt_tests.blood`
+(both channels are unbounded, `Channel.new(0)`, so nothing is lost):
+
+```blood
+while s.world.next_job() is .Some(job) { let _ = jobs.try_send(job) }           // every frame, to the helpers' channel
+while answers.try_recv() is .Ok(answer) { s.world.finish(answer) }              // what `job.run()` gave them
+```
+
 ## The galaxy
 
 ```blood
@@ -168,6 +213,9 @@ parity/make.sh 20000 build/parity && PARITY_DIR=build/parity blood test --show-o
 | rays against ships and stations | 3,000 | the same thing is met, at most 2.5 mm apart |
 | impacts of two hulls | 1,109 | 2 only happen in one of them; speeds afterwards differ by a few per cent |
 | a fight with guns, turrets, drones: rounds, hits, kills, targets | 20,000 steps | 7 of 1,550 impacts differ |
+| noise and outlines of rocks, places, sizes and turns of the rocks in 3 belts | 25,000 | identical, or in the last bits |
+| 10 rocks, dug into and broken: distances | 288,000 | identical |
+| the same: surfaces, volumes, pieces | 162,000 | identical, or in the last bit |
 | 10 computer pilots at work, fighting and fleeing: decisions | 1,620,000 | identical |
 | the same: stick, throttle, triggers | 2,000,000 | 1 differs by more than 0.01 |
 
@@ -188,6 +236,9 @@ other, so both start anew every 300 steps. `session` is not compared number by n
 | automatic docking | 32 s | 32 s |
 | autopilot: 12 km, a gate, 13 km, docking | 65 s | 65 s |
 | travel drive stops before a station | at 907 m | at 907 m |
+| 10 s of gun fire at a big rock | a hole of 23 m | 27 m |
+
+(Where rounds go and how lumpy holes are is up to chance.)
 
 For galaxies "the whole state" is everything the simulation keeps, down to the state of the random numbers. Compared
 as well: every answer to a command, every event, and what the screens ask for (prices, best runs, status lines, travel
@@ -211,8 +262,11 @@ The number of cases is simulated hours times 100, 12 hours at most; from 2000 on
 | one tick of the galaxy, 414 ships, on average | 0.8 us | 96 us |
 | the slowest of 6000 ticks | 7.4 us | 738 us |
 | 40 fighting ships, one step of `flight` | 6 us | 202 us |
-| one step of the game, small galaxy, 40 ships around the player, 24 of them fighting | 26 us | 4460 us |
-| the same with 456 ships in the galaxy | 30 us, at worst 48 us | |
+| one step of the game, small galaxy, 40 ships around the player, 24 of them fighting | 28 us | 4460 us |
+| the same with 456 ships in the galaxy and 70 rocks | 37 us, at worst 60 us | |
+| the same among the rocks | 50 us, at worst 0.8 ms (first hole in a rock) | |
+| a hole in a rock, with its new surface | 0.5 ms | 46 ms on a worker |
+| making the shapes for a sector | 2.5 s, on 4 threads about 1 s | 3.5 s on its workers |
 | save, load | 1.1 ms, 3.4 ms | |
 
 ## Order of the port
@@ -220,8 +274,8 @@ The number of cases is simulated hours times 100, 12 hours at most; from 2000 on
 1. `core`, `parity`, `data`, `flight`: done.
 2. `sim`: done.
 3. `combat`, `ai`, `collide`: done.
-4. `world` and `session`, what `scripts/world/` does without drawing: done, except for the rocks.
-5. Rocks: distance fields that can be dug into and broken, the belts, ore.
+4. `world` and `session`, what `scripts/world/` does without drawing: done.
+5. Rocks, the belts, ore: done.
 
 ## What differs from the Godot game on purpose
 
@@ -229,5 +283,10 @@ The number of cases is simulated hours times 100, 12 hours at most; from 2000 on
 - The autopilot also gives way to the gamepad's stick, and an old destination no longer overrides orders given on the map.
 - The big wheel of the trade hub is there and solid. In Godot its nodes are called `*_Wheel*`, so the importer makes
   `VehicleWheel3D` of them: it is neither visible nor solid.
+- Holes in rocks are there one step after the hit, not after a worker has finished. Loose rocks are solid where they are
+  seen, not where blocks around them are.
+- A small rock that is hit on all sides at once stays. In Godot it vanishes: `drop_floaters` takes it for a crumb if the
+  craters of one job reach around it.
+- Far rocks become real around the player's ship, not around the camera. Which rocks hold ore is another choice, just as random.
 
 Bugs in Blood itself go to `docs/blood-issues.md`, with a small program that shows them.

@@ -1,0 +1,34 @@
+namespace world
+
+test "belts have their rocks where the game has them" {
+    provide { std.sys.Host } {
+        let r = parity.Reader.open("belt.bin")?
+        let places = parity.Tally.new("belt: places, m")
+        let sizes = parity.Tally.new("belt: sizes, m, and axes")
+        let kinds = parity.Tally.new("belt: numbers, outlines")
+        for _ in 0..3 {
+            let plan = BeltPlan { seed: r.i64(), low: r.vec3(), high: r.vec3(), count: r.count(), center: r.vec3() }
+            for _ in 0..r.count() { plan.clear.push(Zone { center: r.vec3(), radius: r.f64() }) }
+            let rng = core.Rng.new(plan.seed)
+            for rocks in [place_near(plan, mut rng), place_far(plan, mut rng)] {
+                let count = r.count()
+                kinds.i64(rocks.len().to_i64(), count.to_i64())
+                for _ in 0..count {
+                    // The game keeps far ones in another order.
+                    let position = r.vec3()
+                    let i = rocks.find_index({ rock => rock.position.distance_sq(position) < 0.01 }) ?? 0
+                    let basis = core.basis_of(rocks[i].rotation)
+                    places.vec3(rocks[i].position, position)
+                    sizes.vec3(basis.x_axis, r.vec3())
+                    sizes.vec3(basis.z_axis, r.vec3())
+                    sizes.f64(rocks[i].size, r.f64())
+                    kinds.i64((rocks[i].kind.seed - plan.seed) / 101, r.i64())
+                }
+            }
+        }
+        assert r.at_end()
+        places.check_within(0.001)
+        sizes.check_within(0.0001)
+        kinds.check_exact()
+    }
+}

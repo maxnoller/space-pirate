@@ -1,0 +1,254 @@
+/// After the second part of `game/tests/test_asteroids.gd`.
+namespace world
+
+/// The ship that shoots in these tests; it is not in the world.
+priv const SHOOTER: u32 = 900
+
+priv fn empty_space() -> World needs { std.sys.Fs } fails { std.sys.IoError, shapes.Malformed } {
+    World.new(shapes.Library.open(std.sys.Fs.read("parity/data/shapes.bin")?)?, 12)
+}
+
+/// A rock at the origin, with ore in it.
+priv fn add_test_rock(mut w: World, size: f64) -> u32 {
+    let vein = Option<Vein>.Some(Vein { ware: .Ore, density: 0.005 })
+    let cells: i64 = if size < ANCHORED { 48 } else if size < 30.0 { 72 } else { 96 }
+    w.want(RockPlan { kind: Kind { seed: 1337, cells }, position: math.Vec3.ZERO, rotation: math.Quat.IDENTITY, size, vein })
+    while !w.belt.waiting.is_empty() { w.act(DT) }
+    w.rocks[w.rocks.len() - 1].id
+}
+
+priv fn shoot(mut w: World, weapon: data.Weapon, from: math.Vec3, at: math.Vec3) {
+    launch(mut w, new_round(weapon, SHOOTER, from, core.normalized(at.sub(from)), math.Vec3.ZERO, 1.0))
+}
+
+priv fn pass(mut w: World, seconds: f64) { for _ in 0..core.roundi(seconds / DT) { w.act(DT) } }
+
+/// How far the surface of the rock is from there, on the way to the origin.
+priv fn gap(w: World, from: math.Vec3) -> f64 {
+    let .Some(hit) = w.space.ray(from, math.Vec3.ZERO, .None, .Hits) else { return std.f64.INFINITY }
+    core.distance(from, hit.point).to_f64()
+}
+
+/// Volume, mass and momentum of all rocks, and how fast the fastest is.
+priv fn sum_rocks(w: World) -> (f64, f64, math.Vec3, f32) {
+    let volume: f64 = 0.0
+    let mass: f64 = 0.0
+    let momentum = math.Vec3.ZERO
+    let fastest: f32 = 0.0
+    for r in w.rocks {
+        let b = w.space.bodies[r.body]
+        volume += w.stone(r).cubic(b.scale.to_f64())
+        mass += 1.0 / b.inverse_mass.to_f64()
+        momentum = momentum.add(core.divide(b.velocity, b.inverse_mass))
+        fastest = fastest.max(core.length(b.velocity))
+    }
+    (volume, mass, momentum, fastest)
+}
+
+test "a plasma hit leaves a hole and knocks off lumps" {
+    provide { std.sys.Host } {
+        let w = empty_space()?
+        let id = add_test_rock(mut w, 22.0)
+        let from = math.Vec3 { x: 25.0, y: 16.0, z: 80.0 }
+        let before = gap(w, from)
+        shoot(mut w, .PlasmaCannon, from, math.Vec3.ZERO)
+        pass(mut w, 0.5)
+        let i = w.rock(id).get()?
+        assert w.rocks[i].own_shape && w.rocks[i].wounds.len() == 1
+        assert w.lumps.len() >= 2
+        assert w.events.any({ e => e is .Rock(.Struck { power: .Some(_), .. }) })
+        assert w.events.any({ e => e is .Rock(.Reshaped { .. }) })
+        for lump in w.lumps { w.space.fade(lump.body) }
+        std.sys.Stdio.eprintln("rocks: a plasma hit on a rock of ${w.rocks[i].radius} m: the ray goes ${gap(w, from) - before} m deeper")
+        assert gap(w, from) > before + 2.0
+        // Others of its kind stay whole.
+        assert w.space.bodies[w.rocks[i].body].solid != w.belt.solids[0].1
+    }
+}
+
+test "steady fire digs a deep hole into a big rock" {
+    provide { std.sys.Host } {
+        let w = empty_space()?
+        let id = add_test_rock(mut w, 55.0)
+        w.rocks[0].health = 1.0e6
+        let from = math.Vec3 { x: 28.0, y: 40.0, z: 135.0 }
+        let before = gap(w, from)
+        // At the spot the first ray met, as a player would.
+        let spot = from.sub(core.normalized(from).scale(before.to_f32()))
+        let times: Vec<u64> = []
+        for i in 0..600 {
+            if i * 14 % 60 < 14 { shoot(mut w, .WingGuns, from, spot.add(random_way(mut w.rng).scale(0.8))) }
+            let start = std.sys.Clock.now()
+            w.act(DT)
+            times.push((std.sys.Clock.now() - start) / 1000)
+            assert w.count_loose() <= MOST_LOOSE
+        }
+        times.sort()
+        std.sys.Stdio.eprintln("rocks: a step with 14 rounds/s into a rock: median ${times[300]}, 99 % ${times[594]}, worst ${times[599]} us")
+        pass(mut w, 1.0)
+        for lump in w.lumps { w.space.fade(lump.body) }
+        assert w.rock(id) is .Some(_)
+        std.sys.Stdio.eprintln("rocks: after 10 s the hole in a rock of ${w.rocks[0].radius} m is ${gap(w, from) - before} m deep")
+        assert gap(w, from) > before + 6.0
+    }
+}
+
+test "a small rock is pushed, bursts and leaves ore" {
+    provide { std.sys.Host } {
+        let w = empty_space()?
+        let id = add_test_rock(mut w, 4.0)
+        let from = math.Vec3 { x: 0.0, y: 10.0, z: 60.0 }
+        shoot(mut w, .WingGuns, from, math.Vec3.ZERO)
+        pass(mut w, 0.4)
+        assert w.space.bodies[w.rocks[w.rock(id).get()?].body].velocity.dot(from) < 0.0
+        w.rocks[w.rock(id).get()?].vein = .Some(Vein { ware: .Ice, density: 0.05 })
+        for _ in 0..200 {
+            let .Some(i) = w.rock(id) else { break }
+            shoot(mut w, .WingGuns, from, w.space.bodies[w.rocks[i].body].position)
+            pass(mut w, 0.1)
+        }
+        assert w.rock(id) is .None && w.rocks.is_empty()
+        assert w.events.any({ e => e is .Rock(.Broke { pieces: 0, .. }) })
+        assert w.lumps.len() >= 4
+        assert w.ore.len() > 0 && w.ore.all({ o => o.ware == .Ice })
+    }
+}
+
+test "a rock breaks into pieces that drift apart, and they break again" {
+    provide { std.sys.Host } {
+        let w = empty_space()?
+        let id = add_test_rock(mut w, 20.0)
+        let whole = w.stone(w.rocks[0]).cubic(20.0)
+        let mass = w.rocks[0].radius.pow(3.0) * 4.19 * DENSITY
+        w.rocks[0].health = 1.0
+        shoot(mut w, .WingGuns, math.Vec3.Z.scale(80.0), math.Vec3.ZERO)
+        while w.rock(id) is .Some(_) { w.act(DT) }
+        let count = w.rocks.len()
+        assert count >= 3
+        assert w.events.any({ e => e is .Rock(.Breaking { .. }) })
+        let (volume, sum, momentum, speed) = sum_rocks(w)
+        assert volume > whole * 0.88 && volume < whole * 1.01
+        assert sum > mass * 0.88 && sum < mass * 1.01
+        assert speed > 0.5 && core.length(momentum).to_f64() < mass * 0.15
+        for r in w.rocks { assert w.space.solids[w.space.bodies[r.body].solid].dots.len() > 30 }
+        pass(mut w, 3.5)
+        for a in w.rocks {
+            assert w.space.bodies[a.body].kin == 0
+            for b in w.rocks {
+                let (one, other) = (w.space.bodies[a.body].middle(), w.space.bodies[b.body].middle())
+                if a.id != b.id { assert core.distance(one, other) > 3.0 }
+            }
+        }
+        let big: u64 = 0
+        for i in 0..w.rocks.len() { if w.rocks[i].radius > w.rocks[big].radius { big = i } }
+        let next = w.rocks[big].id
+        w.rocks[big].health = 0.0
+        w.rocks[big].is_busy = true
+        while w.rock(next) is .Some(_) { w.act(DT) }
+        assert w.rocks.len() >= count + 1
+        w.clear()
+        assert w.rocks.is_empty() && w.space.bodies.is_empty()
+    }
+}
+
+test "pieces inherit the motion of a drifting rock" {
+    provide { std.sys.Host } {
+        let w = empty_space()?
+        let id = add_test_rock(mut w, 7.0)
+        let body = w.rocks[0].body
+        w.space.bodies[body].velocity = math.Vec3 { x: 8.0, y: 0.0, z: 0.0 }
+        w.space.bodies[body].spin = math.Vec3 { x: 0.0, y: 0.0, z: 0.4 }
+        w.rocks[0].health = 0.0
+        w.rocks[0].is_busy = true
+        while w.rock(id) is .Some(_) { w.act(DT) }
+        let (_, mass, momentum, _) = sum_rocks(w)
+        assert w.rocks.len() >= 2
+        let drift = core.divide(momentum, mass.to_f32())
+        assert core.distance(drift, math.Vec3 { x: 8.0, y: 0.0, z: 0.0 }) < 1.2
+    }
+}
+
+test "a ship pulls ore in, all of it" {
+    provide { std.sys.Host } {
+        let w = empty_space()?
+        let k = w.add_craft(NewCraft { id: 5, class: .Marlin, faction: .Player, position: math.Vec3.ZERO, piloted: true })
+        w.free_ore(.Ore, 5.4, math.Vec3 { x: 0.0, y: 0.0, z: -70.0 }, math.Vec3.ZERO)
+        assert w.ore.len() == 2
+        let units: i64 = 0
+        for _ in 0..720 {
+            w.steer(DT)
+            w.act(DT)
+        }
+        for e in w.events { if e is .Rock(.Collected { ship: 5, ware: .Ore, units: more, .. }) { units += more } }
+        assert units == 5 && w.ore.is_empty()
+        assert w.crafts[k].health.hull == w.crafts[k].health.max_hull
+    }
+}
+
+test "loose rock and ore stay within limits" {
+    provide { std.sys.Host } {
+        let w = empty_space()?
+        for i in 0..240 {
+            let place = core.vec3((i % 12).to_f64() * 6.0, (i / 12 % 5).to_f64() * 6.0, 0.0)
+            w.add_lump(place, math.Vec3.Z.scale(5.0), 1.0, .None)
+            w.act(DT)
+        }
+        assert w.count_loose() <= MOST_LOOSE && w.count_loose() > 20
+        for _ in 0..60 { w.free_ore(.Silicates, 3.0, math.Vec3.ZERO, math.Vec3.ZERO) }
+        assert w.ore.len() == MOST_ORE
+        let units: i64 = 0
+        for ore in w.ore { units += ore.units }
+        assert units == 180
+        pass(mut w, LUMP_LIFE + 2.0)
+        assert w.lumps.is_empty()
+    }
+}
+
+test "far rocks become real near the player, and go back unless they were hit" {
+    provide { std.sys.Host } {
+        let w = empty_space()?
+        let center = math.Vec3 { x: 9000.0, y: 0.0, z: 0.0 }
+        w.add_belt(BeltPlan {
+            low: math.Vec3.ZERO, high: math.Vec3.ZERO, count: 0, far_count: 300, radii: math.Vec3 { x: 3000.0, y: 800.0, z: 3000.0 }, center
+        })
+        assert w.belt.far.len() == 300
+        let eye = w.belt.far[7].plan.position.add(math.Vec3.Z.scale(300.0))
+        for _ in 0..200 {
+            w.approach(eye, math.Vec3.X)
+            w.act(DT)
+        }
+        let shown = w.rocks.len()
+        assert shown >= 1 && w.belt.far.count({ f => f.is_real }) == shown
+        assert w.belt.far[7].is_real
+        let i = w.rocks.find_index({ r => r.far == .Some(7) }).get()?
+        let from = w.space.bodies[w.rocks[i].body].position.add(math.Vec3.Z.scale(300.0))
+        shoot(mut w, .WingGuns, from, w.space.bodies[w.rocks[i].body].position)
+        pass(mut w, 1.0)
+        for _ in 0..200 {
+            w.approach(math.Vec3 { x: -20_000.0, y: 0.0, z: 0.0 }, math.Vec3.X)
+            w.act(DT)
+        }
+        assert w.rocks.len() == 1 && w.rocks[0].far == .Some(7)
+        assert w.belt.far.count({ f => f.is_real }) == 1
+    }
+}
+
+test "shapes can be made on other threads" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let w = empty_space()?
+        w.add_belt(BeltPlan {
+            low: math.Vec3.splat(-700.0), high: math.Vec3.splat(700.0), count: 26, center: math.Vec3.ZERO, far_count: 0, wares: [.Ore, .Ice]
+        })
+        assert w.belt.waiting.len() == 26 && w.rocks.is_empty()
+        let jobs: Vec<Job> = []
+        while w.next_job() is .Some(job) { jobs.push(job) }
+        w.act(DT)
+        assert w.rocks.is_empty()
+        for answer in move std.tasks.par_map(jobs, { job => job.run() }) { w.finish(answer) }
+        w.act(DT)
+        assert w.rocks.len() == 26 && w.belt.waiting.is_empty()
+        assert w.rocks.any({ r => r.vein is .Some(_) }) && w.rocks.any({ r => r.vein is .None })
+        // Small ones are loose, big ones stand still.
+        for r in w.rocks { assert (w.space.bodies[r.body].inverse_mass > 0.0) == (w.space.bodies[r.body].scale < 8.0) }
+    }
+}

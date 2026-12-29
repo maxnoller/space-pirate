@@ -10,15 +10,24 @@ priv fn crash_damage(change: f64) -> f64 {
     over * over * 0.012
 }
 
-/// Acts on the hits and crashes among the world's events, from number `seen` on.
+/// Acts on the hits, crashes and finds among the world's events, from number `seen` on.
 priv fn settle_damage(mut s: Session, seen: u64) {
     for k in seen..s.world.events.len() {
         if s.world.events[k] is .Hit { target: .Ship(id), by, harm, amount } {
             if harm != .None { settle_hit(mut s, id, by, amount) }
         } else if s.world.events[k] is .Ship(flight.Event { ship, what: .Crash(change) }) {
             crash(mut s, ship, change)
+        } else if s.world.events[k] is .Rock(.Collected { ship, ware, units, .. }) {
+            stow_ore(mut s, ship, ware, units)
         }
     }
+}
+
+/// A ship has picked up ore.
+priv fn stow_ore(mut s: Session, ship: u32, ware: data.Ware, units: i64) {
+    let taken = s.galaxy.report_collected(ship, ware, units)
+    if ship != s.player.ship { return }
+    notice(mut s, if taken > 0 { "Picked up $taken ${ware.name()}" } else { "Cargo hold full, ${ware.name()} lost" })
 }
 
 priv fn crash(mut s: Session, id: u32, change: f64) {

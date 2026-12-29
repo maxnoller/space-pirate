@@ -1,0 +1,147 @@
+/// Against the game's `AsteroidShape` and `AsteroidVolume`.
+namespace rock
+
+priv struct Tallies {
+    noise: parity.Tally
+    outlines: parity.Tally
+    grids: parity.Tally
+    fields: parity.Tally
+    amounts: parity.Tally
+    surfaces: parity.Tally
+    balls: parity.Tally
+}
+
+test "rocks are made, dug into and broken as in the game" {
+    provide { std.sys.Host } {
+        let r = parity.Reader.open("rock.bin")?
+        let t = Tallies {
+            noise: parity.Tally.new("rock: noise")
+            outlines: parity.Tally.new("rock: outlines")
+            grids: parity.Tally.new("rock: sizes of grids, shades, triangles")
+            fields: parity.Tally.limited("rock: distances, cells", 0.001)
+            amounts: parity.Tally.new("rock: volumes, places")
+            surfaces: parity.Tally.limited("rock: corners, normals", 0.001)
+            balls: parity.Tally.new("rock: surfaces for the distance")
+        }
+        for _ in 0..r.cases {
+            let seed = r.i64()
+            let frequency = r.f32()
+            let hills = Hills { seed, frequency, layers: r.i64().to_u32() }
+            let p = r.vec3()
+            t.noise.f32(hills.at(p.x, p.y, p.z), r.f32())
+            t.noise.f32(Dots { seed, frequency }.at(p.x, p.y, p.z), r.f32())
+        }
+        for _ in 0..r.cases / 10 {
+            let outline = Outline.new(r.i64())
+            t.outlines.vec3(outline.squash, r.vec3())
+            for _ in 0..20 {
+                let n = r.vec3()
+                t.outlines.f64(outline.height(n), r.f64())
+            }
+        }
+        compare_ball(mut r, mut t)
+        for _ in 0..r.count() { replay(mut r, mut t) }
+        assert r.at_end()
+        t.noise.check_exact()
+        t.outlines.check_within(1.0e-9)
+        t.grids.check_exact()
+        t.fields.check_rare(10_000)
+        t.amounts.check_within(0.05)
+        t.surfaces.check_rare(1000)
+        // Godot keeps colours in 8 bits, up to 1.
+        t.balls.check_within(0.004)
+    }
+}
+
+priv fn compare_ball(mut r: parity.Reader, mut t: Tallies) {
+    let ball = Outline.new(r.i64()).ball(2)
+    t.grids.i64(ball.corners.len().to_i64(), r.i64())
+    let points = r.count()
+    t.grids.i64(ball.points.len().to_i64(), points.to_i64())
+    for _ in 0..points {
+        // Godot numbers them in another order.
+        let p = r.vec3()
+        let i = ball.points.find_index({ q => q.distance_sq(p) < 1.0e-8 }) ?? 0
+        t.balls.vec3(ball.points[i], p)
+        t.balls.vec3(ball.normals[i], r.vec3())
+        t.balls.f32(ball.looks[i].brightness.min(1.0), r.f32())
+    }
+}
+
+/// One rock from its making to its pieces.
+priv fn replay(mut r: parity.Reader, mut t: Tallies) {
+    let seed = r.i64()
+    let v = Volume.new(Outline.new(seed), r.i64())
+    compare(v, mut r, mut t)
+    let lumps = r.i64()
+    for _ in 0..6 {
+        let craters: Vec<Crater> = []
+        for _ in 0..r.count() {
+            let center = r.vec3()
+            craters.push(Crater { center, radius: r.f64() })
+        }
+        let dug = v.dig(craters, lumps)
+        t.amounts.f64(dug.removed, r.f64())
+        t.amounts.f64(v.solid, r.f64())
+    }
+    compare(v, mut r, mut t)
+    let sites: Vec<math.Vec3> = []
+    for _ in 0..r.count() { sites.push(r.vec3()) }
+    let cracks = Cracks { sites, phase: r.f64() }
+    for i in 0..cracks.sites.len() {
+        let finer = r.i64()
+        let piece = v.piece(cracks, i, finer)
+        t.grids.bool(piece is .Some(_), r.bool())
+        if piece is .Some(piece) {
+            compare(piece, mut r, mut t)
+            compare_surface(piece, mut r, mut t)
+        }
+    }
+}
+
+priv fn compare(v: Volume, mut r: parity.Reader, mut t: Tallies) {
+    for n in [v.size.x, v.size.y, v.size.z] { t.grids.i64(n, r.i64()) }
+    t.amounts.vec3(v.origin, r.vec3())
+    t.amounts.f64(v.cell, r.f64())
+    t.amounts.f64(v.solid, r.f64())
+    t.amounts.vec3(v.centroid, r.vec3())
+    for _ in 0..r.count() {
+        let i = r.count()
+        t.fields.f32(v.field[i], r.f32())
+        t.fields.f32(if v.skin.is_empty() { v.field[i] } else { v.skin[i] }, r.f32())
+        t.grids.i64(v.shade[i].to_i64(), r.i64())
+    }
+}
+
+priv fn compare_surface(v: Volume, mut r: parity.Reader, mut t: Tallies) {
+    let count = v.chunks()
+    for n in [count.x, count.y, count.z] { t.grids.i64(n, r.i64()) }
+    for z in 0..count.z {
+        for y in 0..count.y {
+            for x in 0..count.x {
+                let s = v.surface(Spot { x, y, z })
+                let points = r.count()
+                t.grids.i64(s.points.len().to_i64(), points.to_i64())
+                if points == 0 { continue }
+                t.grids.i64(s.corners.len().to_i64(), r.i64())
+                let i = r.count()
+                if s.points.len() != points {
+                    for _ in 0..8 { let _ = r.f32() }
+                    for _ in 0..12 { let _ = r.i64() }
+                    continue
+                }
+                t.surfaces.vec3(s.points[i], r.vec3())
+                t.surfaces.vec3(s.normals[i], r.vec3())
+                // The game leaves room, because colours end at 1.
+                t.surfaces.f32(s.looks[i].brightness * 0.8, r.f32())
+                t.surfaces.f32(s.looks[i].depth, r.f32())
+                for _ in 0..6 {
+                    // Godot counts clockwise.
+                    let at = r.count()
+                    let other = at / 3 * 3 + (3 - at % 3) % 3
+                    t.grids.i64(s.corners[other].to_i64(), r.i64())
+                }
+            }
+        }
+    }
+}

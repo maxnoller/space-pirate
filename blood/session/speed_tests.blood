@@ -7,7 +7,7 @@ priv const TICKS: u64 = 600
 /// fastest run of every step counts, because whatever differs is other load on the machine. Print it with
 /// `blood test session -k "step is fast" --release --show-output`.
 test "every step is fast" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         time_steps("small galaxy", small_galaxy(core.vec3(3000.0, 0.0, 5000.0)), HUB)?
         let g = sim.Galaxy.new(sim.NewGame { seed: 12 })
         for _ in 0..1800 { g.advance(2.0) }
@@ -16,18 +16,23 @@ test "every step is fast" {
         let place = g.stations[home].position.add(core.vec3(3000.0, 0.0, 5000.0))
         g.report_motion(g.player, place, math.Vec3.ZERO, math.Quat.IDENTITY)
         time_steps("whole galaxy", g, home)?
+        // The ships fly among the rocks.
+        g.report_motion(g.player, core.vec3(-700.0, 0.0, -150.0), math.Vec3.ZERO, math.Quat.IDENTITY)
+        time_steps("in the belt", g, home)?
     }
 }
 
-priv fn time_steps(name: str, g: sim.Galaxy, station: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+priv fn time_steps(name: str, g: sim.Galaxy, station: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError, shapes.Malformed } {
     let best: Vec<u64> = Vec.filled(TICKS, std.u64.MAX)
     let fighting: u64 = 0
     let bodies: u64 = 0
     let ships: u64 = 0
+    let rocks: u64 = 0
     let rounds: u64 = 0
     for _ in 0..7 {
         let s = play(g.clone())?
+        help(mut s)
         gather_crowd(mut s, station)
         run_for(mut s, 2.0)
         fighting = 0
@@ -42,11 +47,12 @@ priv fn time_steps(name: str, g: sim.Galaxy, station: u64) needs { std.sys.Clock
         }
         bodies = s.world.crafts.len()
         ships = s.galaxy.fleet.len()
+        rocks = s.world.rocks.len()
     }
     let total: u64 = 0
     for time in best { total += time }
     best.sort()
-    let crowd = "$ships ships, $bodies bodies, ${fighting / TICKS} of them fighting, ${rounds / TICKS} rounds in flight"
+    let crowd = "$ships ships, $bodies bodies, ${fighting / TICKS} of them fighting, ${rounds / TICKS} rounds in flight, $rocks rocks"
     let slowest = "99 % ${micros(best[TICKS * 99 / 100])}, worst ${micros(best[TICKS - 1])} us"
     std.sys.Stdio.eprintln("$name: $crowd: average ${micros(total / TICKS)}, median ${micros(best[TICKS / 2])}, $slowest")
     // Far more than it takes, also without optimisation: a step of the game has 16.7 ms.
