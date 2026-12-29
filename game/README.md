@@ -187,6 +187,7 @@ from inside the cockpit).
   formula as the cut, so a rock comes apart exactly where it cracked.
 - **Threads:** carving, meshing and cutting run on `WorkerThreadPool` with a copy of the grid. The main thread
   only swaps in results, in steps of roughly 0.1 to 0.3 ms, and starts no new step after 0.22 ms per frame.
+  Dig and split jobs run at low priority and bakes leave three threads free, because Jolt's step uses the same pool.
 - **Collision:** rocks above 8 m (size) are anchored and collide with their exact triangles in 12-cell blocks.
   Smaller rocks and all pieces are free bodies made of 8-cell convex blocks, because Jolt cannot collide two
   moving triangle meshes. New pieces start with a single hull and get their blocks within a second or so.

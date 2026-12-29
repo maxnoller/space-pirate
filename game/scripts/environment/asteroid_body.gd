@@ -240,11 +240,11 @@ func _set_block(key: int, shape: Shape3D) -> void:
 ## Gives a block new geometry. A shape this rock already owns is refilled in place: swapping shapes
 ## would make Jolt rebuild the body's whole compound twice.
 func _update_block(key: int, points: PackedVector3Array) -> void:
+	_waiting_blocks.erase(key)
 	if not _own_shapes.has(key):
 		_own_shapes[key] = field.library.make_shape(points, _block)
 		_set_block(key, _own_shapes[key])
 		return
-	_waiting_blocks.erase(key)
 	var shape := _own_shapes[key]
 	if shape is ConcavePolygonShape3D:
 		(shape as ConcavePolygonShape3D).set_faces(points)
