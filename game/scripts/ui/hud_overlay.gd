@@ -9,9 +9,11 @@ extends Control
 const COLOR_MAIN := Color(0.55, 0.95, 1.0, 0.92)
 const COLOR_DIM := Color(0.55, 0.95, 1.0, 0.32)
 const COLOR_FAINT := Color(0.55, 0.95, 1.0, 0.14)
-const COLOR_WARN := Color(1.0, 0.68, 0.22, 0.95)
-const COLOR_GOOD := Color(0.45, 1.0, 0.6, 0.95)
-const COLOR_HOSTILE := Color(1.0, 0.36, 0.28, 0.95)
+# These three change with the colour vision setting, see use_signal_colors().
+static var COLOR_WARN := Color(1.0, 0.68, 0.22, 0.95)
+static var COLOR_GOOD := Color(0.45, 1.0, 0.6, 0.95)
+static var COLOR_HOSTILE := Color(1.0, 0.36, 0.28, 0.95)
+const COLOR_NEUTRAL := Color(0.86, 0.88, 0.8, 0.92)
 const COLOR_PLASMA := Color(0.4, 1.0, 0.75, 0.95)
 const ASSIST_LABELS: Array[String] = ["ASSIST OFF", "ASSIST LOW", "ASSIST HIGH"]
 const COLOR_SHADOW := Color(0.0, 0.02, 0.04, 0.55)
@@ -20,8 +22,13 @@ var ship: ShipController
 var flight_input: PlayerFlightInput
 var camera_rig: CameraRig
 var tracker: TargetTracker
+var session: PlayerSession
+## Docked, dead or jumping: only toasts and the frame rate are drawn.
+var minimal := false
 ## Hidden when the detailed F2 perf overlay is active so the top-right corner doesn't overlap.
 var show_corner_fps := true
+## Size of the instruments, 1 = designed size (gameplay/hud_scale).
+var scale_factor := 1.0
 
 var _toast_text := ""
 var _toast_time := 0.0
@@ -32,6 +39,8 @@ var _nose_distance := 2000.0
 var _tri_buf := PackedVector2Array([Vector2.ZERO, Vector2.ZERO, Vector2.ZERO])
 
 # Cached formatted strings (reformatted only when the rounded display value changes).
+var _help_hint := "F1  CONTROLS"
+var _speed_unit := "M/S"
 var _cached_speed := -99999
 var _cached_speed_str := "0"
 var _cached_set := -99999
@@ -48,9 +57,9 @@ var _cached_range_str := "0 m"
 var _cached_fps := -1
 var _cached_fps_str := "60 FPS"
 
-# Fixed-capacity status chip scratch (max 5 chips) to avoid per-frame Array allocations.
-var _status_labels: Array[String] = ["", "", "", "", ""]
-var _status_colors: Array[Color] = [COLOR_MAIN, COLOR_MAIN, COLOR_MAIN, COLOR_MAIN, COLOR_MAIN]
+# Fixed-capacity status chip scratch (max 7 chips) to avoid per-frame Array allocations.
+var _status_labels: Array[String] = ["", "", "", "", "", "", ""]
+var _status_colors: Array[Color] = [COLOR_MAIN, COLOR_MAIN, COLOR_MAIN, COLOR_MAIN, COLOR_MAIN, COLOR_MAIN, COLOR_MAIN]
 var _status_count := 0
 var _target_on_screen := false
 var _target_screen := Vector2.ZERO
@@ -60,6 +69,32 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	process_priority = 20
+
+
+static func relation_color(relation: ShipController.Relation) -> Color:
+	match relation:
+		ShipController.Relation.HOSTILE:
+			return COLOR_HOSTILE
+		ShipController.Relation.FRIENDLY:
+			return COLOR_GOOD
+		ShipController.Relation.OWN:
+			return COLOR_MAIN
+	return COLOR_NEUTRAL
+
+
+## mode: &"off" or a colour vision setting; see UiTheme.SIGNAL_COLORS.
+func use_signal_colors(mode: StringName) -> void:
+	var standard := mode == &"off"
+	COLOR_GOOD = Color(0.45, 1.0, 0.6, 0.95) if standard else Color(UiTheme.good(), 0.95)
+	COLOR_WARN = Color(1.0, 0.68, 0.22, 0.95) if standard else Color(UiTheme.warn(), 0.95)
+	COLOR_HOSTILE = Color(1.0, 0.36, 0.28, 0.95) if standard else Color(UiTheme.bad(), 0.95)
+
+
+## Call after changing units or key bindings.
+func refresh_texts() -> void:
+	_help_hint = GameInput.action_text(GameInput.TOGGLE_HELP).to_upper() + "  CONTROLS"
+	_speed_unit = Units.speed_unit().to_upper()
+	_cached_range = -1
 
 
 func toast(text: String) -> void:
@@ -97,8 +132,17 @@ func _draw() -> void:
 	if vp.y < 120.0:
 		return  # e.g. headless runs
 	var center := vp * 0.5
-	var ui := vp.y / 1080.0
+	var ui := vp.y / 1080.0 * scale_factor
 	var font := ThemeDB.fallback_font
+
+	minimal = session != null and (session.is_dead or session.is_jumping
+		or session.dock_state == PlayerSession.Dock.CAPTURE or session.dock_state == PlayerSession.Dock.DOCKED)
+	if minimal:
+		_draw_corner_text(vp, ui, font, true)
+		_draw_corner_text(vp, ui, font, false)
+		_draw_toast(vp, center, ui, font, true)
+		_draw_toast(vp, center, ui, font, false)
+		return
 
 	_build_status_items()
 
@@ -124,6 +168,10 @@ func _draw_all_text(vp: Vector2, center: Vector2, ui: float, font: Font, outline
 	_draw_target_text(ui, font, outline)
 	_draw_status_text(vp, ui, font, outline)
 	_draw_corner_text(vp, ui, font, outline)
+	_draw_toast(vp, center, ui, font, outline)
+
+
+func _draw_toast(vp: Vector2, center: Vector2, ui: float, font: Font, outline: bool) -> void:
 	if _toast_time > 0.0:
 		var a := clampf(_toast_time / 0.4, 0.0, 1.0)
 		_text(font, Vector2(center.x, vp.y * 0.2), _toast_text, int(30 * ui), Color(COLOR_MAIN, a), HORIZONTAL_ALIGNMENT_CENTER, outline)
@@ -143,6 +191,8 @@ func _draw_nose_marker(cam: Camera3D, ui: float) -> void:
 	draw_line(p + Vector2(0.0, gap), p + Vector2(0.0, r), COLOR_MAIN, w, true)
 	draw_line(p + Vector2(-r * 0.5, -gap), p + Vector2(r * 0.5, -gap), COLOR_MAIN, w, true)
 	draw_circle(p, 1.6 * ui, COLOR_MAIN)
+	if ship.travel_state == ShipController.Travel.CHARGING:
+		draw_arc(p, 32.0 * ui, -PI * 0.5, -PI * 0.5 + TAU * minf(ship.travel_charge, 1.0), 48, COLOR_MAIN, w * 2.0, true)
 	var heavy := ship.heavy_weapon
 	if heavy != null and heavy.charge > 0.0:
 		var full := heavy.charge >= 1.0
@@ -168,7 +218,9 @@ func _draw_target_geom(cam: Camera3D, ui: float) -> void:
 	var p := cam.unproject_position(pos)
 	var dist := maxf(cam.global_position.distance_to(pos), 1.0)
 	var px_per_m := get_viewport_rect().size.y * 0.5 / tan(deg_to_rad(cam.fov * 0.5)) / dist
-	var r := maxf(3.4 * px_per_m, 24.0 * ui)
+	var body := tracker.target as ShipController
+	var color := relation_color(TargetTracker.relation_of(tracker.target))
+	var r := clampf((body.get_half_length() * 0.75 if body != null else 3.4) * px_per_m, 24.0 * ui, 260.0 * ui)
 	var w := maxf(1.5 * ui, 1.0)
 	_target_on_screen = true
 	_target_screen = p + Vector2(0.0, r)
@@ -176,20 +228,28 @@ func _draw_target_geom(cam: Camera3D, ui: float) -> void:
 		var sx := 1.0 if i % 2 == 0 else -1.0
 		var sy := 1.0 if i < 2 else -1.0
 		var c := p + Vector2(sx, sy) * r
-		draw_line(c, c - Vector2(sx * r * 0.45, 0.0), COLOR_HOSTILE, w, true)
-		draw_line(c, c - Vector2(0.0, sy * r * 0.45), COLOR_HOSTILE, w, true)
+		var arm := minf(r * 0.45, 26.0 * ui)
+		draw_line(c, c - Vector2(sx * arm, 0.0), color, w, true)
+		draw_line(c, c - Vector2(0.0, sy * arm), color, w, true)
 	var health := Health.of(tracker.target)
-	var bar := Rect2(p.x - 24.0 * ui, p.y - r - 26.0 * ui, 48.0 * ui, 4.0 * ui)
+	var bar := Rect2(p.x - 28.0 * ui, p.y - r - 14.0 * ui, 56.0 * ui, 4.0 * ui)
 	draw_rect(bar, COLOR_SHADOW, true)
-	draw_rect(Rect2(bar.position, Vector2(bar.size.x * health.get_fraction(), bar.size.y)), COLOR_HOSTILE, true)
+	draw_rect(Rect2(bar.position, Vector2(bar.size.x * health.get_fraction(), bar.size.y)), color, true)
+	if health is ShipHealth:
+		bar.position.y -= 6.0 * ui
+		draw_rect(bar, COLOR_SHADOW, true)
+		draw_rect(Rect2(bar.position, Vector2(bar.size.x * (health as ShipHealth).get_shield_fraction(), bar.size.y)),
+			Color(0.45, 0.72, 1.0, 0.95), true)
+	if distance_too_far_to_shoot(dist):
+		return
 
 	var lead := tracker.get_lead_point()
 	if not lead.is_finite() or cam.is_position_behind(lead):
 		return
 	var lp := cam.unproject_position(lead)
-	draw_line(p, lp, Color(COLOR_HOSTILE, 0.3), w, true)
-	draw_arc(lp, 9.0 * ui, 0.0, TAU, 24, COLOR_HOSTILE, w * 1.4, true)
-	draw_circle(lp, 2.0 * ui, COLOR_HOSTILE)
+	draw_line(p, lp, Color(color, 0.3), w, true)
+	draw_arc(lp, 9.0 * ui, 0.0, TAU, 24, color, w * 1.4, true)
+	draw_circle(lp, 2.0 * ui, color)
 	# Aim assist will bring the next shot onto the target: the circle turns green and doubles.
 	if ship.weapon.is_assist_engaged():
 		draw_arc(lp, 9.0 * ui, 0.0, TAU, 24, COLOR_GOOD, w * 1.8, true)
@@ -208,16 +268,21 @@ func _draw_target_geom(cam: Camera3D, ui: float) -> void:
 		draw_line(hp + Vector2.from_angle(i * PI * 0.5) * s, hp + Vector2.from_angle((i + 1) * PI * 0.5) * s, COLOR_PLASMA, w * 1.4, true)
 
 
+static func distance_too_far_to_shoot(distance: float) -> bool:
+	return distance > TargetTracker.MAX_RANGE
+
+
 func _draw_target_text(ui: float, font: Font, outline: bool) -> void:
 	if not _target_on_screen or not is_instance_valid(tracker.target):
 		return
 	var dist := roundi(ship.global_position.distance_to(tracker.target.global_position))
 	if dist != _cached_range:
 		_cached_range = dist
-		_cached_range_str = "%d m" % dist
+		_cached_range_str = Units.distance(dist)
+	var color := relation_color(TargetTracker.relation_of(tracker.target))
 	if tracker.manual_lock:
-		_text(font, _target_screen + Vector2(0.0, 50.0 * ui), "LOCKED", int(13 * ui), COLOR_HOSTILE, HORIZONTAL_ALIGNMENT_CENTER, outline)
-	_text(font, _target_screen + Vector2(0.0, 34.0 * ui), _cached_range_str, int(15 * ui), COLOR_HOSTILE, HORIZONTAL_ALIGNMENT_CENTER, outline)
+		_text(font, _target_screen + Vector2(0.0, 40.0 * ui), "LOCKED", int(13 * ui), color, HORIZONTAL_ALIGNMENT_CENTER, outline)
+	_text(font, _target_screen + Vector2(0.0, 23.0 * ui), _cached_range_str, int(15 * ui), color, HORIZONTAL_ALIGNMENT_CENTER, outline)
 
 
 func _draw_velocity_markers(cam: Camera3D, ui: float) -> void:
@@ -305,14 +370,14 @@ func _draw_speed_gauge_text(center: Vector2, ui: float, font: Font, outline: boo
 	var size_small := int(15 * ui)
 	var tx := x + bw + 22 * ui
 
-	var spd := roundi(ship.get_speed_interpolated())
+	var spd := roundi(Units.speed_value(ship.get_speed_interpolated()))
 	if spd != _cached_speed:
 		_cached_speed = spd
 		_cached_speed_str = "%d" % spd
 	_text(font, Vector2(tx, top + 30 * ui), _cached_speed_str, size_big, COLOR_MAIN, HORIZONTAL_ALIGNMENT_LEFT, outline)
-	_text(font, Vector2(tx, top + 48 * ui), "M/S", size_small, COLOR_DIM, HORIZONTAL_ALIGNMENT_LEFT, outline)
+	_text(font, Vector2(tx, top + 48 * ui), _speed_unit, size_small, COLOR_DIM, HORIZONTAL_ALIGNMENT_LEFT, outline)
 
-	var cmd_spd := roundi(ship.get_commanded_forward_speed())
+	var cmd_spd := roundi(Units.speed_value(ship.get_commanded_forward_speed()))
 	if cmd_spd != _cached_set or ship.flight_assist != _cached_set_fa:
 		_cached_set = cmd_spd
 		_cached_set_fa = ship.flight_assist
@@ -412,6 +477,18 @@ func _build_status_items() -> void:
 		_push_status("FULL STOP", COLOR_WARN)
 	if ship.is_boosting:
 		_push_status("BOOST", COLOR_WARN)
+	match ship.travel_state:
+		ShipController.Travel.CHARGING:
+			_push_status("CHARGING", COLOR_MAIN)
+		ShipController.Travel.ACTIVE:
+			_push_status("TRAVEL", COLOR_MAIN)
+		ShipController.Travel.BRAKING:
+			_push_status("BRAKING", COLOR_WARN)
+	if session != null:
+		if session.autopilot != null:
+			_push_status("AUTOPILOT", COLOR_GOOD)
+		if session.dock_state == PlayerSession.Dock.GRANTED:
+			_push_status("DOCKING", COLOR_GOOD)
 	if camera_rig != null:
 		if camera_rig.mode == CameraRig.Mode.FIRST_PERSON:
 			_push_status("COCKPIT", COLOR_DIM)
@@ -458,14 +535,14 @@ func _draw_status_text(vp: Vector2, ui: float, font: Font, outline: bool) -> voi
 
 func _draw_corner_text(vp: Vector2, ui: float, font: Font, outline: bool) -> void:
 	var size := int(15 * ui)
-	_text(font, Vector2(24 * ui, 36 * ui), "F1  CONTROLS", size, COLOR_DIM, HORIZONTAL_ALIGNMENT_LEFT, outline)
+	_text(font, Vector2(vp.x - 24 * ui, vp.y - 30 * ui), _help_hint, size, COLOR_DIM, HORIZONTAL_ALIGNMENT_RIGHT, outline)
 	if show_corner_fps:
 		var fps_i := roundi(_fps_smoothed)
 		if fps_i != _cached_fps:
 			_cached_fps = fps_i
 			_cached_fps_str = "%d FPS" % fps_i
 		_text(font, Vector2(vp.x - 24 * ui, 36 * ui), _cached_fps_str, size, COLOR_DIM, HORIZONTAL_ALIGNMENT_RIGHT, outline)
-	if flight_input != null and not flight_input.scripted and not flight_input.is_mouse_captured():
+	if flight_input != null and flight_input.enabled and not flight_input.scripted and not flight_input.is_mouse_captured():
 		_text(font, Vector2(vp.x * 0.5, vp.y * 0.3), "MOUSE RELEASED  -  CLICK TO FLY", int(22 * ui), COLOR_WARN, HORIZONTAL_ALIGNMENT_CENTER, outline)
 
 

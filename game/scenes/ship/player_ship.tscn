@@ -1,4 +1,4 @@
-[gd_scene load_steps=7 format=3]
+[gd_scene load_steps=8 format=3]
 
 [ext_resource type="Script" path="res://scripts/ship/ship_controller.gd" id="1_ctrl"]
 [ext_resource type="Resource" path="res://resources/ships/marlin_stats.tres" id="2_stats"]
@@ -6,10 +6,16 @@
 [ext_resource type="Script" path="res://scripts/combat/ship_weapon.gd" id="4_weapon"]
 [ext_resource type="Resource" path="res://resources/weapons/marlin_wing_guns.tres" id="5_cannon"]
 [ext_resource type="Resource" path="res://resources/weapons/marlin_plasma_cannon.tres" id="6_plasma"]
+[ext_resource type="Script" path="res://scripts/combat/ship_health.gd" id="7_health"]
 
 [node name="PlayerShip" type="RigidBody3D"]
 script = ExtResource("1_ctrl")
 stats = ExtResource("2_stats")
+
+[node name="Health" type="Node" parent="."]
+script = ExtResource("7_health")
+max_health = 600.0
+max_shield = 300.0
 
 [node name="Model" type="Node3D" parent="."]
 script = ExtResource("3_model")

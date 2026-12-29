@@ -21,6 +21,10 @@ signal mode_changed(mode: Mode)
 ## Head rotation lag per rad/s of turn rate.
 @export var head_rotation_lag := 0.03
 @export var boost_shake := 0.0035
+## Faint tremble at full thrust.
+@export var engine_shake := 0.0004
+## A hit or a collision.
+@export var jolt_shake := 0.012
 
 @export_group("Third person")
 @export var tp_fov := 68.0
@@ -46,6 +50,7 @@ signal mode_changed(mode: Mode)
 @export var blend_time := 0.5
 @export var free_look_sensitivity := 0.003
 @export var speed_fov_gain := 8.0
+@export var travel_fov_gain := 5.0
 
 var mode: Mode = Mode.THIRD_PERSON
 var camera: Camera3D
@@ -53,6 +58,8 @@ var ship: ShipController
 ## Cinematic override (used by the capture director).
 var override_enabled := false
 var override_transform := Transform3D.IDENTITY
+## Seconds to glide into and out of the override. 0 = cut.
+var override_blend_time := 0.0
 var free_look := Vector2.ZERO  # (yaw, pitch) radians
 
 var _blend := 1.0  # 0 = first person, 1 = third person
@@ -68,6 +75,9 @@ var _eye_local := Vector3(0.0, 1.0, -1.4)
 var _tp_distance_scale := 1.0
 ## Ship roll (rad) the chase camera has not followed yet.
 var _tp_roll_lag := 0.0
+var _override := 0.0
+var _shake := 0.0
+var _travel := 0.0
 var _ray_query: PhysicsRayQueryParameters3D
 
 
@@ -94,6 +104,27 @@ func set_mode(new_mode: Mode, instant: bool = false) -> void:
 		_blend = 1.0 if mode == Mode.THIRD_PERSON else 0.0
 
 
+## Follows another ship from now on.
+func set_ship(new_ship: ShipController) -> void:
+	ship = new_ship
+	_initialized = false
+	_tp_roll_lag = 0.0
+
+
+## Snaps the chase camera behind the ship, e.g. after it was moved somewhere else.
+func reset_chase() -> void:
+	if ship != null:
+		_tp_basis = ship.global_basis.orthonormalized()
+	_tp_roll_lag = 0.0
+	_head_offset = Vector3.ZERO
+	_head_velocity = Vector3.ZERO
+
+
+## Short jolt from a hit or collision. `amount` 0..1.
+func add_shake(amount: float) -> void:
+	_shake = minf(_shake + amount, 1.0)
+
+
 func toggle_mode() -> void:
 	set_mode(Mode.FIRST_PERSON if mode == Mode.THIRD_PERSON else Mode.THIRD_PERSON)
 
@@ -103,7 +134,7 @@ func get_zoom() -> float:
 
 
 func is_free_looking() -> bool:
-	return Input.is_action_pressed(GameInput.FREE_LOOK)
+	return GameInput.is_held(GameInput.FREE_LOOK)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -154,12 +185,21 @@ func _process(delta: float) -> void:
 	var fp := _first_person(ship_xf, basis, w_local, a_local, delta)
 	var tp := _third_person(ship_xf, basis, w_local, a_local, delta, s > 0.0001)
 	var xf := fp.interpolate_with(tp, s)
-	if override_enabled:
-		xf = override_transform
+	_override = move_toward(_override, 1.0 if override_enabled else 0.0,
+		delta / override_blend_time if override_blend_time > 0.0 else 1.0)
+	if _override > 0.0:
+		xf = xf.interpolate_with(override_transform, smoothstep(0.0, 1.0, _override))
+	if _shake > 0.001:
+		_shake *= exp(-6.0 * delta)
+		var jolt := Vector3(sin(_time * 83.0), sin(_time * 71.0 + 1.0), sin(_time * 59.0 + 2.0)) * _shake * jolt_shake
+		xf.basis = xf.basis * Basis.from_euler(jolt)
 	global_transform = xf
 
 	var speed_k := clampf((ship.get_speed_interpolated() - 120.0) / 280.0, 0.0, 1.0)
-	camera.fov = lerpf(fp_fov + speed_k * speed_fov_gain * 0.4, tp_fov + speed_k * speed_fov_gain, s)
+	# The travel drive widens the view slowly and only a little: fast changes make people sick.
+	_travel = move_toward(_travel, 1.0 if ship.travel_state == ShipController.Travel.ACTIVE else 0.0, delta * 0.6)
+	camera.fov = lerpf(fp_fov + speed_k * speed_fov_gain * 0.4, tp_fov + speed_k * speed_fov_gain, s) \
+		+ smoothstep(0.0, 1.0, _travel) * travel_fov_gain
 	camera.near = lerpf(0.03, 0.25, s)
 
 
@@ -193,7 +233,7 @@ func _first_person(ship_xf: Transform3D, basis: Basis, w_local: Vector3, a_local
 	_head_rotation = _head_rotation.lerp(rot_target, 1.0 - exp(-10.0 * delta))
 	# Shake while boosting (sum of sines = cheap smooth noise).
 	var shake := Vector3.ZERO
-	var shake_amount := boost_shake * (1.0 if ship.is_boosting else 0.0) + 0.0004 * ship.main_engine_output
+	var shake_amount := boost_shake * (1.0 if ship.is_boosting else 0.0) + engine_shake * minf(ship.main_engine_output, 1.0)
 	if shake_amount > 0.0:
 		var t := _time
 		shake = Vector3(

@@ -10,8 +10,9 @@ extends Node3D
 signal hit(body: Node3D, shooter: Node, health: Health, killed: bool)
 ## Once per round that strikes something (area damage may emit `hit` for several bodies).
 signal impacted(point: Vector3, body: Node3D, stats: WeaponStats)
+signal spawned(origin: Vector3, stats: WeaponStats, shooter: Node)
 
-const MAX_ROUNDS := 256
+const MAX_ROUNDS := 512
 const MAX_BOLTS := 16
 const STREAK_SHADER := preload("res://shaders/streak.gdshader")
 
@@ -70,6 +71,11 @@ func get_active_count() -> int:
 	return _count
 
 
+## Removes every round, e.g. when the sector around them is replaced.
+func clear() -> void:
+	_count = 0
+
+
 func spawn(origin: Vector3, dir: Vector3, inherited_velocity: Vector3, stats: WeaponStats, shooter: Node, power: float = 1.0) -> void:
 	if _count >= MAX_ROUNDS:
 		return
@@ -84,6 +90,7 @@ func spawn(origin: Vector3, dir: Vector3, inherited_velocity: Vector3, stats: We
 	_stats[i] = stats
 	_shooter_ids[i] = shooter.get_instance_id() if shooter != null else 0
 	_excludes[i] = [(shooter as CollisionObject3D).get_rid()] if shooter is CollisionObject3D else []
+	spawned.emit(origin, stats, shooter)
 
 
 func _physics_process(delta: float) -> void:
@@ -126,17 +133,19 @@ func _resolve_hit(i: int, result: Dictionary) -> void:
 		var rb := body as RigidBody3D
 		body_velocity = rb.linear_velocity
 		rb.apply_impulse(_dir[i] * stats.impact_impulse * _power[i], point - rb.global_position)
+	var health := Health.of(body)
 	if effects != null:
 		if stats.bolt_glow_size > 0.0:
 			effects.plasma_burst(point, normal, body_velocity, stats.tracer_color, _power[i])
+		elif health is ShipHealth and (health as ShipHealth).shield > 0.0:
+			effects.shield_impact(point, normal, body_velocity)
 		else:
 			effects.impact(point, normal, body_velocity, stats.tracer_color)
 		# Marks are placed in world space, so only on bodies that never move.
 		if body is StaticBody3D and not body is AnimatableBody3D:
 			effects.scorch(point, normal, 3.0 if stats.splash_radius > 0.0 else 1.0)
-	var health := Health.of(body)
-	var killed := health != null and health.apply_damage(stats.damage * _power[i])
-	var shooter := instance_from_id(_shooter_ids[i]) as Node if _shooter_ids[i] != 0 else null
+	var shooter := _shooter_of(i)
+	var killed := _damage(health, stats.damage * _power[i], body, shooter)
 	var power := _power[i]
 	if body.has_method(&"on_projectile_hit"):  # rocks deform instead of losing Health
 		body.on_projectile_hit(point, normal, _dir[i], stats, power, shooter, effects)
@@ -158,7 +167,7 @@ func _check_fuse(i: int, from: Vector3, to: Vector3) -> bool:
 		if point.distance_to(center) > fuse or point.is_equal_approx(to):
 			continue
 		var stats := _stats[i]
-		var shooter := instance_from_id(_shooter_ids[i]) as Node if _shooter_ids[i] != 0 else null
+		var shooter := _shooter_of(i)
 		if effects != null:
 			effects.plasma_burst(point, -_dir[i], Vector3.ZERO, stats.tracer_color, _power[i])
 		impacted.emit(point, null, stats)
@@ -179,7 +188,24 @@ func _splash(point: Vector3, stats: WeaponStats, power: float, direct: Node3D, s
 			continue
 		var falloff := 1.0 - clampf(body.global_position.distance_to(point) / stats.splash_radius, 0.0, 1.0)
 		if falloff > 0.0:
-			hit.emit(body, shooter, health, health.apply_damage(stats.damage * power * falloff))
+			hit.emit(body, shooter, health, _damage(health, stats.damage * power * falloff, body, shooter))
+
+
+func _shooter_of(i: int) -> Node:
+	var id := _shooter_ids[i]
+	return instance_from_id(id) as Node if id != 0 and is_instance_id_valid(id) else null
+
+
+## Returns true for the killing blow. Computer pilots do not hurt their own side by accident.
+func _damage(health: Health, amount: float, body: Node, shooter: Node) -> bool:
+	if health == null:
+		return false
+	var by := shooter as ShipController
+	var ship := body as ShipController
+	if by != null and ship != null and by.simple and by.faction == ship.faction:
+		return false
+	health.last_attacker_id = shooter.get_instance_id() if shooter != null else 0
+	return health.apply_damage(amount)
 
 
 func _remove(i: int) -> void:

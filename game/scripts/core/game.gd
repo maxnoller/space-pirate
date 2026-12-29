@@ -6,10 +6,13 @@ extends RefCounted
 const SAVE_DIR := "user://saves"
 
 static var sim: GalaxySim
+## What the player chose for this game: {difficulty, scenario}. Kept in the save header.
+static var profile: Dictionary = {}
 
 
 static func new_game(options: Dictionary = {}) -> void:
 	sim = GalaxySim.new_game(options)
+	profile = {difficulty = options.get("difficulty", &"standard"), scenario = options.get("scenario", &"pilot")}
 
 
 ## Save slots are files user://saves/<slot>.sav. Returns "" or an error text.
@@ -24,7 +27,8 @@ static func save_game(slot: String) -> String:
 		return "Cannot write the save: " + error_string(FileAccess.get_open_error())
 	var ship := sim.player_ship()
 	file.store_var({slot = slot, unix_time = Time.get_unix_time_from_system(), play_time = sim.time,
-		credits = sim.credits, sector = sim.sectors[ship.sector_id].name if ship != null else ""})
+		credits = sim.credits, sector = sim.sectors[ship.sector_id].name if ship != null else "",
+		pilot = ship.pilot_name if ship != null else "", profile = profile})
 	file.store_var(sim.to_dict())
 	file.close()
 	var err := DirAccess.rename_absolute(path + ".tmp", path)
@@ -35,12 +39,13 @@ static func load_game(slot: String) -> String:
 	var file := FileAccess.open(slot_path(slot), FileAccess.READ)
 	if file == null:
 		return "Save not found"
-	file.get_var()
+	var header: Variant = file.get_var()
 	var data: Variant = file.get_var()
 	var loaded := GalaxySim.from_dict(data) if data is Dictionary else null
 	if loaded == null:
 		return "This save is damaged or from another version"
 	sim = loaded
+	profile = header.get("profile", {}) if header is Dictionary else {}
 	return ""
 
 

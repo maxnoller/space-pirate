@@ -28,12 +28,14 @@ var _explosion: AudioStream
 var _voices: Array[AudioStreamPlayer3D] = []
 var _next_voice := 0
 var _impact_wait := 0.0
+var _shot_wait := 0.0
+var _npc_gun: AudioStream
 
 var _ship: ShipController
 
 
 func _ready() -> void:
-	_ensure_bus()
+	AudioBuses.ensure()
 	_gun = _player(_random_set("wing_gun", 6, 1.03), -7.0, 8)
 	_gun_tail = _player(_wav("wing_gun_tail"), -8.0, 2)
 	_plasma = _player(_random_set("plasma_fire", 2, 1.02), -2.5, 2)
@@ -48,6 +50,7 @@ func _ready() -> void:
 	_ready_click = _player(_wav("plasma_ready"), -4.0, 1)
 	_hit = _player(_random_set("hit_confirm", 4, 1.02), -9.0, 4)
 	_kill = _player(_wav("kill_confirm"), -7.0, 2)
+	_npc_gun = _random_set("wing_gun", 6, 1.12)
 	_metal = _random_set("impact_metal", 6, 1.06)
 	_rock = _random_set("impact_rock", 4, 1.08)
 	_plasma_impact = _wav("plasma_impact")
@@ -63,6 +66,14 @@ func _ready() -> void:
 
 
 func setup(ship: ShipController, projectiles: ProjectileSystem) -> void:
+	set_ship(ship)
+	projectiles.impacted.connect(_on_impact)
+	projectiles.hit.connect(_on_hit)
+	projectiles.spawned.connect(_on_spawned)
+
+
+## Listens to the guns of this ship as the player's own.
+func set_ship(ship: ShipController) -> void:
 	_ship = ship
 	var guns := ship.weapon
 	var heavy := ship.heavy_weapon
@@ -82,8 +93,6 @@ func setup(ship: ShipController, projectiles: ProjectileSystem) -> void:
 			_plasma.pitch_scale = lerpf(1.25, 1.0, power)
 			_plasma.volume_db = lerpf(-10.0, -2.5, power)
 			_plasma.play())
-	projectiles.impacted.connect(_on_impact)
-	projectiles.hit.connect(_on_hit)
 
 
 var _was_firing := false
@@ -91,6 +100,7 @@ var _was_firing := false
 
 func _physics_process(delta: float) -> void:
 	_impact_wait -= delta
+	_shot_wait -= delta
 	if _ship == null:
 		return
 	if _ship.heavy_weapon != null and _ship.heavy_weapon.charge >= 1.0 and not _hold.playing:
@@ -113,6 +123,19 @@ func _on_impact(point: Vector3, body: Node3D, stats: WeaponStats) -> void:
 	elif _impact_wait <= 0.0:
 		_impact_wait = IMPACT_INTERVAL
 		_play_at(_metal if Health.of(body) != null else _rock, point, 2.0)
+
+
+## Guns of other ships, thinned out so a big fight does not become noise.
+func _on_spawned(origin: Vector3, _stats: WeaponStats, shooter: Node) -> void:
+	if shooter == _ship or _shot_wait > 0.0 or _ship == null:
+		return
+	if origin.distance_squared_to(_ship.global_position) < 2.25e6:
+		_shot_wait = 0.07
+		_play_at(_npc_gun, origin, -4.0)
+
+
+func play_explosion(point: Vector3) -> void:
+	_play_at(_explosion, point, 13.0)
 
 
 func _on_hit(body: Node3D, shooter: Node, health: Health, killed: bool) -> void:
@@ -159,16 +182,3 @@ static func _random_set(sound: String, count: int, pitch: float) -> AudioStreamR
 	for i in count:
 		set_.add_stream(-1, _wav("%s_%d" % [sound, i + 1]))
 	return set_
-
-
-## SFX bus, plus a limiter on Master so many simultaneous sounds never clip.
-static func _ensure_bus() -> void:
-	if AudioServer.get_bus_index(BUS) >= 0:
-		return
-	AudioServer.add_bus()
-	var index := AudioServer.bus_count - 1
-	AudioServer.set_bus_name(index, BUS)
-	AudioServer.set_bus_send(index, &"Master")
-	var limiter := AudioEffectHardLimiter.new()
-	limiter.ceiling_db = -0.5
-	AudioServer.add_bus_effect(0, limiter)

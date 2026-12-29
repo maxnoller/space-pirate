@@ -8,6 +8,8 @@ signal died
 @export var max_health: float = 100.0
 
 var current := 0.0
+## Instance id of the node that last shot at this body, 0 = nobody.
+var last_attacker_id := 0
 
 
 func _ready() -> void:
@@ -16,6 +18,11 @@ func _ready() -> void:
 
 static func of(body: Node) -> Health:
 	return body.get_node_or_null("Health") as Health if body != null else null
+
+
+## The body that last shot at this one, or null if it is gone.
+func get_attacker() -> Node:
+	return instance_from_id(last_attacker_id) as Node if last_attacker_id != 0 and is_instance_id_valid(last_attacker_id) else null
 
 
 func is_alive() -> bool:

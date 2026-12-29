@@ -41,6 +41,8 @@ func _run() -> void:
 	await _test_caps()
 	await _test_far_rocks()
 	await _test_free_while_busy()
+	print("== Sectors ==")
+	await _test_sectors()
 	print("== %d passed, %d failed ==" % [_passed, _failed])
 	quit(1 if _failed > 0 else 0)
 
@@ -435,3 +437,78 @@ func _test_free_while_busy() -> void:
 	_field.free()
 	await _wait(0.2)
 	_check(true, "the field can be freed while jobs are running")
+
+
+## The field as SectorView builds it in the real game: digging, splitting, pickup, and leaving mid-fight.
+func _test_sectors() -> void:
+	_projectiles.queue_free()
+	Game.new_game()
+	var main := (load("res://scenes/main.tscn") as PackedScene).instantiate()
+	root.add_child(main)
+	main.flight_input.scripted = true
+	var view: SectorView = main.sector_view
+	var ship: ShipController = main.ship
+	ship.health.invulnerable = true
+	_projectiles = main.projectiles
+	_shooter = ship
+	await _wait(0.2)
+	await _dig_in_sector(view, ship, "home sector")
+	# A ship body that was there before the field and goes away must not be remembered.
+	var visitor := ShipFactory.create_player(&"marlin")
+	root.add_child(visitor)
+	visitor.global_position = Vector3(0, 30000, 0)
+	for sector: SectorState in view.sim.sectors.values():
+		if sector.resources.any(func(r: Dictionary) -> bool: return r.ware == &"ice") and sector != view.sector:
+			var old := _field
+			for rock in old.get_rocks().slice(0, 4):
+				rock.on_projectile_hit(rock.global_position + Vector3(0, 0, rock.radius), Vector3.BACK, Vector3.FORWARD, _plasma, 1.0, ship, null)
+			await _tick()
+			await view.load_sector(sector.id)
+			await _wait(0.1)
+			_check(not is_instance_valid(old), "leaving the sector frees its field while rocks are being dug")
+			break
+	visitor.free()
+	await _dig_in_sector(view, ship, "other sector")
+	main.queue_free()
+	await _wait(0.2)
+
+
+func _dig_in_sector(view: SectorView, ship: ShipController, label: String) -> void:
+	_field = view.asteroids
+	_check(await _wait_until(_field.is_loaded, 60.0), "%s: rocks get their collision" % label)
+	var known := view.sector.resources.map(func(r: Dictionary) -> StringName: return r.ware)
+	_check(_field.get_rocks().all(func(r: AsteroidBody) -> bool: return r.ore_density <= 0.0 or r.ore_ware in known),
+		"%s: rocks hold what the sector has to offer" % label)
+	var rock: AsteroidBody = null
+	for other in _field.get_rocks():
+		if other.freeze and other.ore_density > 0.0 and (rock == null or absf(other.radius - 18.0) < absf(rock.radius - 18.0)):
+			rock = other
+	ship.place(Transform3D(Basis.IDENTITY, rock.global_position + Vector3(0, 0, rock.radius * 1.3 + 60.0)), Vector3.ZERO)
+	await _wait(0.1)
+	_check(not view.find_rock(ship).is_empty(), "%s: miners find a rock" % label)
+	var from := ship.global_position + Vector3(0, 0, -12)
+	var before: float = _ray(from, rock.global_position).position.z
+	var collected: Array[int] = [0]
+	_field.ore_collected.connect(func(_w: StringName, units: int, by: Node3D) -> void: collected[0] += units if by == ship else 0)
+	for i in 20:
+		_fire(_guns, from, rock.global_position)
+		await _wait(0.07)
+	await _wait_until(func() -> bool: return rock._job == null and rock._pending.is_empty(), 5.0)
+	await _wait(0.2)
+	var hole := _ray(from, rock.global_position)
+	_check(rock.damaged and (hole.is_empty() or hole.position.z < before - 0.5), "%s: rounds dig into the rock" % label)
+	var splits: Array[int] = [0]
+	_field.rock_split.connect(func(_p: Vector3, _r: float, pieces: int) -> void: splits[0] = pieces)
+	for i in 40:
+		if not is_instance_valid(rock) or rock.state != AsteroidBody.State.WHOLE:
+			break
+		_fire(_plasma, from, rock.global_position)
+		await _wait(0.4)
+	await _wait_until(func() -> bool: return splits[0] > 0, 15.0)
+	_check(splits[0] >= 2, "%s: plasma splits it" % label)
+	for i in 600:
+		if collected[0] > 0 or _field._ore_chunks.is_empty():
+			break
+		ship.place(Transform3D(Basis.IDENTITY, _field._ore_chunks[0].global_position + Vector3(0, 0, 8)), Vector3.ZERO)
+		await _tick()
+	_check(collected[0] > 0, "%s: the player's ship picks up ore" % label)

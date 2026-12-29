@@ -154,7 +154,8 @@ func _run() -> void:
 ## tracers and flashes are caught whatever the machine's frame rate.
 func _combat_shots() -> void:
 	var tracker := hud.overlay.tracker
-	_place_ship(_look(Vector3(120, 10, -130), Vector3(120, 10, -360)))
+	var spot := SectorView.TRAINING_SPOT
+	_place_ship(_look(spot + Vector3(0, 0, 290), spot + Vector3(0, 0, 60)))
 	camera_rig.set_mode(CameraRig.Mode.THIRD_PERSON, true)
 	await _wait(0.6)
 	flight_input.scripted_fire = true

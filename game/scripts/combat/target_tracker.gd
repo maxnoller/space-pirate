@@ -1,10 +1,13 @@
 class_name TargetTracker
 extends Node
 ## Picks the target whose lead point is closest to the ship's nose and solves the lead for
-## its weapon. Targets are RigidBody3Ds in GROUP with a Health child.
+## its weapon. Targets are RigidBody3Ds in GROUP with a Health child. Only hostile ones are
+## picked up automatically; anything else has to be chosen with cycle_target().
 
 const GROUP := &"targets"
 const MAX_RANGE := 3000.0
+## A target chosen by hand can be followed this far.
+const MANUAL_RANGE := 8000.0
 ## Targets are picked up within this angle of the nose.
 const ACQUIRE_ANGLE := deg_to_rad(45.0)
 ## A target chosen with cycle_target() is kept until it is this far off the nose.
@@ -49,36 +52,38 @@ static func is_targetable(candidate: Variant) -> bool:
 	return health != null and health.is_alive()
 
 
+## Ships say what they are; anything else that can be shot at (drones) counts as hostile.
+static func relation_of(body: Node) -> ShipController.Relation:
+	return (body as ShipController).relation if body is ShipController else ShipController.Relation.HOSTILE
+
+
 ## Locks the next target in front of the ship (in scene order, so repeated calls visit all of
 ## them). It stays locked until it dies, leaves MAX_RANGE or falls behind the ship.
 func cycle_target() -> void:
 	if ship == null or ship.weapon == null:
 		return
-	var first: RigidBody3D = null
-	var next: RigidBody3D = null
-	var passed_current := false
+	var choices: Array[RigidBody3D] = []
+	var others: Array[RigidBody3D] = []
 	for node in get_tree().get_nodes_in_group(GROUP):
 		var body := node as RigidBody3D
-		if not is_targetable(body):
+		if body == ship or not is_targetable(body) or _nose_angle(body, MANUAL_RANGE) >= ACQUIRE_ANGLE:
 			continue
-		if _nose_angle(body) < ACQUIRE_ANGLE:
-			if first == null:
-				first = body
-			if passed_current and next == null:
-				next = body
-		if body == target:
-			passed_current = true
-	var chosen := next if next != null else first
-	if chosen != null:
-		target = chosen
+		if relation_of(body) == ShipController.Relation.HOSTILE:
+			choices.append(body)
+		else:
+			others.append(body)
+	# Enemies come first, then everybody else.
+	choices.append_array(others)
+	if not choices.is_empty():
+		target = choices[(choices.find(target) + 1) % choices.size()]
 		manual_lock = true
 
 
 ## Angle between the nose and the target's lead point (or the target itself while the weapon
-## cannot reach it). INF beyond MAX_RANGE.
-func _nose_angle(body: RigidBody3D) -> float:
+## cannot reach it). INF beyond `reach`.
+func _nose_angle(body: RigidBody3D, reach := MAX_RANGE) -> float:
 	var to := body.global_position - ship.global_position
-	if to.length() > MAX_RANGE:
+	if to.length() > reach:
 		return INF
 	var stats := ship.weapon.stats
 	var lead := Ballistics.lead_offset(to, body.linear_velocity - ship.linear_velocity,
@@ -90,16 +95,17 @@ func _scan() -> void:
 	var best: RigidBody3D = null
 	var best_angle := ACQUIRE_ANGLE
 	if target != null:
-		var current := _nose_angle(target)
+		var current := _nose_angle(target, MANUAL_RANGE if manual_lock else MAX_RANGE)
 		if manual_lock and current < MANUAL_KEEP_ANGLE:
 			return
 		manual_lock = false
-		if current < ACQUIRE_ANGLE:
+		if current < ACQUIRE_ANGLE and relation_of(target) == ShipController.Relation.HOSTILE:
 			best = target
 			best_angle = current - SWITCH_MARGIN
 	for node in get_tree().get_nodes_in_group(GROUP):
 		var body := node as RigidBody3D
-		if body == target or not is_targetable(body):
+		if body == target or body == ship or not is_targetable(body) \
+				or relation_of(body) != ShipController.Relation.HOSTILE:
 			continue
 		var angle := _nose_angle(body)
 		if angle < best_angle:

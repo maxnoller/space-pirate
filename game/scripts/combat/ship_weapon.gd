@@ -39,6 +39,8 @@ var shots_fired := 0
 ## weapon; the secondary follows it.
 var convergence := DEFAULT_CONVERGENCE
 var muzzles: Array[Node3D] = []
+## Computer pilots aim their guns a few degrees off the nose: a world direction, or zero.
+var gimbal_direction := Vector3.ZERO
 
 var _cooldown := 0.0
 var _since_shot := 1000.0
@@ -61,9 +63,12 @@ func _ready() -> void:
 		if mount == Mount.WINGTIPS:
 			muzzles = WingGunMounts.attach(model)
 		else:
-			muzzles.append(model.gun_muzzle)
+			muzzles = model.get_gun_muzzles(secondary)
 	if muzzles.is_empty():
 		muzzles.append(self)
+	if ship != null and ship.simple:
+		set_process(false)
+		return
 	for muzzle in muzzles:
 		_build_flash(muzzle)
 
@@ -81,7 +86,7 @@ func _physics_process(delta: float) -> void:
 	var was_cooling := _cooldown > 0.0
 	_cooldown -= delta
 	_since_shot += delta
-	var pressed := ship != null and projectiles != null \
+	var pressed := ship != null and projectiles != null and not ship.is_travelling() \
 		and (ship.command.fire_secondary if secondary else ship.command.fire)
 	if pressed and not _was_pressed and (overheated or (stats.is_charged() and _cooldown > 0.0)):
 		dry_fired.emit()
@@ -134,11 +139,41 @@ func is_assist_engaged() -> bool:
 		tracker.target, stats.muzzle_speed, stats.lifetime)
 
 
+## Where turrets should point: at the target if the pilot has one, else ahead.
+func get_turret_direction() -> Vector3:
+	if gimbal_direction != Vector3.ZERO:
+		return gimbal_direction
+	var ahead := -ship.global_basis.z.normalized()
+	if tracker == null or tracker.target == null or not is_instance_valid(tracker.target):
+		return ahead
+	var velocity := Vector3.ZERO
+	if tracker.target is RigidBody3D:
+		velocity = (tracker.target as RigidBody3D).linear_velocity
+	var lead := Ballistics.lead_offset(tracker.target.global_position - ship.global_position,
+		velocity - ship.linear_velocity, stats.muzzle_speed, stats.lifetime)
+	return lead.normalized() if lead.is_finite() else ahead
+
+
+## The next barrel that has turned far enough towards `dir`, or -1.
+func _bearing_muzzle(dir: Vector3) -> int:
+	for i in muzzles.size():
+		var index := (_next_muzzle + i) % muzzles.size()
+		if ShipTurrets.bears(muzzles[index], dir):
+			return index
+	return -1
+
+
 func _fire(power: float) -> void:
 	var index := _next_muzzle
-	_next_muzzle = (_next_muzzle + 1) % muzzles.size()
+	var turreted := ship.turrets != null and not secondary
+	if turreted:
+		index = _bearing_muzzle(get_turret_direction())
+		if index < 0:
+			return
+	_next_muzzle = (index + 1) % muzzles.size()
 	var origin := muzzles[index].global_position
-	var dir := get_aim_direction(origin)
+	var dir := get_turret_direction() if turreted else gimbal_direction if gimbal_direction != Vector3.ZERO \
+		else get_aim_direction(origin)
 	if aim_assist != null and tracker != null:
 		dir = aim_assist.resolve_direction(origin, dir, ship.linear_velocity, tracker.target,
 			stats.muzzle_speed, stats.lifetime)
@@ -149,6 +184,8 @@ func _fire(power: float) -> void:
 	projectiles.spawn(origin, dir, ship.linear_velocity, stats, ship, power)
 	if stats.recoil_impulse > 0.0:
 		ship.apply_central_impulse(-dir * stats.recoil_impulse * power)
+	if ship.simple and projectiles.effects != null:
+		projectiles.effects.add_glow(origin, ship.linear_velocity, stats.tracer_color * 2.5, 3.0, 0.07)
 	shots_fired += 1
 	_since_shot = 0.0
 	_flash = FLASH_TIME * (3.0 if stats.is_charged() else 1.0)
@@ -162,7 +199,7 @@ func _fire(power: float) -> void:
 
 func _process(delta: float) -> void:
 	var duration := FLASH_TIME * (3.0 if stats.is_charged() else 1.0)
-	var k := clampf(_flash / duration, 0.0, 1.0)
+	var k := clampf(_flash / duration, 0.0, 1.0) * Settings.flash_scale
 	_flash = maxf(_flash - delta, 0.0)
 	for i in _flash_meshes.size():
 		# A charging weapon glows at the muzzle, trembling once it is full.

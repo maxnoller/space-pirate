@@ -14,10 +14,30 @@ var credits := 1000000
 var stock: Dictionary = {}
 ## ware id -> units the station can hold. Its keys are the wares this station trades.
 var capacity: Dictionary = {}
+## Budget the owner keeps the station at. Company stations send what they earn above it home.
+var budget := 1000000
+## 0..1, how much of its full production the station ran at lately.
+var efficiency := 0.0
+## Not empty while the station is being built: {needs: {ware: units}, finish_at: float (-1 = waiting for materials)}.
+var construction: Dictionary = {}
+## Shipyards: {ship_class, owner, orders, materials, finish_at (-1 = waiting for materials)}, first = current.
+var build_queue: Array[Dictionary] = []
+## Credits earned and spent by trading since it was built.
+var earned := 0
+var spent := 0
+## Simulated time up to which production has been worked out.
+var clock := 0.0
+## Units promised by / to ships on their way. Rebuilt from the ships when loading, not saved.
+var reserved_in: Dictionary = {}
+var reserved_out: Dictionary = {}
 
 
 func def() -> Dictionary:
 	return GameData.STATION_TYPES[type]
+
+
+func is_built() -> bool:
+	return construction.is_empty()
 
 
 func trades(ware: StringName) -> bool:
@@ -25,15 +45,20 @@ func trades(ware: StringName) -> bool:
 
 
 func buys(ware: StringName) -> bool:
-	return trades(ware) and not def().produces.has(ware)
+	return trades(ware) and (not construction.is_empty() or not def().produces.has(ware))
 
 
 func sells(ware: StringName) -> bool:
-	return trades(ware) and (def().produces.has(ware) or type == &"trade_hub")
+	return trades(ware) and construction.is_empty() and (def().produces.has(ware) or def().has("trader"))
 
 
 func units(ware: StringName) -> int:
 	return int(stock.get(ware, 0.0))
+
+
+## Whole units that still fit.
+func room(ware: StringName) -> int:
+	return int(float(capacity.get(ware, 0.0)) - float(stock.get(ware, 0.0)))
 
 
 ## Price per unit right now: empty shelves pay the maximum, full ones the minimum.
@@ -45,11 +70,16 @@ func price(ware: StringName) -> int:
 
 func to_dict() -> Dictionary:
 	return {id = id, name = name, type = type, sector_id = sector_id, pos = pos, rot = rot, owner = owner,
-		credits = credits, stock = stock.duplicate(), capacity = capacity.duplicate()}
+		credits = credits, stock = stock.duplicate(), capacity = capacity.duplicate(), budget = budget,
+		efficiency = efficiency, construction = construction.duplicate(true), build_queue = build_queue.duplicate(true),
+		earned = earned, spent = spent, clock = clock}
 
 
 static func from_dict(d: Dictionary) -> StationState:
 	var s := StationState.new()
 	for key: String in d:
-		s.set(key, d[key])
+		if key == "build_queue":
+			s.build_queue.assign(d.build_queue)
+		else:
+			s.set(key, d[key])
 	return s

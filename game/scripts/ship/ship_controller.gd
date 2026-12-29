@@ -17,8 +17,39 @@ signal flight_assist_changed(enabled: bool)
 signal full_stop_changed(active: bool)
 ## Emitted when the hull touches another body (for damage/sfx later). Speed in m/s.
 signal collided(body: Node, impact_speed: float)
+## A collision changed the ship's velocity by `delta_v` m/s within one physics step.
+signal crashed(delta_v: float)
+signal travel_changed(state: Travel, reason: String)
+
+## How the player's company stands to this ship; decides colours and automatic targeting.
+enum Relation { NEUTRAL, HOSTILE, FRIENDLY, OWN }
+## Travel drive: charge up, race along the nose, brake back to flight speed.
+enum Travel { OFF, CHARGING, ACTIVE, BRAKING }
+
+const TRAVEL_CHARGE_TIME := 1.8
+const TRAVEL_ACCEL := 750.0
+const TRAVEL_BRAKE := 1400.0
+## Emergency braking, when something solid is ahead.
+const TRAVEL_HARD_BRAKE := 6000.0
+## Turn rate while travelling, as a fraction of the normal one.
+const TRAVEL_TURN := 0.4
 
 @export var stats: ShipStats
+@export var ship_class: StringName = &"marlin"
+## Computer-flown ships skip the per-ship lights, plumes and jets. The world draws the engines of
+## all of them in one batch instead (EngineGlows).
+@export var simple := false
+
+## Id of the ShipState this body stands for, -1 = none.
+var sim_id := -1
+var faction: StringName = &""
+var relation := Relation.NEUTRAL
+var health: ShipHealth
+## Far ships run the flight model only every n-th tick; between, they coast.
+var tick_divisor := 1
+var travel_state := Travel.OFF
+var travel_charge := 0.0
+var travel_speed := 2500.0
 
 var command := ShipCommand.new()
 var flight_assist := true
@@ -42,6 +73,8 @@ var model: ShipModel
 ## Optional guns (child nodes "Weapon" and "HeavyWeapon"); null when not fitted.
 var weapon: ShipWeapon
 var heavy_weapon: ShipWeapon
+## Null unless the model has turrets.
+var turrets: ShipTurrets
 
 var _boost_regen_timer := 0.0
 var _prev_velocity := Vector3.ZERO
@@ -52,11 +85,25 @@ var _prev_ang_vel := Vector3.ZERO
 var _curr_ang_vel := Vector3.ZERO
 var _prev_felt_accel := Vector3.ZERO
 var _prev_engine_output := 0.0
+var _hard_brake := false
+var _tick := 0
+# Limits from `stats`, which never change after _ready.
+var _accel_pos := Vector3.ZERO
+var _accel_neg := Vector3.ZERO
+var _accel_neg_boost := Vector3.ZERO
+var _max_rate := Vector3.ZERO
+var _max_alpha := Vector3.ZERO
 
 
 func _ready() -> void:
 	if stats == null:
 		stats = ShipStats.new()
+	_accel_pos = FlightModel.accel_limits_positive(stats)
+	_accel_neg = FlightModel.accel_limits_negative(stats)
+	_accel_neg_boost = FlightModel.accel_limits_negative(stats, stats.boost_thrust_multiplier)
+	_max_rate = stats.max_rotation_rate_rad()
+	_max_alpha = stats.rotation_accel_rad()
+	_tick = get_instance_id() % 8
 	mass = stats.mass_kg
 	gravity_scale = 0.0
 	linear_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
@@ -76,8 +123,15 @@ func _ready() -> void:
 	model = get_node_or_null("Model") as ShipModel
 	weapon = get_node_or_null("Weapon") as ShipWeapon
 	heavy_weapon = get_node_or_null("HeavyWeapon") as ShipWeapon
+	health = Health.of(self) as ShipHealth
+	travel_speed = float(GameData.SHIP_CLASSES.get(ship_class, {}).get("travel_speed", travel_speed))
 	_build_collision()
-	_attach_engine_effects()
+	turrets = ShipTurrets.attach(self)
+	if simple:
+		# The pilot sets the throttle directly and nobody sits in this cockpit.
+		set_physics_process(false)
+	else:
+		_attach_engine_effects()
 
 
 # --- Public API ------------------------------------------------------------------------
@@ -102,6 +156,74 @@ func request_full_stop() -> void:
 	if not full_stop_active:
 		full_stop_active = true
 		full_stop_changed.emit(true)
+
+
+## Moves the ship somewhere else at once, without drawing the way there.
+func place(xf: Transform3D, velocity := Vector3.ZERO) -> void:
+	global_transform = xf.orthonormalized()
+	linear_velocity = velocity
+	angular_velocity = Vector3.ZERO
+	_prev_velocity = velocity
+	_prev_lin_vel = velocity
+	_curr_lin_vel = velocity
+	_prev_ang_vel = Vector3.ZERO
+	_curr_ang_vel = Vector3.ZERO
+	felt_acceleration = Vector3.ZERO
+	_prev_felt_accel = Vector3.ZERO
+	reset_physics_interpolation()
+
+
+## Back to a parked, cold ship: used when a body is recycled for another ship.
+func reset_controls() -> void:
+	command.reset()
+	throttle = 0.0
+	flight_assist = true
+	is_boosting = false
+	boost_locked = false
+	boost_energy = stats.boost_energy_max
+	full_stop_active = false
+	main_engine_output = 0.0
+	travel_state = Travel.OFF
+	travel_charge = 0.0
+
+
+## Largest half extent of the hull along the flight direction.
+func get_half_length() -> float:
+	return model.get_bounds().size.z * 0.5 if model != null else 6.0
+
+
+## Starts charging the travel drive.
+func engage_travel() -> void:
+	if travel_state == Travel.OFF or travel_state == Travel.BRAKING:
+		_set_travel(Travel.CHARGING, "")
+
+
+## Ends or cancels travel. `hard` brakes as quickly as the frame can take.
+func stop_travel(reason := "", hard := false) -> void:
+	if travel_state == Travel.CHARGING:
+		_set_travel(Travel.OFF, reason)
+	elif travel_state == Travel.ACTIVE:
+		_hard_brake = hard
+		_set_travel(Travel.BRAKING, reason)
+	elif travel_state == Travel.BRAKING and hard:
+		_hard_brake = true
+
+
+func is_travelling() -> bool:
+	return travel_state == Travel.ACTIVE or travel_state == Travel.BRAKING
+
+
+## Metres needed to brake from `speed` to flight speed.
+static func travel_brake_distance(speed: float) -> float:
+	return speed * speed / (2.0 * TRAVEL_BRAKE)
+
+
+func _set_travel(state: Travel, reason: String) -> void:
+	travel_state = state
+	travel_charge = 0.0
+	if state == Travel.CHARGING:
+		_hard_brake = false
+	travel_changed.emit(state, reason)
 
 
 func set_throttle(value: float) -> void:
@@ -164,7 +286,9 @@ func get_main_engine_output_interpolated() -> float:
 
 func _physics_process(delta: float) -> void:
 	_update_throttle(delta)
-	var raw_accel := ((linear_velocity - _prev_velocity) / delta).limit_length(250.0)
+	# The travel drive carries the pilot along: only a hint of its huge acceleration is felt.
+	var limit := 250.0 if travel_state == Travel.OFF else 30.0
+	var raw_accel := ((linear_velocity - _prev_velocity) / delta).limit_length(limit)
 	_prev_velocity = linear_velocity
 	_prev_felt_accel = felt_acceleration
 	felt_acceleration = felt_acceleration.lerp(raw_accel, 1.0 - exp(-14.0 * delta))
@@ -193,49 +317,62 @@ func _update_throttle(delta: float) -> void:
 
 
 func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
-	var dt := state.step
-	_prev_lin_vel = state.linear_velocity
+	var velocity := state.linear_velocity
+	if state.get_contact_count() > 0:
+		var delta_v := velocity.distance_to(_curr_lin_vel)
+		if delta_v > 5.0:
+			crashed.emit.call_deferred(delta_v)
+	_tick += 1
+	if tick_divisor > 1 and _tick % tick_divisor != 0 and travel_state == Travel.OFF:
+		_curr_lin_vel = velocity
+		return
+	var dt := state.step * (tick_divisor if travel_state == Travel.OFF else 1)
+	_prev_lin_vel = velocity
 	_prev_ang_vel = state.angular_velocity
 	_prev_engine_output = main_engine_output
 	var basis := state.transform.basis.orthonormalized()
 	var to_local := basis.transposed()
-	var v_local := to_local * state.linear_velocity
+	var v_local := to_local * velocity
 	var w_local := to_local * state.angular_velocity
 
 	_update_boost(dt)
-	var boost_mult := stats.boost_thrust_multiplier if is_boosting else 1.0
-	var pos_limits := FlightModel.accel_limits_positive(stats)
-	var neg_limits := FlightModel.accel_limits_negative(stats, boost_mult)
-	var assisted := flight_assist or full_stop_active
+	var assisted := flight_assist or full_stop_active or travel_state != Travel.OFF
 
 	# Linear
-	var accel: Vector3
-	if assisted:
-		var target := Vector3.ZERO
-		if not full_stop_active:
-			target = FlightModel.target_local_velocity(stats, command.translation, get_commanded_forward_speed())
-		accel = FlightModel.assist_linear_accel(v_local, target, stats.fa_linear_response, pos_limits, neg_limits, dt)
+	if is_travelling():
+		state.linear_velocity = _travel_velocity(velocity, -basis.z, dt)
 	else:
-		var input := Vector3(command.translation.x, command.translation.y, -command.translation.z)
-		if is_boosting:
-			input.z = -1.0
-		accel = FlightModel.raw_thrust_accel(input, pos_limits, neg_limits)
-	thruster_accel_local = accel
-	main_engine_output = maxf(-accel.z, 0.0) / (stats.thrust_forward / stats.mass_kg)
-	var new_velocity := basis * (v_local + accel * dt)
-	state.linear_velocity = new_velocity.limit_length(stats.max_speed_absolute)
+		if travel_state == Travel.CHARGING:
+			travel_charge += dt / TRAVEL_CHARGE_TIME
+			if travel_charge >= 1.0:
+				_set_travel.call_deferred(Travel.ACTIVE, "")
+		var neg_limits := _accel_neg_boost if is_boosting else _accel_neg
+		var accel: Vector3
+		if assisted:
+			var target := Vector3.ZERO
+			if not full_stop_active:
+				target = FlightModel.target_local_velocity(stats, command.translation, get_commanded_forward_speed())
+			accel = FlightModel.assist_linear_accel(v_local, target, stats.fa_linear_response, _accel_pos, neg_limits, dt)
+		else:
+			var input := Vector3(command.translation.x, command.translation.y, -command.translation.z)
+			if is_boosting:
+				input.z = -1.0
+			accel = FlightModel.raw_thrust_accel(input, _accel_pos, neg_limits)
+		thruster_accel_local = accel
+		main_engine_output = maxf(-accel.z, 0.0) / _accel_neg.z
+		var new_velocity := basis * (v_local + accel * dt)
+		state.linear_velocity = new_velocity.limit_length(stats.max_speed_absolute)
 
 	# Angular
 	var rot_cmd := FlightModel.command_to_local_rotation(command.rotation)
-	var max_rate := stats.max_rotation_rate_rad()
-	var max_alpha := stats.rotation_accel_rad()
 	var alpha: Vector3
 	if assisted:
-		alpha = FlightModel.assist_angular_accel(w_local, rot_cmd * max_rate, stats.fa_angular_response, max_alpha, dt)
+		var rate := _max_rate * (TRAVEL_TURN if is_travelling() else 1.0)
+		alpha = FlightModel.assist_angular_accel(w_local, rot_cmd * rate, stats.fa_angular_response, _max_alpha, dt)
 	else:
-		alpha = rot_cmd * max_alpha
+		alpha = rot_cmd * _max_alpha
 	angular_accel_local = alpha
-	var new_w := (w_local + alpha * dt).clamp(-max_rate * 2.5, max_rate * 2.5)
+	var new_w := (w_local + alpha * dt).clamp(-_max_rate * 2.5, _max_rate * 2.5)
 	state.angular_velocity = basis * new_w
 	_curr_lin_vel = state.linear_velocity
 	_curr_ang_vel = state.angular_velocity
@@ -245,10 +382,31 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		_set_full_stop.call_deferred(false)
 
 
+## The drive drags the velocity along the nose, so steering at 3 km/s stays easy.
+func _travel_velocity(velocity: Vector3, nose: Vector3, dt: float) -> Vector3:
+	var speed := velocity.length()
+	var dir := nose
+	if speed > 1.0:
+		var along := velocity / speed
+		if along.dot(nose) > -0.95:
+			dir = along.slerp(nose, 1.0 - exp(-5.0 * dt)).normalized()
+	thruster_accel_local = Vector3.ZERO
+	if travel_state == Travel.ACTIVE:
+		main_engine_output = 2.0
+		speed = move_toward(speed, travel_speed, TRAVEL_ACCEL * dt)
+	else:
+		main_engine_output = 0.2
+		var goal := stats.max_speed_forward * clampf(throttle, 0.0, 1.0)
+		speed = move_toward(speed, goal, (TRAVEL_HARD_BRAKE if _hard_brake else TRAVEL_BRAKE) * dt)
+		if speed <= stats.max_speed_forward:
+			_set_travel.call_deferred(Travel.OFF, "")
+	return dir * speed
+
+
 func _update_boost(dt: float) -> void:
 	if boost_locked and (not command.boost) and boost_energy >= stats.boost_min_to_start:
 		boost_locked = false
-	var wants := command.boost and not full_stop_active and not boost_locked
+	var wants := command.boost and not full_stop_active and not boost_locked and not is_travelling()
 	if wants and boost_energy > 0.0:
 		is_boosting = true
 		boost_energy = maxf(boost_energy - stats.boost_drain_per_second * dt, 0.0)
@@ -275,9 +433,20 @@ func _set_full_stop(active: bool) -> void:
 func _build_collision() -> void:
 	var aabb := AABB(Vector3(-4.3, -0.9, -5.5), Vector3(8.6, 2.2, 11.0))
 	if model != null:
-		aabb = model.compute_local_aabb()
+		aabb = model.get_bounds()
 	var center := aabb.get_center()
 	var length := aabb.size.z
+	# Box inertia approximation; only matters for collision response since thrusters set
+	# velocities directly.
+	var s := aabb.size
+	inertia = Vector3(
+		mass / 12.0 * (s.y * s.y + s.z * s.z),
+		mass / 12.0 * (s.x * s.x + s.z * s.z),
+		mass / 12.0 * (s.x * s.x + s.y * s.y))
+	var parts: Array = ShipHull.of(ship_class).collision if model != null and not model.is_placeholder else []
+	if not parts.is_empty():
+		ModelParts.add_shapes(self, parts)
+		return
 
 	var hull := CollisionShape3D.new()
 	hull.name = "HullShape"
@@ -296,14 +465,6 @@ func _build_collision() -> void:
 	wings.shape = box
 	wings.position = Vector3(0.0, center.y - aabb.size.y * 0.1, center.z + length * 0.12)
 	add_child(wings)
-
-	# Box inertia approximation; only matters for collision response since thrusters set
-	# velocities directly.
-	var s := aabb.size
-	inertia = Vector3(
-		mass / 12.0 * (s.y * s.y + s.z * s.z),
-		mass / 12.0 * (s.x * s.x + s.z * s.z),
-		mass / 12.0 * (s.x * s.x + s.y * s.y))
 
 
 func _attach_engine_effects() -> void:
@@ -325,7 +486,7 @@ func _attach_engine_effects() -> void:
 		var exhaust := EngineExhaust.new()
 		exhaust.name = "EngineExhaust"
 		exhaust.ship = self
-		exhaust.size_scale = 1.0 if i == 0 else 0.55
+		exhaust.size_scale = ModelParts.extra(nozzle, "radius", 0.62 if i == 0 else 0.341) / 0.62 * model.visual_root.scale.x
 		exhaust.with_trail = i == 0
 		nozzle.add_child(exhaust)
 		# Always exhaust along the ship's +Z, whatever the marker's own orientation/scale.

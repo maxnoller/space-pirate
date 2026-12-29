@@ -27,7 +27,7 @@ func setup(library: AsteroidLibrary) -> void:
 	look.a = 1.0
 	mesh.set_instance_shader_parameter(&"rock_size", 1.5)
 	mesh.set_instance_shader_parameter(&"ore", look)
-	mesh.set_instance_shader_parameter(&"ore_metal", 0.0 if ware == &"ice" else 1.0)
+	mesh.set_instance_shader_parameter(&"ore_metal", 1.0 if ware == &"ore" else 0.0)
 	# A faint glow, so chunks can be found on the night side of a rock.
 	mesh.set_instance_shader_parameter(&"ore_glow", 0.35)
 	add_child(mesh)

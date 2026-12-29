@@ -2,7 +2,7 @@ class_name ShaderWarmup
 extends Node
 ## Pre-bakes static procedural sky/planet textures once on the GPU, waits for async
 ## NoiseTexture2D uploads, and warms up all scene materials/shaders/MultiMesh/ImmediateMesh/UI
-## pipelines behind a loading curtain so gameplay starts without first-frame or mid-flight hitches.
+## pipelines behind the loading screen so gameplay starts without first-frame or mid-flight hitches.
 
 signal finished
 
@@ -11,7 +11,9 @@ const NEBULA_BAKE_SIZE := Vector2i(3072, 1536)
 var is_done := false
 
 var space_env: SpaceEnvironment
-var station: SpaceStation
+var sector_view: SectorView
+var travel_effect: TravelEffect
+var transition: Transition
 var asteroids: AsteroidField
 var ship: ShipController
 var camera_rig: CameraRig
@@ -19,7 +21,7 @@ var hud: Hud
 var combat_effects: CombatEffects
 var projectiles: ProjectileSystem
 
-var _curtain_layer: CanvasLayer
+var _screen: LoadingScreen
 var _warmup_rig: Node3D
 var _bake_viewports: Array[SubViewport] = []
 
@@ -27,32 +29,15 @@ var _bake_viewports: Array[SubViewport] = []
 func start() -> void:
 	if DisplayServer.get_name() == "headless":
 		is_done = true
+		if LoadingScreen.current != null:
+			LoadingScreen.current.claimed = true
+			LoadingScreen.current.finish(true)
 		finished.emit()
 		return
-	_create_curtain()
+	_screen = LoadingScreen.open(get_tree(), "", "Painting the sky")
+	_screen.claimed = true
+	_screen.set_progress(0.6)
 	_run.call_deferred()
-
-
-func _create_curtain() -> void:
-	_curtain_layer = CanvasLayer.new()
-	_curtain_layer.name = "WarmupCurtain"
-	_curtain_layer.layer = 100
-	var bg := ColorRect.new()
-	bg.color = Color(0.0, 0.008, 0.016, 1.0)
-	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_curtain_layer.add_child(bg)
-
-	var label := Label.new()
-	label.text = "INITIALIZING SYSTEMS..."
-	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	label.add_theme_font_size_override("font_size", 22)
-	label.add_theme_color_override("font_color", Color(0.55, 0.95, 1.0, 0.85))
-	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_curtain_layer.add_child(label)
-	add_child(_curtain_layer)
 
 
 func _run() -> void:
@@ -68,6 +53,10 @@ func _run() -> void:
 	# 2. Spawn tiny warmup geometry in front of the camera (hidden behind the loading curtain)
 	#    for every unique material, MultiMesh variant, and ImmediateMesh trail material.
 	_spawn_warmup_rig()
+	if travel_effect != null:
+		travel_effect._amount = 0.5
+	if transition != null:
+		transition._cover = 0.5
 
 	# 3. Briefly enable UI overlays behind the opaque curtain so fonts and StyleBox pipelines compile.
 	var help_was_visible := hud != null and hud.help != null and hud.help.visible
@@ -77,6 +66,8 @@ func _run() -> void:
 			hud.help.visible = true
 		if hud.perf != null:
 			hud.perf.visible = true
+
+	_screen.set_progress(0.7, "Compiling shaders")
 
 	# 4. Wait for NoiseTexture2D worker threads so asteroid textures upload before gameplay.
 	if asteroids != null:
@@ -110,6 +101,8 @@ func _run() -> void:
 			vp.queue_free()
 	_bake_viewports.clear()
 
+	_screen.set_progress(0.9)
+
 	# Two more frames so the sky radiance cubemap updates with the baked nebula and
 	# the baked planet_surface shader pipeline compiles while still behind the curtain.
 	await RenderingServer.frame_post_draw
@@ -124,9 +117,9 @@ func _run() -> void:
 	if is_instance_valid(_warmup_rig):
 		_warmup_rig.queue_free()
 		_warmup_rig = null
-	if is_instance_valid(_curtain_layer):
-		_curtain_layer.queue_free()
-		_curtain_layer = null
+	_screen.set_progress(1.0)
+	# Capture mode takes its first picture right away.
+	_screen.finish(ship != null and Settings.is_capturing())
 
 	is_done = true
 	finished.emit()
@@ -155,6 +148,29 @@ func _spawn_bake_viewport(vp_name: String, tex_size: Vector2i, shader: Shader,
 	return vp
 
 
+## The real meshes of all ship classes, tiny: pipelines depend on the vertex format too.
+func _add_ship_hulls() -> void:
+	var i := 0
+	for ship_class: StringName in GameData.SHIP_CLASSES:
+		var mi := MeshInstance3D.new()
+		mi.mesh = ShipHull.of(ship_class).mesh
+		mi.scale = Vector3.ONE * 0.01
+		mi.position = Vector3(i * 0.3 - 0.6, 0.6, 0.0)
+		_warmup_rig.add_child(mi)
+		i += 1
+
+
+## A whole station, tiny: its materials are shared by all the others.
+func _add_model(path: String) -> void:
+	var model := ShipModel.load_model(path)
+	if model == null:
+		return
+	ModelParts.take_collision(model, path)
+	model.scale = Vector3.ONE * 0.0004
+	model.position = Vector3(0.6, -0.5, 0.0)
+	_warmup_rig.add_child(model)
+
+
 func _spawn_warmup_rig() -> void:
 	if camera_rig == null or camera_rig.camera == null:
 		return
@@ -171,10 +187,11 @@ func _spawn_warmup_rig() -> void:
 		for m in ship.model.get_warmup_materials():
 			if m not in mats:
 				mats.append(m)
-	if station != null:
-		for m in station.get_warmup_materials():
-			if m not in mats:
-				mats.append(m)
+	mats.append(JumpGate.get_portal_material())
+	if sector_view != null:
+		_add_ship_hulls()
+		_add_model("res://assets/stations/trade_hub.glb")
+		_add_model("res://assets/stations/solar_plant.glb")
 	if space_env != null and space_env.planet != null:
 		for m in space_env.planet.get_warmup_materials():
 			if m not in mats:
@@ -225,6 +242,8 @@ func _spawn_warmup_rig() -> void:
 	var batch_mats: Array[Material] = []
 	if combat_effects != null:
 		batch_mats.append_array(combat_effects.get_batch_materials())
+	if sector_view != null:
+		batch_mats.append_array(sector_view.glows.get_batch_materials())
 	if projectiles != null:
 		batch_mats.append(projectiles.get_material())
 	if asteroids != null:

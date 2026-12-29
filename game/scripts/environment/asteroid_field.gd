@@ -33,6 +33,7 @@ const MAX_PROMOTED := 48
 const ORE_LOOKS: Dictionary[StringName, Color] = {
 	&"ore": Color(0.68, 0.61, 0.49),
 	&"ice": Color(0.66, 0.76, 0.82),
+	&"silicates": Color(0.74, 0.72, 0.66),
 }
 
 @export var seed := 1337
@@ -147,7 +148,7 @@ func _ready() -> void:
 		_free_fragments.append(fragment)
 		_fragments.append(fragment)
 	for node in get_tree().root.find_children("*", "ShipController", true, false):
-		_ships.append(node as ShipController)
+		_on_node_added(node)
 	get_tree().node_added.connect(_on_node_added)
 
 
@@ -209,7 +210,7 @@ static func set_rock_uniforms(node: GeometryInstance3D, metres: float, offset: V
 		var look: Color = ORE_LOOKS.get(ware, Color(0.7, 0.7, 0.5))
 		look.a = clampf(density * 90.0, 0.2, 0.7)
 		node.set_instance_shader_parameter(&"ore", look.srgb_to_linear())
-		node.set_instance_shader_parameter(&"ore_metal", 0.0 if ware == &"ice" else 1.0)
+		node.set_instance_shader_parameter(&"ore_metal", 1.0 if ware == &"ore" else 0.0)
 
 
 func _is_clear(p: Vector3, radius: float) -> bool:

@@ -1,9 +1,7 @@
-[gd_scene load_steps=15 format=3]
+[gd_scene load_steps=18 format=3]
 
 [ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
 [ext_resource type="Script" path="res://scripts/environment/space_environment.gd" id="2_env"]
-[ext_resource type="Script" path="res://scripts/environment/space_station.gd" id="3_station"]
-[ext_resource type="Script" path="res://scripts/environment/asteroid_field.gd" id="4_asteroids"]
 [ext_resource type="PackedScene" path="res://scenes/ship/player_ship.tscn" id="5_ship"]
 [ext_resource type="Script" path="res://scripts/ship/player_flight_input.gd" id="6_input"]
 [ext_resource type="Script" path="res://scripts/camera/camera_rig.gd" id="7_camera"]
@@ -14,21 +12,18 @@
 [ext_resource type="Script" path="res://scripts/combat/drone_range.gd" id="12_drones"]
 [ext_resource type="Script" path="res://scripts/combat/target_tracker.gd" id="13_tracker"]
 [ext_resource type="Script" path="res://scripts/combat/combat_audio.gd" id="14_audio"]
+[ext_resource type="Script" path="res://scripts/world/sector_view.gd" id="15_view"]
+[ext_resource type="Script" path="res://scripts/world/player_session.gd" id="16_session"]
+[ext_resource type="Script" path="res://scripts/world/travel_effect.gd" id="17_travel"]
+[ext_resource type="Script" path="res://scripts/world/transition.gd" id="18_transition"]
+[ext_resource type="Script" path="res://scripts/ui/screens/screen_manager.gd" id="19_screens"]
+[ext_resource type="Script" path="res://scripts/ui/menus/pause_menu.gd" id="20_pause"]
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1_main")
 
 [node name="SpaceEnvironment" type="Node3D" parent="."]
 script = ExtResource("2_env")
-
-[node name="Station" type="Node3D" parent="."]
-position = Vector3(-280, 60, -760)
-rotation = Vector3(0.38, 0.5, 0.22)
-script = ExtResource("3_station")
-
-[node name="AsteroidField" type="Node3D" parent="."]
-script = ExtResource("4_asteroids")
-clear_zones = Array[Vector4]([Vector4(0, 0, 0, 180), Vector4(-280, 60, -760, 340), Vector4(120, 10, -420, 170)])
 
 [node name="PlayerShip" parent="." instance=ExtResource("5_ship")]
 
@@ -51,7 +46,7 @@ script = ExtResource("11_effects")
 script = ExtResource("10_projectiles")
 
 [node name="DroneRange" type="Node3D" parent="."]
-position = Vector3(120, 10, -420)
+position = Vector3(2300, 260, 1500)
 script = ExtResource("12_drones")
 
 [node name="TargetTracker" type="Node" parent="."]
@@ -60,8 +55,27 @@ script = ExtResource("13_tracker")
 [node name="CombatAudio" type="Node3D" parent="."]
 script = ExtResource("14_audio")
 
+[node name="SectorView" type="Node3D" parent="."]
+script = ExtResource("15_view")
+
+[node name="PlayerSession" type="Node" parent="."]
+script = ExtResource("16_session")
+
+[node name="TravelEffect" type="MeshInstance3D" parent="."]
+script = ExtResource("17_travel")
+
+[node name="Transition" type="CanvasLayer" parent="."]
+script = ExtResource("18_transition")
+
 [node name="HUD" type="CanvasLayer" parent="."]
 script = ExtResource("9_hud")
 ship_path = NodePath("../PlayerShip")
 input_path = NodePath("../PlayerInput")
 camera_rig_path = NodePath("../CameraRig")
+
+[node name="Screens" type="CanvasLayer" parent="."]
+layer = 10
+script = ExtResource("19_screens")
+
+[node name="PauseMenu" type="CanvasLayer" parent="."]
+script = ExtResource("20_pause")
