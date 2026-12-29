@@ -157,6 +157,8 @@ pub struct Renderer {
     shapes: Shapes
     frame: Vec<f32>
     pub timing: Timing
+    /// What the main thread did in this picture, for `--watch`.
+    pub laps: Laps
     pub draws: u32
     pub triangles: u64
     format: u32
@@ -393,7 +395,7 @@ pub fn Renderer.new(g: Gpu, shaders: str, font: [u8], quality: Quality, env: Env
         nebula, sky_light, sky_filter: filter_pipe, sky_is_new: true, turn: math.Quat.IDENTITY, surface, stars, star_count, models: [], names: Map.new(), ball: 0, font: Font.load(g, font)?, canvas: Canvas {},
         view: View.new(camera, env, width, height, quality.shadow_size), env, planet: .None, time: 0.0,
         lists: Vec.filled(DATA_SPACE.to_u64() / 4, 0.0f32), used: 0, batches: Vec.with_capacity(256), placed: Vec.with_capacity(4096), plumes: [], trails: [], effects: [], lamps: [], rocks: [], rock_material: 0, shapes: Shapes.new(g)?, frame: Vec.with_capacity(256),
-        timing: Timing { waited: 0, lists: 0, upload: 0, record: 0, acquire: 0, submit: 0, card: 0 }, draws: 0, triangles: 0, format, shaders: shaders.clone(),
+        timing: Timing { waited: 0, lists: 0, upload: 0, record: 0, acquire: 0, submit: 0, card: 0 }, laps: Laps {}, draws: 0, triangles: 0, format, shaders: shaders.clone(),
     }
     r.add_pack(ball_pack(96, 192))?
     r.ball = r.model("ball")
@@ -782,6 +784,7 @@ priv fn draw_canvas(r: Renderer, pass: u64, ui_first: u32) needs { sdl.Sdl } {
 /// pictures and for measuring the card.
 pub fn Renderer.end(mut r: Renderer, wait: bool) needs { sdl.Sdl } fails { GpuError } {
     let g = r.gpu
+    r.laps.lap("menu")
     let t0 = thread_time()
     r.draws = 0
     r.triangles = 0
@@ -805,12 +808,17 @@ pub fn Renderer.end(mut r: Renderer, wait: bool) needs { sdl.Sdl } fails { GpuEr
     let effect_first = append(mut r, r.effects, 16)?
     let ui_first = append(mut r, r.canvas.data, 16)?
     let size = (r.used * 4).to_u32()
+    r.laps.lap("lists")
     let commands = checked(sdl.Sdl.acquire_commands(g.device), "commands")?
+    r.laps.lap("command buffer")
     let target: u64 = 0
     let (w, h) = (r.targets.full_width, r.targets.full_height)
     let t1 = thread_time()
     let asked = now()
     if g.window != 0 {
+        // The first wait is for the card to finish an older picture, the second for the screen to give one back.
+        if !sdl.Sdl.wait_swapchain(g.device, g.window) { fail failure("next picture") }
+        r.laps.lap("the card")
         if !sdl.Sdl.acquire_swapchain(commands, g.window, mut target, mut w, mut h) { fail failure("next picture") }
         if target == 0 { let _ = sdl.Sdl.submit(commands); return }
         if w != r.targets.full_width || h != r.targets.full_height {
@@ -819,6 +827,7 @@ pub fn Renderer.end(mut r: Renderer, wait: bool) needs { sdl.Sdl } fails { GpuEr
             r.targets = make_targets(g, w, h, r.quality)?
             size_at = write_frame(mut r, rock_first)
         }
+        r.laps.lap("the screen")
     } else {
         target = r.targets.output
     }
@@ -830,11 +839,12 @@ pub fn Renderer.end(mut r: Renderer, wait: bool) needs { sdl.Sdl } fails { GpuEr
     sdl.Sdl.unmap(g.device, r.staging)
     let copy = sdl.Sdl.begin_copy(commands)
     sdl.Sdl.upload_buffer(copy, sdl.BufferBinding { buffer: r.staging, offset: 0 }, sdl.BufferRegion { buffer: r.data, offset: 0, size }, true)
-    send_shapes(mut r, copy)?
+    r.laps.lap("sending lists")
+    if r.is_shaping() { send_shapes(mut r, copy)?; r.laps.lap("sending shapes") }
     sdl.Sdl.end_copy(copy)
     let t3 = thread_time()
 
-    if r.sky_is_new { light_from_sky(mut r, commands) }
+    if r.sky_is_new { light_from_sky(mut r, commands); r.laps.lap("light of the sky") }
 
     // Shadows, one map per cascade.
     let matrix: Vec<f32> = Vec.with_capacity(16)
@@ -991,6 +1001,7 @@ pub fn Renderer.end(mut r: Renderer, wait: bool) needs { sdl.Sdl } fails { GpuEr
         draw_canvas(r, pass, ui_first)
     }
     sdl.Sdl.end_pass(pass)
+    r.laps.lap("recording")
     let t4 = thread_time()
     let begun = now()
     if wait {
@@ -1000,6 +1011,7 @@ pub fn Renderer.end(mut r: Renderer, wait: bool) needs { sdl.Sdl } fails { GpuEr
     } else if !sdl.Sdl.submit(commands) {
         fail failure("submit")
     }
+    r.laps.lap("submitting")
     r.timing = Timing { waited, lists: t1 - t0, acquire: t2 - t1, upload: t3 - t2, record: t4 - t3, submit: thread_time() - t4, card: if wait { now() - begun } else { 0 } }
 }
 

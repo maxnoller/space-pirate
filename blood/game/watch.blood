@@ -1,91 +1,197 @@
 /// `--watch`: measures a whole run of the game and writes what it finds: how long loading takes, how long pictures take
-/// in the menus and in flight, what a long picture was busy with, and how the memory grows.
+/// in the menus and in flight, what the longest ones waited for, and how the memory grows.
 namespace game
 
 /// Seconds between two reports.
 priv const REPORT: f64 = 60.0
-/// Milliseconds of work from which a picture is told about.
-priv const LONG: f32 = 4.0
-priv const MOST_TOLD: u32 = 60
+/// Of each report, the pictures that took longest and those with the most work that are told about.
+priv const LONGEST: u64 = 10
+priv const BUSIEST: u64 = 5
+/// The lap in which the program sleeps because the next picture is not due yet.
+pub const PACING: str = "until it is due"
+
+/// Milliseconds of one picture by what became of them. Together they are the time from picture to picture.
+@derive(Copy) pub struct Shares {
+    /// The main thread worked.
+    pub work: f32 = 0.0
+    /// It could have worked, but others had the processors.
+    pub held_up: f32 = 0.0
+    /// It waited for the graphics card to finish an earlier picture.
+    pub card: f32 = 0.0
+    /// It waited for the screen, or for the desktop, to give a picture back.
+    pub screen: f32 = 0.0
+    /// It slept on purpose: the next picture was not due.
+    pub pause: f32 = 0.0
+    /// It waited for something else, like another thread or the driver.
+    pub other: f32 = 0.0
+}
+
+/// A picture worth telling about.
+priv struct Slow { at: u64, frame: f32, shares: Shares, laps: Vec<engine.Lap>, in_front: bool = true }
 
 pub struct Watch {
-    pub is_on: bool = false
-    start: u64 = 0
+    pub start: u64 = 0
     /// What the program is doing, and since when it does that.
     phase: str = ""
     since: u64 = 0
     /// Milliseconds: from picture to picture, and of work on the main thread.
     frames: Vec<f32> = []
     work: Vec<f32> = []
+    shares: Vec<Shares> = []
     /// What the card took, from handing over to being done; only known without a window, where nothing else waits.
     cards: Vec<f32> = []
-    /// What the work of this picture was.
-    parts: Vec<(str, f32)> = []
-    /// The longest that each part ever took in this phase.
+    /// Longest first, and busiest first.
+    longest: Vec<Slow> = []
+    busiest: Vec<Slow> = []
+    /// The most work that each part ever was in this phase.
     most: Vec<(str, f32)> = []
-    marked: u64 = 0
     begun: u64 = 0
-    told: u32 = 0
+    /// Microseconds in which something in the whole computer waited for a processor, at the last report.
+    queued: u64 = 0
+    /// The same for memory: something waited because there was too little.
+    short: u64 = 0
+    /// The same as `queued` of the desktop alone, which puts the pictures on the screen.
+    desktop: u64 = 0
+    reported: u64 = 0
 }
 
-/// Everything since the last mark was `part`.
-pub fn Watch.mark(mut w: Watch, part: str) needs { engine.sdl.Sdl } {
-    if !w.is_on { return }
-    let now = engine.thread_time()
-    let took = (now - w.marked).to_f32() / 1.0e6
-    w.marked = now
-    w.parts.push((part.clone(), took))
-    for i in 0..w.most.len() { if w.most[i].0 == part { w.most[i].1 = std.f32.max(w.most[i].1, took); return } }
-    w.most.push((part.clone(), took))
+priv fn in_ms(nanoseconds: u64) -> f32 { nanoseconds.to_f32() / 1.0e6 }
+
+pub fn shares_of(laps: [engine.Lap]) -> Shares {
+    let s = Shares {}
+    for l in laps {
+        s.work += in_ms(l.worked)
+        s.held_up += in_ms(l.held_up)
+        let idle = in_ms(l.idle())
+        if l.name == "the card" { s.card += idle }
+        else if l.name == "the screen" { s.screen += idle }
+        else if l.name == PACING { s.pause += idle }
+        else { s.other += idle }
+    }
+    s
 }
 
-/// A picture begins; `phase` is what the last one belonged to.
-pub fn Watch.frame(mut w: Watch, phase: str) needs { engine.sdl.Sdl, std.sys.Fs, std.sys.Stdio } {
-    if !w.is_on { return }
+/// What made a picture late that took `frame` instead of `usual`: the largest part of it that was not a pause.
+pub fn Shares.blame(s: Shares) -> u64 {
+    let parts = [s.work, s.held_up, s.card, s.screen, s.other]
+    let k = 0u64
+    for i in 1..parts.len() { if parts[i] > parts[k] { k = i } }
+    k
+}
+priv const BLAMED: [str; 5] = ["own work", "no processor", "the card", "the screen", "other waiting"]
+
+/// Keeps the `room` largest, in order.
+priv fn keep(mut list: Vec<Slow>, room: u64, value: f32, key: (Slow) -> f32, move news: Slow) {
+    if list.len() >= room && key(list[list.len() - 1]) >= value { return }
+    list.push(move news)
+    let i = list.len() - 1
+    while i > 0 && key(list[i - 1]) < value { list.swap(i, i - 1); i = i - 1 }
+    if list.len() > room { let _ = list.try_pop() }
+}
+
+/// A picture begins; `phase` is what the last one belonged to, `laps` what was done for it. `in_front`: the window has the
+/// keyboard. The desktop may let the others wait for as long as it likes.
+pub fn Watch.frame(mut w: Watch, mut laps: engine.Laps, phase: str, in_front: bool) needs { engine.sdl.Sdl, std.sys.Fs, std.sys.Stdio } {
+    if !laps.is_on { return }
     let now = engine.now()
+    let shares = shares_of(laps.done)
+    let frame = in_ms(now - w.begun)
     if w.phase != phase {
         w.report()
         // Opening something is part of the picture before.
-        let work: f32 = 0.0
-        for (_, took) in w.parts { work += took }
-        std.sys.Stdio.eprintln("$phase after ${(now - w.start) / 1_000_000} ms${if w.begun == 0 { "" } else { "; the picture before it took ${ms((now - w.begun).to_f32() / 1.0e6)}, work ${ms(work)}" }}")
+        std.sys.Stdio.eprintln("$phase after ${(now - w.start) / 1_000_000} ms${if w.begun == 0 { "" } else { "; the picture before it took ${ms(frame)}, work ${ms(shares.work)}" }}")
         w.phase = phase.clone()
         w.since = now
-        w.most.clear()
     } else {
-        let frame = (now - w.begun).to_f32() / 1.0e6
-        let work: f32 = 0.0
-        for (_, took) in w.parts { work += took }
         w.frames.push(frame)
-        w.work.push(work)
-        if work > LONG && w.told < MOST_TOLD {
-            w.told += 1
-            let list = ""
-            for (part, took) in w.parts { if took > 0.3 { list = "$list  $part ${ms(took)}" } }
-            std.sys.Stdio.eprintln("  long: $phase, ${(now - w.since) / 1_000_000} ms in: ${ms(frame)}, work ${ms(work)}:$list")
-        }
-        if (now - w.since).to_f64() / 1.0e9 > REPORT { w.report(); w.since = now }
+        w.work.push(shares.work)
+        w.shares.push(shares)
+        for l in laps.done { w.most_of(l) }
+        let at = (now - w.since) / 1_000_000
+        keep(mut w.longest, LONGEST, frame, { x => x.frame }, Slow { at, frame, shares, laps: laps.done.clone(), in_front })
+        keep(mut w.busiest, BUSIEST, shares.work, { x => x.shares.work }, Slow { at, frame, shares, laps: laps.done.clone(), in_front })
+        if (now - w.reported).to_f64() / 1.0e9 > REPORT { w.report() }
     }
-    w.parts.clear()
     w.begun = now
-    w.marked = engine.thread_time()
+    laps.begin()
+}
+
+priv fn Watch.most_of(mut w: Watch, l: engine.Lap) {
+    let took = in_ms(l.worked)
+    for i in 0..w.most.len() { if w.most[i].0 == l.name { w.most[i].1 = std.f32.max(w.most[i].1, took); return } }
+    w.most.push((l.name.clone(), took))
 }
 
 /// Writes what was measured since the last report.
-pub fn Watch.report(mut w: Watch) needs { std.sys.Fs, std.sys.Stdio } {
-    if w.frames.len() < 2 { w.frames.clear(); w.work.clear(); return }
-    let (average, rare, most, _) = spread_of(w.frames)
-    let (work, rare_work, most_work, _) = spread_of(w.work)
-    let list = ""
-    for (part, took) in w.most { list = "$list  $part ${digits(took)}" }
-    std.sys.Stdio.eprintln("${w.phase}: ${w.frames.len()} pictures, average ${ms(average)}, 99% ${digits(rare)}, longest ${digits(most)}; work ${ms(work)}, 99% ${digits(rare_work)}, most ${digits(most_work)}; memory ${memory()} MB\n  most of each part:$list")
+pub fn Watch.report(mut w: Watch) needs { engine.sdl.Sdl, std.sys.Fs, std.sys.Stdio } {
+    let now = engine.now()
+    let queued = queueing("/proc/pressure/cpu")
+    let desktop = queueing(desktop_file())
+    let short = queueing("/proc/pressure/memory")
+    if w.frames.len() > 1 {
+        let (average, rare, most, _) = spread_of(w.frames)
+        let (work, rare_work, most_work, _) = spread_of(w.work)
+        let list = ""
+        for (part, took) in w.most { if took >= 0.1 { list = "$list  $part ${digits(took)}" } }
+        let share = 100.0 / std.f32.max((now - w.reported).to_f32() / 1.0e3, 1.0)
+        std.sys.Stdio.eprintln("${w.phase}: ${w.frames.len()} pictures, average ${ms(average)}, 99% ${digits(rare)}, longest ${digits(most)}; work ${ms(work)}, 99% ${digits(rare_work)}, most ${digits(most_work)}; memory ${memory()} MB")
+        std.sys.Stdio.eprintln("  most work in each part:$list")
+        std.sys.Stdio.eprintln("  ${w.late_ones()}")
+        std.sys.Stdio.eprintln("  somebody on this computer queued for a processor ${digits((queued - w.queued).to_f32() * share)}% of the time, the desktop ${digits((desktop - w.desktop).to_f32() * share)}%; somebody waited for memory ${digits((short - w.short).to_f32() * share)}%")
+        std.sys.Stdio.eprintln("  the longest:")
+        for x in w.longest { std.sys.Stdio.eprintln(x.text()) }
+        std.sys.Stdio.eprintln("  the most work:")
+        for x in w.busiest { std.sys.Stdio.eprintln(x.text()) }
+    }
     if w.cards.len() > 1 {
         let (average, rare, most, _) = spread_of(w.cards)
         std.sys.Stdio.eprintln("  graphics card: average ${ms(average)}, half below ${digits(middle_of(w.cards))}, 99% ${digits(rare)}, longest ${digits(most)}")
-        w.cards.clear()
     }
+    w.cards.clear()
     w.frames.clear()
     w.work.clear()
+    w.shares.clear()
+    w.longest.clear()
+    w.busiest.clear()
+    w.most.clear()
+    w.queued = queued
+    w.desktop = desktop
+    w.short = short
+    w.reported = now
+}
+
+/// How many pictures took much longer than usual, and why.
+priv fn Watch.late_ones(w: Watch) -> str {
+    let usual = middle_of(w.frames)
+    let counts: [u32; 5] = [0; 5]
+    let lost: [f32; 5] = [0.0; 5]
+    let late: u32 = 0
+    for i in 0..w.frames.len() {
+        if w.frames[i] < usual * 1.5 + 1.0 { continue }
+        let k = w.shares[i].blame()
+        late += 1
+        counts[k] += 1
+        lost[k] += w.frames[i] - usual
+    }
+    let list = ""
+    for k in 0..5 { if counts[k] > 0 { list = "$list  ${BLAMED[k]} ${counts[k]} (${ms(lost[k])})" } }
+    "usual ${ms(usual)}; $late over ${digits(usual * 1.5 + 1.0)}, mainly by:$list"
+}
+
+/// One line: where the time went, then the parts that matter as time/work.
+priv fn Slow.text(x: Slow) -> str {
+    let s = x.shares
+    let out = "    ${ms(x.frame)} at ${digits(x.at.to_f32() / 1000.0)} s: work ${digits(s.work)}, no processor ${digits(s.held_up)}, card ${digits(s.card)}, screen ${digits(s.screen)}, other ${digits(s.other)}, not due ${digits(s.pause)} |"
+    let put_off: u64 = 0
+    let pages: u64 = 0
+    let from_disk: u64 = 0
+    for l in x.laps {
+        put_off += l.put_off
+        pages += l.new_pages
+        from_disk += l.read_pages
+        if l.name != PACING && in_ms(l.wall) >= 0.4 { out = "$out ${l.name} ${digits(in_ms(l.wall))}/${digits(in_ms(l.worked))}" }
+    }
+    "$out | put off $put_off times, $pages new pages, $from_disk from the disk${if x.in_front { "" } else { ", window not in front" }}"
 }
 
 priv fn middle_of(times: [f32]) -> f32 {
@@ -95,11 +201,70 @@ priv fn middle_of(times: [f32]) -> f32 {
 }
 
 /// `nanoseconds`: `Renderer.timing.card`, 0 if it was not waited for.
-pub fn Watch.card(mut w: Watch, nanoseconds: u64) { if w.is_on && nanoseconds > 0 { w.cards.push(nanoseconds.to_f32() / 1.0e6) } }
+pub fn Watch.card(mut w: Watch, nanoseconds: u64) { if nanoseconds > 0 { w.cards.push(in_ms(nanoseconds)) } }
 
 /// What the program has in the main memory.
 priv fn memory() -> u64 needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text("/proc/self/statm") catch { _ => { return 0 } }
     let words = text.trim().split(" ")
     if words.len() < 2 { 0 } else { (std.num.parse_u64(words[1]) ?? 0) / 256 }
+}
+
+/// Microseconds so far in which at least one program of a group waited for a processor or for memory; 0 if the system does not say.
+priv fn queueing(file: str) -> u64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(file) catch { _ => { return 0 } }
+    total_of(text)
+}
+
+/// "some avg10=60.18 avg60=59.68 avg300=57.52 total=15941797935", and a second line.
+priv fn total_of(text: str) -> u64 {
+    let words = text.split("\n")[0].split("total=")
+    if words.len() < 2 { 0 } else { std.num.parse_u64(words[1].trim()) ?? 0 }
+}
+
+/// Where systemd keeps the desktop of whoever runs this program.
+priv fn desktop_file() -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/self/cgroup") catch { _ => { return "" } }
+    desktop_of(text)
+}
+
+/// From "0::/user.slice/user-1000.slice/user@1000.service/app.slice/game.scope".
+priv fn desktop_of(text: str) -> str {
+    let parts = text.trim().split("::/")
+    let way = "/sys/fs/cgroup"
+    for part in parts[parts.len() - 1].split("/") {
+        way = "$way/$part"
+        if part.starts_with("user@") { return "$way/session.slice/cpu.pressure" }
+    }
+    ""
+}
+
+priv fn lap(name: str, wall: u64, worked: u64, held_up: u64) -> engine.Lap { engine.Lap { name: name.clone(), wall, worked, held_up, put_off: 0, new_pages: 0, read_pages: 0 } }
+
+test "a picture's time is divided by what it waited for" {
+    let s = shares_of([lap("steps", 3000000, 2000000, 1000000), lap("the card", 5000000, 0, 1000000), lap("the screen", 7000000, 1000000, 0), lap(PACING, 2000000, 0, 0), lap("submitting", 2000000, 1000000, 0)])
+    assert s.work == 4.0
+    assert s.held_up == 2.0
+    assert s.card == 4.0
+    assert s.screen == 6.0
+    assert s.pause == 2.0
+    assert s.other == 1.0
+    assert BLAMED[s.blame()] == "the screen"
+}
+
+test "only the longest pictures are kept, longest first" {
+    let list: Vec<Slow> = []
+    for i in 0..40 {
+        let frame = (i * 17 % 40).to_f32()
+        keep(mut list, 10, frame, { x => x.frame }, Slow { at: i, frame, shares: Shares {}, laps: [] })
+    }
+    assert list.len() == 10
+    for i in 0..10 { assert list[i].frame == 39.0 - i.to_f32() }
+}
+
+test "the system's words about queueing" {
+    assert total_of("some avg10=60.18 avg60=59.68 avg300=57.52 total=15941797935\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=7\n") == 15941797935
+    assert total_of("") == 0
+    assert desktop_of("0::/user.slice/user-1000.slice/user@1000.service/app.slice/game.scope\n") == "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/session.slice/cpu.pressure"
+    assert desktop_of("0::/\n") == ""
 }

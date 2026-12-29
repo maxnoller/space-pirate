@@ -61,7 +61,12 @@ priv fn sampler(device: u64, filter: u32, wrap: u32, anisotropy: f32, compare: b
 /// `debug` turns on Vulkan's validation layer, if installed.
 pub fn Gpu.open(window: u64, debug: bool, anisotropy: f32) -> Gpu needs { sdl.Sdl } fails { GpuError } {
     let device = checked(sdl.Sdl.create_device(sdl.SPIRV, debug, .None), "graphics device")?
-    if window != 0 && !sdl.Sdl.claim_window(device, window) { fail failure("window surface") }
+    if window != 0 {
+        if !sdl.Sdl.claim_window(device, window) { fail failure("window surface") }
+        // With 2, SDL's usual, NVIDIA's driver has only two images to swap, and whenever the desktop is a little late the
+        // game waits for a whole refresh. The third may make a picture one refresh older with vertical sync.
+        let _ = sdl.Sdl.frames_in_flight(device, 3)
+    }
     Gpu {
         device, window,
         linear: sampler(device, 1, 2, 1.0, false, 2)?, nearest: sampler(device, 0, 2, 1.0, false, 2)?,

@@ -224,7 +224,7 @@ priv fn Rocks.send(mut s: Rocks, errands: std.sync.Channel<Errand>, move errand:
 
 /// Once per picture, before `Renderer.begin`: gives work away, takes in what was finished, and makes the meshes fit
 /// the world.
-pub fn Rocks.update(mut s: Rocks, mut r: engine.Renderer, mut w: world.World, errands: std.sync.Channel<Errand>, outcomes: std.sync.Channel<Outcome>) {
+pub fn Rocks.update(mut s: Rocks, mut r: engine.Renderer, mut w: world.World, errands: std.sync.Channel<Errand>, outcomes: std.sync.Channel<Outcome>) needs { engine.sdl.Sdl } {
     while w.next_job() is .Some(job) { s.send(errands, .World(job)) }
     loop {
         let next = outcomes.try_recv()
@@ -233,6 +233,7 @@ pub fn Rocks.update(mut s: Rocks, mut r: engine.Renderer, mut w: world.World, er
             .Ok(news) => { s.waiting = s.waiting - 1; s.take(mut r, mut w, move news) }
         }
     }
+    r.laps.lap("taking in rocks")
     for far in w.belt.far { let _ = s.mesh(mut r, errands, .Ball(far.plan.kind.seed), .Ball(far.plan.kind.seed)) }
     for plan in w.belt.waiting { let _ = s.mesh(mut r, errands, .Ball(plan.kind.seed), .Ball(plan.kind.seed)) }
 
@@ -251,8 +252,11 @@ pub fn Rocks.update(mut s: Rocks, mut r: engine.Renderer, mut w: world.World, er
         has_copied = true
         s.shown[i].dug.clear()
         let _ = s.mesh(mut r, errands, s.shown[i].shape, .Cut { shape: s.shown[i].shape, stone: w.stone(w.rocks[k]).to_owned() })
+        r.laps.lap("copying a rock")
     }
+    r.laps.lap("comparing rocks")
     s.dig(mut r, w)
+    r.laps.lap("digging")
 
     let i = s.shown.len()
     while i > 0 {

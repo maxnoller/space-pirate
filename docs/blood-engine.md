@@ -43,6 +43,7 @@ textures (distance is therefore a second colour target that gets resolved).
 |---|---|---|
 | `window` | size, borderless, exclusive, monitor, vsync / mailbox / immediate, capturing the mouse, rumble, list of monitors, clipboard | `apply` changes only what differs; a present mode the driver lacks becomes vsync, and `settings` says so |
 | `input` | keys by place or by letter, mouse, gamepad; actions with four slots each, by number and by name | fed with plain events, so tests press keys without a window; `text` is what was typed, for menus |
+| `laps` | what a thread did with its time, piece by piece: worked, waited for a processor, waited for something else | only while `--watch` is on |
 | `pacing` | `Steps`: 60 simulation steps a second and the fraction to draw at; `Pacer`: frame limit | after a hitch the simulation slows down rather than doing more than 8 steps at once |
 | `sound` | WAV, buses, 3D positions, volume and pitch while playing | mixed on its own thread; the game only sends lists of commands; silent without a device; `sound_outputs`, `Sounds.set_output` choose one by name |
 | `loader` | packs and sounds on two or more threads | returns a number at once; nothing is drawn or heard for it until the file is there |
@@ -80,6 +81,31 @@ screen; without vsync and with little WORK, FRAME is about the card's time. With
 Measuring on a GNOME desktop without a screen (`gnome-shell --headless --virtual-monitor`): while its overview is open or nothing on it
 moves it stops drawing, and every program that waits for vertical sync stands still, `vkcube` too. Close the overview and keep something moving.
 
+### Hitches
+
+`--watch` writes for every page, and every minute, the ten longest pictures and the five with the most work. Their time is divided into
+
+- *work*: processor time of the main thread. While other programs run it is up to twice as long, since two threads share a core.
+- *no processor*: the thread was ready, but others had the processors (`/proc/thread-self/schedstat`).
+- *card*: the graphics card had not finished an earlier picture.
+- *screen*: the desktop had not given a picture back. If the card is not busy, the desktop itself was late, often because *it* got no
+  processor; its share of the time is in the report's third line.
+- *other*: another thread, the driver, or memory that had to be made free or read back from the disk.
+- *not due*: the frame limit.
+
+Then come the parts that took long, as time/work, how often the thread was taken off the processor (`getrusage`), and new memory pages.
+
+What was found that way on the test computer (GTX 1080, driver 580, GNOME on Wayland) while 12 threads were busy with builds:
+
+- Nearly all late pictures wait for the desktop, which waits for a processor itself, up to 120 ms at a time.
+- Every 341st picture the driver works 3 ms longer inside `vkQueuePresentKHR`. Nothing of ours is involved, and it fits into a picture.
+- With two pictures in flight the driver has two images to swap with vertical sync, and each delay costs a whole refresh; hence three.
+- Copying a rock for the helpers takes 2.5 ms and 3 MB of new memory. In one run, while the computer was swapping, the part with the
+  rocks stood still for up to 0.8 s, most likely for that. Keeping freed memory (`mallopt`) did not avoid it.
+- A higher priority for the main thread changed nothing: systemd gives each program its own share, and priorities count only within it.
+  For the same reason the game must not be started from the shell that also runs builds; it shares their part of the processors then.
+  `systemd-run --user --slice=app.slice space-pirate`, or a menu entry, gives it its own.
+
 ## Models, effects, sky
 
 - A pack holds many models, found by name: `r.model("marlin")` gives a number at once, before the pack is
@@ -105,7 +131,7 @@ moves it stops drawing, and every program that waits for vertical sync stands st
 | `chimes` | sounds of the interface, music of the main menu |
 | `album`, `backdrop` | pictures of all menus (`--album DIR`); what flies behind the main menu |
 | `script` | the whole program played from a list of events, `--script FILE`; with `--show` in a window and in real time |
-| `watch` | `--watch`: loading times, picture and work times per page, what a long picture was busy with, memory every minute |
+| `watch` | `--watch`: loading times, picture and work times per page; every minute the ten longest pictures and what they waited for; see "Hitches" |
 | `demo` | scripted scenes for pictures: `--scene range --demo 2 OUT.png` |
 | `rocks` | rocks, lumps, ore, chips and dust |
 | `perf` | the performance display (F2, or `--perf`) |
