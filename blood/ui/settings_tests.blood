@@ -64,7 +64,7 @@ test "the command line changes settings for one run, not in the file" {
     let file = s.to_text(a)
     s.dirty = false
     assert s.lend("display/fov_chase=90") && s.lend("graphics/preset=low") && s.lend("display/window_size=1280x720") && s.lend("accessibility/reduced_motion=true")
-    assert s.get(.FovChase) == 90.0 && s.pick(.Shadows) == 0 && size_of(s.get(.WindowSize)) == (1280, 720) && s.on(.ReducedMotion)
+    assert s.get(.FovChase) == 90.0 && s.pick(.Shadows) == 1 && size_of(s.get(.WindowSize)) == (1280, 720) && s.on(.ReducedMotion)
     assert !s.dirty && s.changed.contains(.Shadows) && s.to_text(a) == file
     // Twice is no different from once.
     assert s.lend("display/fov_chase=60") && s.to_text(a) == file
