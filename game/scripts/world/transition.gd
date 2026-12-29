@@ -4,6 +4,9 @@ extends CanvasLayer
 
 const SHADER := preload("res://shaders/transition.gdshader")
 
+## Plain dark instead of rushing light lines (accessibility/reduced_motion).
+var calm := false
+
 var _rect: ColorRect
 var _material: ShaderMaterial
 var _cover := 0.0
@@ -30,7 +33,7 @@ func get_material() -> ShaderMaterial:
 
 ## Fades to covered. `tunnel` shows the light lines of a jump, else it is plain dark.
 func cover(seconds: float, tunnel := true) -> void:
-	_material.set_shader_parameter("tunnel", 1.0 if tunnel else 0.0)
+	_material.set_shader_parameter("tunnel", 1.0 if tunnel and not calm else 0.0)
 	_goal = 1.0
 	_speed = 1.0 / maxf(seconds, 0.01)
 	while _cover < 1.0 and _goal == 1.0:

@@ -12,7 +12,7 @@ config_version=5
 
 config/name="Space Pirate"
 config/description="Space flight prototype: Newtonian flight with flight assist, cockpit and chase cameras."
-run/main_scene="res://scenes/main.tscn"
+run/main_scene="res://scenes/ui/menus/main_menu.tscn"
 config/features=PackedStringArray("4.6", "Forward Plus")
 
 [display]

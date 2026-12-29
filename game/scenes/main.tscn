@@ -1,4 +1,4 @@
-[gd_scene load_steps=17 format=3]
+[gd_scene load_steps=18 format=3]
 
 [ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
 [ext_resource type="Script" path="res://scripts/environment/space_environment.gd" id="2_env"]
@@ -17,6 +17,7 @@
 [ext_resource type="Script" path="res://scripts/world/travel_effect.gd" id="17_travel"]
 [ext_resource type="Script" path="res://scripts/world/transition.gd" id="18_transition"]
 [ext_resource type="Script" path="res://scripts/ui/screens/screen_manager.gd" id="19_screens"]
+[ext_resource type="Script" path="res://scripts/ui/menus/pause_menu.gd" id="20_pause"]
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1_main")
@@ -75,3 +76,6 @@ camera_rig_path = NodePath("../CameraRig")
 [node name="Screens" type="CanvasLayer" parent="."]
 layer = 10
 script = ExtResource("19_screens")
+
+[node name="PauseMenu" type="CanvasLayer" parent="."]
+script = ExtResource("20_pause")

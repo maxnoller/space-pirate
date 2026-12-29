@@ -1,9 +1,8 @@
 extends Node3D
-## The flight scene: shows the running galaxy (Game.sim) around the player's ship. Wires the
-## pieces together, drives the simulation, and starts capture mode if requested
-## (`-- --capture=<dir>`).
-
-const PAUSE_MENU := ["res://scenes/ui/menus/pause_menu.tscn", "res://scripts/ui/menus/pause_menu.gd"]
+## The flight scene: shows the running galaxy (Game.sim) around the player's ship. Wires settings,
+## combat, world and HUD together, drives the simulation, warms up shaders behind the loading
+## screen, and starts capture mode if requested (`-- --capture=<dir>`). Normally the main menu has
+## filled Game.sim before; started directly, it begins a default game.
 
 @onready var space_env: SpaceEnvironment = $SpaceEnvironment
 @onready var ship: ShipController = $PlayerShip
@@ -22,11 +21,13 @@ const PAUSE_MENU := ["res://scenes/ui/menus/pause_menu.tscn", "res://scripts/ui/
 @onready var transition: Transition = $Transition
 ## Map, station, company, missions, encyclopedia.
 @onready var screens: ScreenManager = $Screens
+@onready var pause_menu: PauseMenu = $PauseMenu
 
 var sim: GalaxySim
 var graphics_settings := GraphicsSettings.new()
 var warmup: ShaderWarmup
 var aim_assist := AimAssist.new()
+var binder: SettingsBinder
 var asteroids: AsteroidField:
 	get:
 		return sector_view.asteroids if sector_view != null else null
@@ -34,7 +35,8 @@ var _capture_dir := ""
 
 
 func _enter_tree() -> void:
-	GameInput.register_defaults()
+	Settings.start(get_tree())
+	GameInput.release_latches()
 	if Game.sim == null:
 		Game.new_game()
 	sim = Game.sim
@@ -54,9 +56,10 @@ func _enter_tree() -> void:
 
 func _ready() -> void:
 	ShipHull.prepare_all()
+	hud.perf.graphics_settings = graphics_settings
+	_bind_settings()
 	_setup_combat()
 	_setup_world()
-	_apply_initial_settings()
 
 	_capture_dir = _capture_dir_from_args()
 	if not _capture_dir.is_empty():
@@ -80,15 +83,25 @@ func _ready() -> void:
 	warmup.start()
 
 
-func _apply_initial_settings() -> void:
-	GraphicsSettings.apply_vsync_from_args()
-	var initial_q := GraphicsSettings.quality_from_args(GraphicsSettings.Quality.HIGH)
-	graphics_settings.apply(initial_q, get_viewport(), space_env, asteroids, space_dust)
-	hud.perf.graphics_settings = graphics_settings
-
-
 func _physics_process(delta: float) -> void:
 	sim.advance(delta)
+
+
+func _bind_settings() -> void:
+	binder = SettingsBinder.new()
+	binder.name = "SettingsBinder"
+	binder.graphics_settings = graphics_settings
+	binder.space_env = space_env
+	binder.dust = space_dust
+	binder.ship = ship
+	binder.camera_rig = camera_rig
+	binder.flight_input = flight_input
+	binder.hud = hud
+	binder.travel_effect = travel_effect
+	binder.transition = transition
+	binder.aim_assist = aim_assist
+	add_child(binder)
+	binder.apply_start_choices()
 
 
 func _setup_combat() -> void:
@@ -136,32 +149,17 @@ func _setup_world() -> void:
 	session.setup(sim)
 	session.ship_changed.connect(_on_ship_changed)
 	hud.setup(sim, session, sector_view, target_tracker)
-	_find_or_add("PauseMenu", PAUSE_MENU)
 	var state := sim.player_ship()
 	ship.global_position = state.pos
 	sector_view.load_sector(state.sector_id, true)
 	session.adopt(state)
 
 
-## Other packages bring their own scene or script; without them the flight scene still works.
-func _find_or_add(node_name: String, paths: Array) -> Node:
-	var node := get_node_or_null(node_name)
-	if node != null:
-		return node
-	for path: String in paths:
-		if not ResourceLoader.exists(path):
-			continue
-		var resource := load(path)
-		node = (resource as PackedScene).instantiate() if resource is PackedScene else (resource as GDScript).new()
-		node.name = node_name
-		add_child(node)
-		return node
-	return null
-
-
 func _on_sector_loaded(sector: SectorState) -> void:
 	SectorLook.apply(space_env, sector, sector_view.is_home())
 	drone_range.set_active(sector_view.is_home())
+	binder.asteroids = asteroids
+	binder.refresh()
 
 
 func _on_ship_changed(new_ship: ShipController) -> void:
@@ -170,6 +168,7 @@ func _on_ship_changed(new_ship: ShipController) -> void:
 	camera_rig.set_ship(ship)
 	space_dust.set_ship(ship)
 	hud.set_ship(ship)
+	binder.set_ship(ship)
 	combat_audio.set_ship(ship)
 	_fit_ship()
 
@@ -197,25 +196,27 @@ func _create_warmup() -> ShaderWarmup:
 
 
 func _on_warmup_finished() -> void:
+	pause_menu.enabled = true
 	if session.dock_state != PlayerSession.Dock.DOCKED:
 		flight_input.set_mouse_captured(true)
 	else:
 		session.open_station_screen()
 	hud.perf.reset_history()
 	hud.show_sector(sector_view.sector)
-	hud.overlay.toast("F1 CONTROLS  ·  F2 PERF  ·  F3 QUALITY")
+	hud.overlay.toast("%s  CONTROLS" % GameInput.action_text(GameInput.TOGGLE_HELP).to_upper())
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not _capture_dir.is_empty():
 		return
 	if event.is_action_pressed(GameInput.CYCLE_QUALITY):
-		graphics_settings.cycle(get_viewport(), space_env, asteroids, space_dust)
+		Settings.set_value(&"graphics/preset", GraphicsSettings.next_preset(Settings.get_value(&"graphics/preset")))
 		hud.overlay.toast("QUALITY: " + graphics_settings.get_quality_name())
 	if session.is_screen_open():
 		return
 	if event.is_action_pressed(GameInput.CYCLE_AIM_ASSIST):
 		aim_assist.cycle()
+		Settings.set_value(&"gameplay/aim_assist", StringName(AimAssist.level_name(aim_assist.level).to_lower()))
 		hud.overlay.toast("AIM ASSIST: " + AimAssist.level_name(aim_assist.level).to_upper())
 	elif event.is_action_pressed(GameInput.CYCLE_TARGET):
 		target_tracker.cycle_target()

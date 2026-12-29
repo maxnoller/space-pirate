@@ -450,7 +450,7 @@ func press_dock() -> void:
 
 func request_dock(station: WorldStation) -> void:
 	if station == null:
-		notice.emit("NO STATION WITHIN %d KM" % int(REQUEST_RANGE / 1000.0))
+		notice.emit("NO STATION WITHIN " + Units.distance(REQUEST_RANGE).to_upper())
 		return
 	if sim.is_hostile(&"player", station.station.owner):
 		notice.emit("DOCKING DENIED: %s IS HOSTILE" % String(GameData.FACTIONS[station.station.owner].name).to_upper())

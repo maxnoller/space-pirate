@@ -199,7 +199,7 @@ func _fire(power: float) -> void:
 
 func _process(delta: float) -> void:
 	var duration := FLASH_TIME * (3.0 if stats.is_charged() else 1.0)
-	var k := clampf(_flash / duration, 0.0, 1.0)
+	var k := clampf(_flash / duration, 0.0, 1.0) * Settings.flash_scale
 	_flash = maxf(_flash - delta, 0.0)
 	for i in _flash_meshes.size():
 		# A charging weapon glows at the muzzle, trembling once it is full.

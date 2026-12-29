@@ -9,6 +9,8 @@ const SCROLL_SPEED := 420.0
 
 var ship: ShipController
 var dust: SpaceDust
+## 0 = no lines, 1 = as designed (gameplay/speed_effect).
+var strength := 1.0
 
 var _material: ShaderMaterial
 var _amount := 0.0
@@ -44,7 +46,7 @@ func _process(delta: float) -> void:
 	elif ship.is_travelling():
 		goal = clampf((speed - 200.0) / 1600.0, 0.1, 1.0)
 	_amount = lerpf(_amount, goal, 1.0 - exp(-2.5 * delta))
-	visible = _amount > 0.004
+	visible = _amount * strength > 0.004
 	if dust != null:
 		dust.set_fade(clampf(_amount * 1.6, 0.0, 1.0))
 	if not visible:
@@ -55,7 +57,7 @@ func _process(delta: float) -> void:
 	_scroll = fmod(_scroll + SCROLL_SPEED * (0.25 + 0.75 * _amount) * delta, SPAN)
 	_material.set_shader_parameter("axis", _axis)
 	_material.set_shader_parameter("scroll", _scroll)
-	_material.set_shader_parameter("amount", _amount)
+	_material.set_shader_parameter("amount", minf(_amount * strength, 1.5))
 
 
 func _build_mesh() -> ArrayMesh:

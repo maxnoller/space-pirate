@@ -33,6 +33,8 @@ class Contact:
 var session: PlayerSession
 var view: SectorView
 var tracker: TargetTracker
+## Size of the instruments, 1 = designed size (gameplay/hud_scale).
+var scale_factor := 1.0
 
 var _pool: Array[Contact] = []
 var _count := 0
@@ -130,7 +132,7 @@ func _next(kind: Kind, label: String, color: Color, pos: Vector3, priority: int,
 	c.edge = false
 	c.always_named = false
 	c.hide_within = 0.0
-	c.detail = HudOverlay.format_distance(pos.distance_to(eye))
+	c.detail = Units.distance(pos.distance_to(eye))
 	return c
 
 
@@ -148,7 +150,7 @@ func _draw() -> void:
 	var vp := get_viewport_rect().size
 	if cam == null or vp.y < 120.0:
 		return
-	var ui := vp.y / 1080.0
+	var ui := vp.y / 1080.0 * scale_factor
 	var font := ThemeDB.fallback_font
 	var center := vp * 0.5
 	_taken.clear()
@@ -275,9 +277,9 @@ func _draw_docking(cam: Camera3D, ui: float, font: Font) -> void:
 	var closing := maxf(-ship.linear_velocity.dot(offset / maxf(distance, 0.01)), 0.0)
 	var limit := PlayerSession.CAPTURE_SPEED if distance < 250.0 else INF
 	var too_fast := closing > limit
-	var line := "PORT %d   %s" % [session.dock_index + 1, HudOverlay.format_distance(distance)]
-	var hint := "SLOW DOWN: MAX %d M/S" % int(PlayerSession.CAPTURE_SPEED) if too_fast \
-		else "AUTO DOCK ON" if session.autopilot != null else "F  AUTO DOCK     FLY INTO THE GREEN RING"
+	var line := "PORT %d   %s" % [session.dock_index + 1, Units.distance(distance)]
+	var hint := "SLOW DOWN: MAX " + Units.speed(PlayerSession.CAPTURE_SPEED).to_upper() if too_fast \
+		else "AUTO DOCK ON" if session.autopilot != null else GameInput.action_text(GameInput.DOCK).to_upper() + "  AUTO DOCK     FLY INTO THE GREEN RING"
 	var pos := Vector2(vp.x * 0.5, vp.y * 0.76)
 	_centered(font, pos, line, int(20 * ui), HudOverlay.COLOR_GOOD)
 	_centered(font, pos + Vector2(0, 22 * ui), hint, int(14 * ui), HudOverlay.COLOR_WARN if too_fast else HudOverlay.COLOR_MAIN)
@@ -287,7 +289,7 @@ func _draw_hurt(center: Vector2, ui: float) -> void:
 	if _hurt_time <= 0.0:
 		return
 	var a := clampf(_hurt_time / 0.6, 0.0, 1.0)
-	var col := Color(0.45, 0.72, 1.0, a) if _hurt_shield else Color(1.0, 0.3, 0.22, a)
+	var col := Color(0.45, 0.72, 1.0, a) if _hurt_shield else Color(HudOverlay.COLOR_HOSTILE, a)
 	draw_arc(center, 92.0 * ui, _hurt_angle - 0.32, _hurt_angle + 0.32, 18, col, 5.0 * ui, true)
 
 

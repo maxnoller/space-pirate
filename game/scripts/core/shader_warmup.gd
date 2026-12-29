@@ -2,7 +2,7 @@ class_name ShaderWarmup
 extends Node
 ## Pre-bakes static procedural sky/planet textures once on the GPU, waits for async
 ## NoiseTexture2D uploads, and warms up all scene materials/shaders/MultiMesh/ImmediateMesh/UI
-## pipelines behind a loading curtain so gameplay starts without first-frame or mid-flight hitches.
+## pipelines behind the loading screen so gameplay starts without first-frame or mid-flight hitches.
 
 signal finished
 
@@ -21,7 +21,7 @@ var hud: Hud
 var combat_effects: CombatEffects
 var projectiles: ProjectileSystem
 
-var _curtain_layer: CanvasLayer
+var _screen: LoadingScreen
 var _warmup_rig: Node3D
 var _bake_viewports: Array[SubViewport] = []
 
@@ -29,32 +29,15 @@ var _bake_viewports: Array[SubViewport] = []
 func start() -> void:
 	if DisplayServer.get_name() == "headless":
 		is_done = true
+		if LoadingScreen.current != null:
+			LoadingScreen.current.claimed = true
+			LoadingScreen.current.finish(true)
 		finished.emit()
 		return
-	_create_curtain()
+	_screen = LoadingScreen.open(get_tree(), "", "Painting the sky")
+	_screen.claimed = true
+	_screen.set_progress(0.6)
 	_run.call_deferred()
-
-
-func _create_curtain() -> void:
-	_curtain_layer = CanvasLayer.new()
-	_curtain_layer.name = "WarmupCurtain"
-	_curtain_layer.layer = 100
-	var bg := ColorRect.new()
-	bg.color = Color(0.0, 0.008, 0.016, 1.0)
-	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_curtain_layer.add_child(bg)
-
-	var label := Label.new()
-	label.text = "INITIALIZING SYSTEMS..."
-	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	label.add_theme_font_size_override("font_size", 22)
-	label.add_theme_color_override("font_color", Color(0.55, 0.95, 1.0, 0.85))
-	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_curtain_layer.add_child(label)
-	add_child(_curtain_layer)
 
 
 func _run() -> void:
@@ -83,6 +66,8 @@ func _run() -> void:
 			hud.help.visible = true
 		if hud.perf != null:
 			hud.perf.visible = true
+
+	_screen.set_progress(0.7, "Compiling shaders")
 
 	# 4. Wait for NoiseTexture2D worker threads so asteroid textures upload before gameplay.
 	if asteroids != null:
@@ -113,6 +98,8 @@ func _run() -> void:
 			vp.queue_free()
 	_bake_viewports.clear()
 
+	_screen.set_progress(0.9)
+
 	# Two more frames so the sky radiance cubemap updates with the baked nebula and
 	# the baked planet_surface shader pipeline compiles while still behind the curtain.
 	await RenderingServer.frame_post_draw
@@ -127,9 +114,9 @@ func _run() -> void:
 	if is_instance_valid(_warmup_rig):
 		_warmup_rig.queue_free()
 		_warmup_rig = null
-	if is_instance_valid(_curtain_layer):
-		_curtain_layer.queue_free()
-		_curtain_layer = null
+	_screen.set_progress(1.0)
+	# Capture mode takes its first picture right away.
+	_screen.finish(ship != null and Settings.is_capturing())
 
 	is_done = true
 	finished.emit()

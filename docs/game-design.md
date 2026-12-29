@@ -104,7 +104,9 @@ contract: extend, do not rename or change meaning.
 - **Pause menu**: `PauseMenu` (`scripts/ui/menus/pause_menu.gd`), a CanvasLayer in `main.tscn` that pauses the tree. Esc: close the
   open screen, else open the pause menu.
 - **Settings**: `Settings` (`scripts/core/settings.gd`), static, saved to `user://settings.cfg`:
-  `Settings.get_value(key: StringName)`, `set_value(key, value)`, and signal-like `Settings.changed` (via a static instance).
+  `Settings.get_value(key: StringName)`, `set_value(key, value)`, and `Settings.value_changed.connect(func(key, value): ...)`.
+  `SettingsBinder` (a child of the game scene) feeds camera, input, HUD, sky and asteroids; after replacing one of them (sector change)
+  set the new object on it and call `refresh()`.
 - **Models** follow `docs/asset-contract.md`: `-Z` forward in Godot, `Thruster_*`, `RCS_*`, `Gun_Muzzle*` empties; stations have
   `Dock_*` empties whose local −Z points out of the bay. A missing model falls back to a placeholder.
 - **Asteroids** take damage like any body: projectiles report hits through `ProjectileSystem.impacted(point, body, stats)`.

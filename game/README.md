@@ -13,11 +13,18 @@ godot-standard-4.6.2 --headless --path game --import
 godot-standard-4.6.2 --path game                     # play (High quality, VSync FIFO)
 godot-standard-4.6.2 -e --path game                  # open in the editor
 godot-standard-4.6.2 --path game -- --placeholder-ship   # force the primitive placeholder ship
+godot-standard-4.6.2 --path game -- --skip-menu          # start a new game at once, no main menu
 godot-standard-4.6.2 --path game -- --quality=medium     # low | medium | high (or press F3 in-game)
 godot-standard-4.6.2 --path game -- --vsync=on           # on | off | adaptive | mailbox
+godot-standard-4.6.2 --path game -- --set=display/fov_chase=80   # any setting, see scripts/core/settings.gd
 ```
 
+Command line arguments win over the player's settings and are not saved. Scripts run with `-s` and
+capture mode ignore the settings file, so tests and pictures do not depend on it.
+
 ## Controls
+
+These are the defaults. Everything except the mouse steering can be changed under Settings, Key bindings.
 
 | Input | Action |
 |---|---|
@@ -40,14 +47,15 @@ godot-standard-4.6.2 --path game -- --vsync=on           # on | off | adaptive |
 | **V** | Toggle cockpit / chase camera (0.5 s blend) |
 | **C** (hold) | Free look (mouse / right stick) |
 | **Mouse wheel** | Chase camera zoom |
-| **Esc** | Release / capture the mouse (left-click recaptures) |
+| **Esc** | Pause menu: save, load, settings, controls, main menu, quit |
+| **F5 / F9** | Quick save / quick load |
 | **F1** | Controls overlay |
 | **F2** | Performance overlay (avg FPS, 1% low, p99/worst frame time, GPU/CPU ms, draw calls, live graph) |
 | **F3** | Cycle graphics quality (`Low` / `Medium` / `High`; default `High`) |
 
-Gamepad: left stick = throttle + strafe, right stick = pitch/yaw, LB/RB = roll, RT = wing guns, LT = plasma cannon, Start = next target,
+Gamepad: left stick = throttle + strafe, right stick = pitch/yaw, LB/RB = roll, RT = wing guns, LT = plasma cannon, Back = next target,
 D-pad up/down = thrust up/down, A = boost, B = full stop, Y = flight assist, X = camera, R3 = free look, D-pad left/right = zoom,
-Back = help, Share or touchpad = map. All bindings are defined in `scripts/core/game_input.gd`.
+Start = pause menu, Share or touchpad = map. The default bindings are defined in `scripts/core/game_input.gd`.
 
 **Flight assist ON** (default): thrusters hold the set forward speed and cancel any sideways drift
 and spin; strafe/vertical keys command a lateral velocity. **FA OFF**: pure inertia, nothing is
@@ -62,6 +70,9 @@ godot-standard-4.6.2 --headless --path game --fixed-fps 60 -s res://tests/test_a
 godot-standard-4.6.2 --headless --path game --fixed-fps 60 -s res://tests/test_sim.gd
 # The loaded sector: pilots, docking, gates, fights, death (3 minutes; test names after -- run only those)
 godot-standard-4.6.2 --headless --path game --fixed-fps 60 -s res://tests/test_world.gd -- stations dock
+# Settings, key bindings, menus, saving, and the way menu -> game -> menu. Run it without --headless
+# on a real display to check window mode, size and vsync too.
+godot-standard-4.6.2 --headless --path game --fixed-fps 60 -s res://tests/test_menus.gd
 
 # Scripted autopilot run on the real display; saves 21 PNGs (environment, ship close-ups,
 # chase cam cruise/turn/boost, cockpit cruise/turn/boost, FA-off drift, full stop, combat, F1 overlay),
@@ -79,7 +90,8 @@ throttle an unfocused or covered window to a few FPS).
 
 ```
 project.godot                 Forward+, Jolt physics, physics interpolation on, zero gravity
-scenes/main.tscn              The flight scene: environment, sector, player's ship, session, camera, HUD, screens
+scenes/ui/menus/main_menu.tscn   Start scene
+scenes/main.tscn              The flight scene: environment, sector, player's ship, session, camera, HUD, screens, pause menu
 scenes/ship/player_ship.tscn  RigidBody3D (ShipController) + Model (ShipModel)
 resources/ships/marlin_stats.tres   ShipStats for the Marlin (mass, thrust per axis, speeds, rates, boost)
 scripts/main.gd               Wires the flight scene, drives Game.sim, settings, warmup, capture mode
@@ -92,8 +104,12 @@ scripts/world/
 scripts/ai/ai_pilot.gd        Computer pilot: turns ShipState.task into ShipCommand; reflexes, dogfighting, avoidance
 scripts/core/
   game_input.gd               All InputMap actions + default keyboard/mouse/gamepad bindings
-  graphics_settings.gd        Low/Medium/High quality presets (F3 / --quality=) and VSync CLI flag
-  shader_warmup.gd            Startup loading curtain: 1-shot GPU nebula/planet bakes + pipeline precompilation
+  settings.gd                 Every setting: default, range, texts, file, command line, live changes
+  settings_binder.gd          Pushes the settings into the camera, flight input, HUD, sky and asteroids of a scene
+  graphics_settings.gd        Low/Medium/High quality presets and what each graphics option does
+  audio_buses.gd              Master, Music, SFX (with limiter), Engine, UI and Voice buses
+  gamepad_rumble.gd, units.gd   Vibration; speeds and distances in the player's units
+  shader_warmup.gd            Behind the loading screen: 1-shot GPU nebula/planet bakes + pipeline precompilation
 scripts/ship/
   ship_stats.gd               ShipStats resource (one .tres per ship class)
   ship_command.gd             Pilot intent per physics step (player, AI or autopilot write it)
@@ -133,9 +149,11 @@ scripts/environment/
   space_dust.gd               Camera-wrapped dust streaks that show speed (invisible at rest)
   procedural_textures.gd      Runtime hull-panel and noise textures
 scripts/ui/                   HUD (hud.gd, hud_overlay.gd gauges, hud_contacts.gd markers, hud_panels.gd status and log), F1 help (help_overlay.gd), F2 perf (perf_overlay.gd)
+  ui_theme.gd                 Colours, fonts and the theme of every control
+  menus/                      Main menu, pause menu, settings, key bindings, saves, loading screen, dialogs, UI sounds
 scripts/debug/capture_director.gd   --capture autopilot + screenshots
 shaders/                      Sky, sky bake (galactic band, nebulae), stars, planet, atmosphere, dust, ray-marched exhaust plume, exhaust trail, RCS jets, glow sprite (+ shared noise include)
-tests/                        run_tests.gd (flight and combat tests), inspect_glb.gd (asset dump)
+tests/                        run_tests.gd (flight and combat tests), test_menus.gd (settings and menus), inspect_glb.gd (asset dump)
 ```
 
 ## Ship asset contract
@@ -169,7 +187,7 @@ from inside the cockpit).
   (`star_field.gd`, one draw call) of Gaussian points about 2 px wide at any resolution, so they do not flicker
   when the camera turns. The map's alpha channel holds the dust, which dims the stars behind it. Colors and
   shapes are in `nebula_bake.gdshader`. Viewport debanding hides 8-bit steps in the dark gradients.
-- **Quality presets (`F3` / `--quality=`):** `High` (default: MSAA 4×, 4096 4-split soft shadows, 6-level
+- **Quality presets (`F3`, settings, `--quality=`):** `High` (default: MSAA 4×, 4096 4-split soft shadows, 6-level
   bicubic glow, 12 km asteroid belt), `Medium` (MSAA 2× + FXAA, 2048 shadows, 4-level linear glow, 10 km),
   `Low` (FXAA, 1024 2-split shadows, 3-level linear glow, 7.5 km).
 - **Many ships:** NPC ships share one merged mesh per class (5 to 8 draw calls, a corvette with live turrets
@@ -188,6 +206,19 @@ from inside the cockpit).
 - To make something shootable, give its physics body a `Health` child. To make it trackable, also add
   it to the `targets` group (it must be a `RigidBody3D`).
 - The decorative far belt has no collision, so rounds pass through those rocks.
+
+## Settings and menus notes
+
+- **A new setting** is one entry in `Settings._build_table()` plus the code that uses it. `SettingsBinder` is the place for
+  anything in the 3D scene. `test_menus.gd` fails while a visible setting has no probe that shows its effect. Mark a setting
+  `hidden` until something reads it.
+- React to changes with `Settings.value_changed.connect(func(key, value): ...)`.
+- After replacing the sky, asteroid field or ship of the running scene, set the new object on the scene's
+  `SettingsBinder` and call `refresh()`.
+- Key names in texts come from `GameInput.action_text(action)`, speeds and distances from `Units`, colours that carry a
+  meaning from `UiTheme` (they follow the colour vision setting).
+- Hover and click sounds are attached to every button and slider by `UiRuntime`. They and the menu music are synthesised by
+  `../art/audio/make_ui_sfx.py`.
 
 ## Adding a ship
 

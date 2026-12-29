@@ -83,6 +83,13 @@ func _listen_to(ship: ShipController) -> void:
 			overlay.toast("FULL STOP"))
 
 
+## scale_factor: size of the instruments, 1 = designed size. opacity: 0..1.
+func set_look(scale_factor: float, opacity: float) -> void:
+	for part: Control in [overlay, contacts, panels]:
+		part.set(&"scale_factor", scale_factor)
+		part.modulate.a = opacity
+
+
 func set_help_visible(show: bool) -> void:
 	help.visible = show
 

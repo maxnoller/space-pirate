@@ -8,14 +8,12 @@ const LOG_LINES := 5
 const LOG_TIME := 10.0
 const TITLE_TIME := 4.5
 const SHIELD := Color(0.45, 0.72, 1.0, 0.95)
-const CATEGORY_COLORS := {
-	&"combat": Color(1.0, 0.5, 0.4), &"trade": Color(0.95, 0.8, 0.45), &"company": Color(0.45, 0.9, 1.0),
-	&"mission": Color(0.55, 1.0, 0.7), &"info": Color(0.75, 0.85, 0.9),
-}
 
 var session: PlayerSession
 var view: SectorView
 var tracker: TargetTracker
+## Size of the instruments, 1 = designed size (gameplay/hud_scale).
+var scale_factor := 1.0
 var sim: GalaxySim
 
 var _wait := 0.0
@@ -50,12 +48,25 @@ func setup(galaxy: GalaxySim) -> void:
 func add_message(category: StringName, text: String) -> void:
 	_log_text.append(text)
 	_log_time.append(_time)
-	_log_color.append(CATEGORY_COLORS.get(category, CATEGORY_COLORS[&"info"]))
+	_log_color.append(_category_color(category))
 	while _log_text.size() > LOG_LINES:
 		_log_text.remove_at(0)
 		_log_time.remove_at(0)
 		_log_color.remove_at(0)
 	queue_redraw()
+
+
+static func _category_color(category: StringName) -> Color:
+	match category:
+		&"combat":
+			return HudOverlay.COLOR_HOSTILE
+		&"trade":
+			return HudOverlay.COLOR_WARN
+		&"mission":
+			return HudOverlay.COLOR_GOOD
+		&"company":
+			return HudOverlay.COLOR_MAIN
+	return HudOverlay.COLOR_NEUTRAL
 
 
 ## Large sector name for a moment, on arrival.
@@ -71,7 +82,7 @@ func show_death(killer: String) -> void:
 
 
 func flash() -> void:
-	_flash = 1.0
+	_flash = Settings.flash_scale
 	queue_redraw()
 
 
@@ -91,7 +102,7 @@ func _draw() -> void:
 	var vp := get_viewport_rect().size
 	if session == null or session.ship == null or view.sector == null or vp.y < 120.0:
 		return
-	var ui := vp.y / 1080.0
+	var ui := vp.y / 1080.0 * scale_factor
 	var font := ThemeDB.fallback_font
 	_draw_place(font, ui)
 	_draw_log(font, vp, ui)
@@ -104,7 +115,8 @@ func _draw() -> void:
 		return
 	if session.dock_state == PlayerSession.Dock.DOCKED:
 		if not session.is_screen_open():
-			var hint := "F  LAUNCH     ENTER  STATION"
+			var hint := "%s  LAUNCH     %s  STATION" % [GameInput.action_text(GameInput.DOCK).to_upper(),
+				GameInput.describe("pad:%d" % JOY_BUTTON_A).to_upper() if UiRuntime.using_gamepad else "ENTER"]
 			_text(font, Vector2(vp.x * 0.5, vp.y * 0.9), "DOCKED AT " + session.dock_station.station.name.to_upper(), int(20 * ui), HudOverlay.COLOR_GOOD, 0)
 			_text(font, Vector2(vp.x * 0.5, vp.y * 0.9 + 24 * ui), hint, int(15 * ui), HudOverlay.COLOR_MAIN, 0)
 		return
@@ -208,7 +220,7 @@ func _draw_target(font: Font, vp: Vector2, ui: float) -> void:
 		_bar(Rect2(at, size), (health as ShipHealth).get_shield_fraction(), SHIELD)
 		at.y += 9 * ui
 	_bar(Rect2(at, size), health.get_fraction(), color)
-	_text(font, Vector2(x, at.y + 24 * ui), HudOverlay.format_distance(body.global_position.distance_to(session.ship.global_position)),
+	_text(font, Vector2(x, at.y + 24 * ui), Units.distance(body.global_position.distance_to(session.ship.global_position)),
 		int(14 * ui), UiTheme.TEXT_DIM, 1)
 
 
