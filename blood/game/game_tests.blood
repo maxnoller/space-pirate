@@ -133,3 +133,25 @@ test "sparks and flashes burn out" {
     for _ in 0..40 { e.burn(math.Vec3.ZERO, math.Vec3.Y, 1.0) }
     assert e.burns.len() == MOST_BURNS
 }
+
+test "distances and money read well" {
+    assert distance_text(849.6) == "850 m"
+    assert distance_text(12449.0) == "12.4 km"
+    assert credits_text(25000) == "25,000 Cr"
+    assert credits_text(-1002030) == "-1,002,030 Cr"
+    assert credits_text(7) == "7 Cr"
+}
+
+test "the scripted ship docks by itself" {
+    provide { std.sys.Host } {
+        let f = started()?
+        let (i, keys) = (engine.Input {}, default_actions())
+        f.stage("docked")
+        for k in 0..3600 {
+            let hands = f.act("docked", k.to_f64() / 60.0)
+            f.step(i, mut keys, false, 1.0 / 60.0, .Some(hands))
+            if f.session.player.docking is .Docked { .. } { break }
+        }
+        assert f.session.player.docking is .Docked { .. }
+    }
+}

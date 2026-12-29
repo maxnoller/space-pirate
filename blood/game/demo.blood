@@ -1,0 +1,74 @@
+/// Short scripted flights for pictures and tests: `--scene NAME`. Each is the same every time.
+namespace game
+
+/// Puts the player's ship somewhere, `away` from `at`, looking at it.
+priv fn Flight.put(mut f: Flight, at: math.Vec3, away: math.Vec3) {
+    let .Some(i) = f.session.world.find(f.session.player.ship) else { return }
+    let from = at.add(away)
+    f.session.world.place(i, from, core.look_rotation(away.neg(), math.Vec3.Y), math.Vec3.ZERO)
+    f.session.player.position = from
+    f.sit_down()
+}
+
+/// Before the first step.
+pub fn Flight.stage(mut f: Flight, scene: str) {
+    match scene {
+        "range" => { f.session.player.assist = .High; f.put(TRAINING, math.Vec3.new(60.0, 40.0, 420.0)) }
+        // Free space above the sector.
+        "travel" => f.put(math.Vec3.new(0.0, 9000.0, 0.0), math.Vec3.new(0.0, 0.0, 8000.0))
+        "station" | "dock" | "docked" => {
+            if f.session.world.stations.is_empty() { return }
+            let s = f.session.world.stations[0]
+            f.put(s.position, math.Vec3.new(0.5, 0.35, 0.8).scale(s.radius.to_f32() * 1.5 + 200.0))
+        }
+        "death" => {
+            if f.session.world.stations.is_empty() { return }
+            let s = f.session.world.stations[0]
+            let away = math.Vec3.new(0.0, 0.1, 1.0).scale(s.radius.to_f32() + 250.0)
+            f.put(s.position, away)
+            if f.session.world.find(f.session.player.ship) is .Some(i) {
+                f.session.world.crafts[i].health.hull = 5.0
+                f.session.world.crafts[i].health.shield = 0.0
+                f.session.world.crafts[i].ship.velocity = core.normalized(away).scale(-250.0)
+            }
+        }
+        "gate" | "jump" => {
+            if f.session.world.gates.is_empty() { return }
+            let g = f.session.world.gates[0]
+            // On the side that ships come from.
+            f.put(g.pose.position, core.normalized(g.pose.position).neg().scale(620.0))
+        }
+        _ => {}
+    }
+}
+
+/// What the hands do at a time, and the keys that are pressed.
+pub fn Flight.act(mut f: Flight, scene: str, time: f64) -> session.Hands {
+    let first = f.steps.count == 0
+    match scene {
+        "range" => session.Hands { fire: time > 0.5, fire_cannon: time > 1.0 && time < 2.6 }
+        "dock" | "docked" => {
+            if first { f.session.press_dock() }
+            if scene == "docked" && f.session.player.autopilot is .None && f.session.player.docking is .Granted { .. } { f.session.press_dock() }
+            session.Hands {}
+        }
+        "station" => session.Hands {}
+        "gate" | "jump" => session.Hands { command: flight.Command { translation: math.Vec3.Z, boost: true } }
+        "travel" => {
+            if first { f.session.toggle_travel() }
+            session.Hands {}
+        }
+        "death" => session.Hands { command: flight.Command { translation: math.Vec3.Z, boost: true } }
+        _ => demo_hands(time)
+    }
+}
+
+/// Thrusts, turns, boosts, shoots.
+priv fn demo_hands(time: f64) -> session.Hands {
+    let turning = time > 1.5
+    session.Hands { command: flight.Command {
+        translation: math.Vec3.new(0.0, 0.0, 1.0),
+        rotation: if turning { math.Vec3.new(0.25, 0.3, 0.2) } else { math.Vec3.ZERO },
+        boost: time > 3.0,
+    }, fire: time > 2.0, fire_cannon: time > 1.0 && time < 3.5 }
+}
