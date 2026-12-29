@@ -335,6 +335,22 @@ priv fn find_ward(mut g: Galaxy, ship: u64) -> Option<u32> {
     if all.is_empty() { .None } else { .Some(all[g.rng.index(all.len())]) }
 }
 
+/// To a friendly station in another sector. Without this a beaten hunter in a sector that has none would flee through
+/// the gate, come back for its prey, and flee again, for ever. False if it is docked, or nobody lets it in.
+priv fn seek_shelter(mut g: Galaxy, ship: u64) -> bool {
+    if g.ships[ship].docked is .Some(_) { return false }
+    let owner = g.ships[ship].owner
+    // Those with the fewest jumps come first.
+    for sector in g.tables.routes.reach[g.ships[ship].sector].clone() {
+        for station in g.sectors[sector].stations.clone() {
+            if shoots_at(g, owner, g.stations[station].owner) || !g.stations[station].is_built() { continue }
+            let _ = go_dock(mut g, ship, station)
+            return true
+        }
+    }
+    false
+}
+
 /// Follows one ship wherever it goes.
 priv fn hunt(mut g: Galaxy, ship: u64, target_id: u32) {
     let target = g.slot(target_id) ?? ship
@@ -342,7 +358,7 @@ priv fn hunt(mut g: Galaxy, ship: u64, target_id: u32) {
         finish_order(mut g, ship)
         return
     }
-    if wants_out(g.ships[ship]) && go_repair(mut g, ship) { return }
+    if wants_out(g.ships[ship]) && (go_repair(mut g, ship) || seek_shelter(mut g, ship)) { return }
     if !go_to_sector(mut g, ship, g.ships[target].sector) { return }
     let place = g.ships[target].position
     if g.ships[target].docked is .None {

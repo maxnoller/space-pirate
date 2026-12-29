@@ -143,9 +143,33 @@ struct StepClock {
     counts: Vec<u64> = Vec.filled(24, 0)
     /// The longest, with what was going on.
     slowest: Vec<(u64, str)> = []
+    /// The same for whole seconds: what is slow for longer than other programs can disturb.
+    second: u64 = 0
+    slowest_seconds: Vec<(u64, str)> = []
 }
 
 priv const SLOWEST: u64 = 8
+
+/// Adds to a list of the longest times.
+priv fn note(mut list: Vec<(u64, str)>, nanos: u64, what: str) {
+    list.push((nanos, what.clone()))
+    list.sort_by { (a, b) -> std.Ordering => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } }
+    list.truncate(SLOWEST)
+}
+
+priv fn is_among(list: [(u64, str)], nanos: u64) -> bool { list.len() < SLOWEST || nanos > list[SLOWEST - 1].0 }
+
+priv fn lines_of(list: [(u64, str)]) -> str {
+    let lines = ["    ${time / 1000} us: $what" for (time, what) in list]
+    std.text.join(lines, "\n")
+}
+
+/// What there is to do for a step.
+priv fn scene_of(s: session.Session, p: Player) -> str {
+    let w = s.world
+    let bodies = "${w.crafts.len()} crafts, ${w.rounds.len()} rounds, ${w.rocks.len()} rocks, ${w.lumps.len()} lumps, ${w.events.len()} events"
+    "$bodies, ${p.describe(s)}"
+}
 
 /// Another pass through the game. Only the last one is reported.
 fn StepClock.start(mut c: StepClock, is_last: bool) {
@@ -166,12 +190,14 @@ fn StepClock.add(mut c: StepClock, measured: u64, bytes: u64, s: session.Session
     c.counts[k] += 1
     // Another sector is loaded behind a dark screen.
     if s.news.any({ x => x is .SectorEntered(_) }) { return }
-    if c.slowest.len() == SLOWEST && nanos <= c.slowest[SLOWEST - 1].0 { return }
-    let w = s.world
-    let scene = "${w.crafts.len()} crafts, ${w.rounds.len()} rounds, ${w.rocks.len()} rocks, ${w.lumps.len()} lumps, ${w.events.len()} events, took ${bytes / 1000} kB"
-    c.slowest.push((micros * 1000, "$scene, ${p.describe(s)}"))
-    c.slowest.sort_by { (a, b) -> std.Ordering => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } }
-    c.slowest.truncate(SLOWEST)
+    // One step that something else held up does not make a slow second.
+    c.second += std.num.min(nanos, 4_000_000)
+    if c.step % 60 == 0 {
+        let mean = c.second / 60
+        c.second = 0
+        if is_among(c.slowest_seconds, mean) { note(mut c.slowest_seconds, mean, scene_of(s, p)) }
+    }
+    if is_among(c.slowest, nanos) { note(mut c.slowest, nanos, "took ${bytes / 1000} kB, ${scene_of(s, p)}") }
 }
 
 fn StepClock.text(c: StepClock) -> str {
@@ -180,8 +206,6 @@ fn StepClock.text(c: StepClock) -> str {
     for n in c.counts { all += n }
     let parts: Vec<str> = []
     for k in 0..c.counts.len() { if c.counts[k] > 0 { parts.push("${c.counts[k]} below ${1u64 << (k + 1)}") } }
-    let slow = ["    ${time / 1000} us: $what" for (time, what) in c.slowest]
     let shares = std.text.join(parts, ", ")
-    let longest = std.text.join(slow, "\n")
-    "average ${c.total / all / 1000} us; steps by microseconds: $shares\n$longest"
+    "average ${c.total / all / 1000} us; steps by microseconds: $shares\n${lines_of(c.slowest)}\n  the slowest seconds, on average for a step:\n${lines_of(c.slowest_seconds)}"
 }
