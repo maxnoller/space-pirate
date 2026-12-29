@@ -11,10 +11,23 @@ pub struct World {
     pub stations: Vec<Station> = []
     pub gates: Vec<Gate> = []
     pub rounds: Vec<Round> = []
+    /// Rocks that can be touched. A place in the list is good only until one goes; keep the id.
+    pub rocks: Vec<Rock> = []
+    /// Loose bits of rock.
+    pub lumps: Vec<Lump> = []
+    /// Ore that floats about.
+    pub ore: Vec<Ore> = []
+    pub belt: Belt = Belt {}
     /// What happened, for whoever runs the world to read and clear.
     pub events: Vec<Event> = []
     pub rng: core.Rng
-    priv solids: Solids
+    solids: Solids
+    /// Of rocks and lumps.
+    next_id: u32 = 1
+    tasks: Vec<Task> = []
+    next_task: u64 = 0
+    /// Ore that came loose but does not fill a unit yet, by ware.
+    bank: Vec<f64>
 }
 
 pub enum Event {
@@ -27,6 +40,7 @@ pub enum Event {
     Hit { target: collide.Of, by: Option<u32>, harm: combat.Harm, amount: f64 }
     /// A miner's drill bites into a rock.
     Drill { ship: u32, point: math.Vec3, normal: math.Vec3 }
+    Rock(RockEvent)
 }
 
 pub struct Impact {
@@ -46,33 +60,39 @@ pub struct Impact {
 }
 
 /// The numbers of the shapes in the space.
-priv struct Solids {
+struct Solids {
     /// `ships[class.tag()]`
     ships: Vec<u32> = []
     /// As in the library: the fixed part, then the wheels.
     stations: Vec<Vec<u32>> = []
     gate: u32
     drone: u32
+    lumps: Vec<u32> = []
 }
 
 /// An empty sector.
 pub fn World.new(move library: shapes.Library, seed: i64) -> World {
     let space = collide.Space.new()
-    let solids = Solids {
-        gate: space.add_solid(library.gate.solid.clone())
-        drone: space.add_solid(collide.Solid.new([collide.Hull.ball(DRONE_RADIUS)]))
+    let drone = collide.Solid.new([collide.Hull.ball(DRONE_RADIUS)])
+    drone.cover()
+    let solids = Solids { gate: space.add_solid(library.gate.solid.clone()), drone: space.add_solid(drone) }
+    for ship in library.ships {
+        let solid = ship.solid.clone()
+        solid.cover()
+        solids.ships.push(space.add_solid(solid))
     }
-    for ship in library.ships { solids.ships.push(space.add_solid(ship.solid.clone())) }
+    for i in 0..LUMP_SHAPES { solids.lumps.push(space.add_solid(collide.Solid.from_rock(rock.Volume.lump(i.to_i64() + 1, 18), 24))) }
     for station in library.stations {
         let parts: Vec<u32> = [space.add_solid(station.solid.clone())]
         for wheel in station.wheels { if wheel.solid is .Some(solid) { parts.push(space.add_solid(solid.clone())) } }
         solids.stations.push(parts)
     }
-    World { shapes: library, space, rng: core.Rng.new(seed), solids }
+    World { shapes: library, space, rng: core.Rng.new(seed), solids, bank: Vec.filled(data.WARES.len(), 0.0) }
 }
 
 /// Takes everything away, for another sector.
 pub fn World.clear(mut w: World) {
+    clear_belt(mut w)
     w.space.clear()
     w.crafts.clear()
     w.drones.clear()
@@ -94,6 +114,7 @@ pub fn World.act(mut w: World, dt: f64) {
     for i in 0..w.drones.len() { guide_drone(mut w, i, dt) }
     for i in 0..w.crafts.len() { if w.crafts[i].tracker is .Some(_) { track(mut w, i) } }
     fly(mut w, dt)
+    run_rocks(mut w, dt)
     w.travel(dt)
 }
 
@@ -109,6 +130,8 @@ priv fn World.travel(mut w: World, dt: f64) {
         w.space.bodies[drone.body].velocity = drone.velocity.scale(1.0 - DRAG * time)
         w.space.bodies[drone.body].spin = drone.spin.scale(1.0 - SPIN_DRAG * time)
     }
+    for r in w.rocks { slow(mut w.space.bodies[r.body], ROCK_DRAG * time, ROCK_SPIN_DRAG * time) }
+    for lump in w.lumps { slow(mut w.space.bodies[lump.body], LUMP_DRAG * time, LUMP_DRAG * time) }
     w.space.step(dt)
     let told: Vec<flight.Event> = []
     for craft in mut w.crafts {
@@ -127,4 +150,9 @@ priv fn World.travel(mut w: World, dt: f64) {
         drone.spin = body.spin
     }
     for event in told { w.events.push(.Ship(event)) }
+}
+
+priv fn slow(mut b: collide.Body, drag: f32, spin_drag: f32) {
+    b.velocity = b.velocity.scale(1.0 - drag)
+    b.spin = b.spin.scale(1.0 - spin_drag)
 }

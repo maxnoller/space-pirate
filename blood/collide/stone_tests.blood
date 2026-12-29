@@ -45,7 +45,7 @@ priv fn Space.depth(s: Space, a: u32, b: u32) -> f32 {
 test "a ray meets a rock where the rock's own ray says" {
     let s = with_rock()
     let b = s.bodies[0]
-    let .Some(stone) = s.solids[b.solid].stone.clone() else { assert false; return }
+    let stone = s.solids[b.solid].stone.clone()
     let rng = core.Rng.new(1)
     let met: u64 = 0
     for _ in 0..500 {

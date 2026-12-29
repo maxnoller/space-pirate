@@ -1,0 +1,120 @@
+/// Work that takes longer than a step has: making the shapes of rocks and cutting them into pieces. Whoever runs
+/// the world may do it beside the steps, on other threads: `next_job`, `Job.run`, `finish`. What nobody has taken
+/// when it is needed the world does itself, and that step then takes some 100 ms.
+namespace world
+
+pub struct Job {
+    id: u64
+    work: Work
+}
+
+/// What came out of a job.
+pub struct Answer {
+    id: u64
+    solids: Vec<collide.Solid>
+}
+
+priv enum Work {
+    Bake(Kind)
+    /// `scale` in metres, for how fine the pieces have to be.
+    Break { stone: rock.Volume, cracks: rock.Cracks, scale: f64 }
+}
+
+/// Somebody waits for this.
+struct Task {
+    id: u64
+    what: Errand
+    /// Seconds until the answer is used, or needed.
+    left: f64
+    is_taken: bool = false
+    answer: Option<Answer> = .None
+}
+
+@derive(Copy, Eq)
+enum Errand {
+    Bake(Kind)
+    /// The rock with this id.
+    Break(u32)
+}
+
+fn World.add_task(mut w: World, what: Errand, left: f64) {
+    w.next_task += 1
+    w.tasks.push(Task { id: w.next_task, what, left })
+}
+
+/// Work to be done, if there is any. Everything it needs is in it.
+pub fn World.next_job(mut w: World) -> Option<Job> {
+    let .Some(i) = w.tasks.find_index({ t => !t.is_taken }) else { return .None }
+    w.tasks[i].is_taken = true
+    .Some(Job { id: w.tasks[i].id, work: w.work_for(w.tasks[i].what) })
+}
+
+priv fn World.work_for(w: World, what: Errand) -> Work {
+    match what {
+        .Bake(kind) => .Bake(kind)
+        .Break(id) => {
+            let i = w.rock(id) ?? 0
+            let body = w.space.bodies[w.rocks[i].body]
+            .Break { stone: w.space.solids[body.solid].stone.clone(), cracks: w.rocks[i].cracks.clone(), scale: body.scale.to_f64() }
+        }
+    }
+}
+
+/// Needs nothing but the job itself.
+pub fn Job.run(j: Job) -> Answer {
+    match j.work {
+        .Bake(kind) => {
+            let stone = rock.Volume.new(rock.Outline.new(kind.seed), kind.cells)
+            Answer { id: j.id, solids: [collide.Solid.from_rock(stone, DOTS)] }
+        }
+        .Break { stone, cracks, scale } => {
+            let count = cracks.sites.len()
+            // Small pieces get a finer grid, so that they can be dug into again.
+            let cells = (stone.solid / count.to_f64() * 1.9).pow(1.0 / 3.0)
+            let solids: Vec<collide.Solid> = []
+            for i in 0..count {
+                if stone.piece(cracks, i, if cells < 21.0 { 2 } else { 1 }) is .Some(piece) {
+                    if piece.radius() * scale >= 0.3 { solids.push(collide.Solid.from_rock(piece, DOTS)) }
+                }
+            }
+            Answer { id: j.id, solids }
+        }
+    }
+}
+
+/// Brings the answer to a job back. It is no longer needed if its rock is gone.
+pub fn World.finish(mut w: World, move answer: Answer) {
+    if w.tasks.find_index({ t => t.id == answer.id }) is .Some(i) { w.tasks[i].answer = .Some(answer) }
+}
+
+/// Uses the answers that are there. At most one that is missing is worked out here and now.
+fn World.settle_tasks(mut w: World, dt: f64) {
+    for task in mut w.tasks { task.left -= dt }
+    let has_worked = false
+    let i: u64 = 0
+    while i < w.tasks.len() {
+        let what = w.tasks[i].what
+        let is_answered = w.tasks[i].answer is .Some(_)
+        let is_due = w.tasks[i].left <= 0.0
+        // Shapes are used as soon as they are there. What somebody else works on is waited for.
+        if !(is_answered && (is_due || what is .Bake(_)) || is_due && !w.tasks[i].is_taken && !has_worked) {
+            i += 1
+            continue
+        }
+        let answer = std.mem.replace(mut w.tasks[i].answer, .None)
+        if answer is .None {
+            answer = .Some(Job { id: 0, work: w.work_for(what) }.run())
+            has_worked = true
+        }
+        let _ = w.tasks.try_remove(i)
+        let .Some(done) = answer else { continue }
+        w.use_answer(what, done.solids)
+    }
+}
+
+priv fn World.use_answer(mut w: World, what: Errand, move solids: Vec<collide.Solid>) {
+    match what {
+        .Bake(kind) => { for solid in move solids { w.add_kind(kind, solid) } }
+        .Break(id) => { if w.rock(id) is .Some(i) { w.come_apart(i, solids) } }
+    }
+}

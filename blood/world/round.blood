@@ -81,13 +81,18 @@ priv fn World.strike(mut w: World, round: Round, hit: collide.Hit) {
             push_drone(mut w.drones[i], mut w.space.bodies[hit.body], impulse, hit.point)
             velocity = w.drones[i].velocity
         }
-        .Station(_) | .Gate(_) | .Rock(_) => {}
+        .Rock(_) | .Lump(_) => velocity = w.space.bodies[hit.body].velocity_at(hit.point)
+        .Station(_) | .Gate(_) => {}
     }
     let normal = if hit.normal.length_sq() > 0.5 { hit.normal } else { round.way.neg() }
     w.events.push(.Impact(Impact {
         weapon: round.weapon, by: round.by, way: round.way, point: hit.point, on: .Some(hit.of), power, normal, velocity, shielded
     }))
-    w.harm(hit.of, info.damage * power, round.by)
+    match hit.of {
+        .Rock(id) => { if w.rock(id) is .Some(i) { strike_rock(mut w, i, round, hit) } }
+        .Lump(id) => { if w.lumps.find_index({ l => l.id == id }) is .Some(i) { strike_lump(mut w, i, round, hit) } }
+        _ => w.harm(hit.of, info.damage * power, round.by)
+    }
     if info.blast is .Some(blast) { w.splash(hit.point, blast.radius, info.damage * power, round.by, .Some(hit.of)) }
 }
 
@@ -138,7 +143,7 @@ priv fn World.harm(mut w: World, target: collide.Of, amount: f64, by: u32) {
             }
         }
         .Drone(i) => harm = hurt_drone(mut w, i, amount)
-        .Station(_) | .Gate(_) | .Rock(_) => {}
+        .Station(_) | .Gate(_) | .Rock(_) | .Lump(_) => {}
     }
     w.events.push(.Hit { target, by: if shooter is .Some(_) { .Some(by) } else { .None }, amount, harm })
 }

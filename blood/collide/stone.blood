@@ -4,8 +4,7 @@ namespace collide
 /// The shape of a rock in its own space. `dots`: how many points it feels with; none if it never moves.
 pub fn Solid.from_rock(move stone: rock.Volume, dots: u64) -> Solid {
     let center = stone.centroid
-    let out = Solid { center, radius: stone.reach(center).to_f32(), center_of_mass: center }
-    out.stone = .Some(stone)
+    let out = Solid { center, radius: stone.reach(center).to_f32(), center_of_mass: center, stone }
     out.feel_with(dots)
     out
 }
@@ -13,21 +12,17 @@ pub fn Solid.from_rock(move stone: rock.Volume, dots: u64) -> Solid {
 /// Spreads so many points over a rock.
 priv fn Solid.feel_with(mut s: Solid, dots: u64) {
     s.dots.clear()
-    let .Some(stone) = s.stone else { return }
     for i in 0..dots {
         let out = rock.spread(i, dots)
         let far = (s.radius * 1.1).to_f64()
         let from = s.center.add(out.scale(far.to_f32()))
-        if stone.ray(from, out.neg(), far) is .Some(t) { s.dots.push(from.sub(out.scale(t.to_f32()))) }
+        if s.stone.ray(from, out.neg(), far) is .Some(t) { s.dots.push(from.sub(out.scale(t.to_f32()))) }
     }
 }
 
 /// Digs into the rock of a solid that only one body has.
 pub fn Space.dig(mut s: Space, solid: u32, craters: [rock.Crater], seed: i64) -> rock.Dug {
-    let none = rock.Dug { low: rock.Spot.all(0), high: rock.Spot.all(-1), removed: 0.0 }
-    let .Some(stone) = std.mem.replace(mut s.solids[solid].stone, .None) else { return none }
-    let dug = stone.dig(craters, seed)
-    s.solids[solid].stone = .Some(stone)
+    let dug = s.solids[solid].stone.dig(craters, seed)
     if dug.removed > 0.0 { s.solids[solid].feel_with(s.solids[solid].dots.len()) }
     dug
 }
@@ -132,11 +127,11 @@ priv fn Space.feel_one_way(s: Space, a: Body, b: Body, mut out: Vec<Contact>) {
 
 /// The way out for a point inside of the solid, and how far it is, in metres.
 priv fn Solid.sunk(s: Solid, p: math.Vec3, scale: f32) -> Option<(math.Vec3, f32)> {
-    if s.stone is .Some(stone) {
+    if s.is_rock() {
         let q = core.divide(p, scale)
-        let distance = stone.sample(q)
+        let distance = s.stone.sample(q)
         if distance >= 0.0 { return .None }
-        return .Some((stone.normal(q), (-distance * stone.cell).to_f32() * scale))
+        return .Some((s.stone.normal(q), (-distance * s.stone.cell).to_f32() * scale))
     }
     let ball = Way.new(p, math.Vec3.ZERO, 0.0)
     let best: Option<(math.Vec3, f32)> = .None
