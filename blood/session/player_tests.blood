@@ -147,6 +147,23 @@ test "an order from the map flies the ship to another sector" {
     }
 }
 
+test "the ship carries out one order after the other, also short ones" {
+    provide { std.sys.Host } {
+        let s = open(1500.0, 3000.0, 2500.0)?
+        let places = [at(1500.0, 3000.0, 3400.0), at(2500.0, 3000.0, 3400.0), at(2500.0, 3000.0, 6000.0)]
+        s.galaxy.set_orders(s.player.ship, [.Move { sector: p.sector, position: p.position } for p in places])?
+        for k in 0..places.len() {
+            assert run_until(mut s, 90.0, { now => says(now, "ARRIVED") }) is .Some(_)
+            assert core.distance(s.player.position, places[k].position) < 200.0
+            assert (s.player.autopilot is .Some(_)) == (k < places.len() - 1)
+            if ship_of(s, s.player.ship) is .Some(ship) { assert ship.orders.len() == places.len() - 1 - k }
+            s.news = []
+        }
+        run_for(mut s, 5.0)
+        assert s.world.crafts[own(s)].ship.speed() < 1.0
+    }
+}
+
 test "the autopilot flies without the player's flight assist" {
     provide { std.sys.Host } {
         let s = open(1500.0, 0.0, 2500.0)?

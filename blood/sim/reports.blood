@@ -44,5 +44,11 @@ pub fn Galaxy.report_collected(mut g: Galaxy, id: u32, ware: data.Ware, units: i
     taken
 }
 
-/// The ship reached the goal of its current task.
-pub fn Galaxy.report_task_done(mut g: Galaxy, id: u32) { if g.slot(id) is .Some(ship) { task_done(mut g, ship) } }
+/// The ship reached the goal of its current task. Whether the player's own ship is at the place it was sent to, only
+/// its autopilot can say.
+pub fn Galaxy.report_task_done(mut g: Galaxy, id: u32) {
+    let .Some(ship) = g.slot(id) else { return }
+    let orders = g.ships[ship].orders
+    let is_sent = is_player(g, ship) && g.ships[ship].in_world && !orders.is_empty() && orders[0] is .Move { .. }
+    if is_sent && g.ships[ship].task is .Goto { .. } { finish_order(mut g, ship) } else { task_done(mut g, ship) }
+}

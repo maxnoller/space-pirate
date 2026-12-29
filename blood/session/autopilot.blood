@@ -125,7 +125,7 @@ priv fn start_autopilot(mut s: Session) {
     let label = d.label.upper()
     engage_autopilot(mut s)
     order_own_ship(mut s, [order])
-    notice(mut s, "AUTOPILOT: $label")
+    notice(mut s, if label == "" { "AUTOPILOT ON" } else { "AUTOPILOT: $label" })
 }
 
 priv fn engage_autopilot(mut s: Session) {
@@ -171,10 +171,7 @@ priv fn follow_orders(mut s: Session) {
     if s.player.is_dead { return }
     let .Some(slot) = s.galaxy.slot(s.player.ship) else { return }
     if s.galaxy.ships[slot].orders.is_empty() {
-        if s.player.autopilot is .Some(_) {
-            s.player.autopilot = .None
-            if own_craft(s) is .Some(i) { s.world.stop_travel(i, flight.Brake {}) }
-        }
+        stop_autopilot(mut s, "AUTOPILOT OFF")
         return
     }
     s.player.destination = match s.galaxy.ships[slot].orders[0] {
@@ -220,9 +217,11 @@ priv fn run_autopilot(mut s: Session, i: u64, has_hands: bool, dt: f64) {
                 // Without flight assist the ship would drift on.
                 if !s.world.crafts[at].ship.flight_assist { stop_dead(mut s, at) }
             }
-            s.galaxy.report_task_done(s.player.ship)
-            order_own_ship(mut s, [])
             notice(mut s, "ARRIVED")
+            s.galaxy.report_task_done(s.player.ship)
+            // The next order starts the autopilot again.
+            heed(mut s)
+            if s.player.autopilot is .None { order_own_ship(mut s, []) }
         }
         .Some(.Docked { station, port }) => begin_capture(mut s, station, port)
         // The gate itself is watched for every pilot, hand or automatic.
