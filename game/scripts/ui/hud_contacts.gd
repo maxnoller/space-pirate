@@ -276,8 +276,8 @@ func _draw_docking(cam: Camera3D, ui: float, font: Font) -> void:
 		draw_arc(cam.unproject_position(at), r, 0.0, TAU, 40, Color(col, 0.85 if i == 0 else 0.42 - i * 0.03), maxf(1.6 * ui, 1.0), true)
 	var closing := maxf(-ship.linear_velocity.dot(offset / maxf(distance, 0.01)), 0.0)
 	var limit := PlayerSession.CAPTURE_SPEED if distance < 250.0 else INF
-	var too_fast := closing > limit
-	var line := "PORT %d   %s" % [session.dock_index + 1, Units.distance(distance)]
+	var too_fast := closing > limit and session.autopilot == null
+	var line := "PORT %s   %s" % [session.dock_station.dock_names[session.dock_index], Units.distance(distance)]
 	var hint := "SLOW DOWN: MAX " + Units.speed(PlayerSession.CAPTURE_SPEED).to_upper() if too_fast \
 		else "AUTO DOCK ON" if session.autopilot != null else GameInput.action_text(GameInput.DOCK).to_upper() + "  AUTO DOCK     FLY INTO THE GREEN RING"
 	var pos := Vector2(vp.x * 0.5, vp.y * 0.76)

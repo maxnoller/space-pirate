@@ -348,7 +348,8 @@ static func station_cost(type: StringName) -> Dictionary:
 	for ware: StringName in materials:
 		deposit += int(materials[ware]) * int(GameData.WARES[ware].max)
 	var fee := int(def.get("fee", 0))
-	return {fee = fee, materials = materials, deposit = deposit, total = fee + deposit}
+	return {fee = fee, materials = materials, deposit = deposit, total = fee + deposit,
+		capital = SimEconomy.working_capital(type) if not def.is_empty() else 0}
 
 
 static func can_build_at(sim: GalaxySim, type: StringName, sector_id: int, pos: Vector3) -> String:

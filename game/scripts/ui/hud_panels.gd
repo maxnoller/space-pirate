@@ -138,11 +138,11 @@ func _draw_place(font: Font, ui: float) -> void:
 	var mission := session.current_mission()
 	if mission.is_empty():
 		return
-	_text(font, Vector2(x, y), String(mission.get("title", "Mission")), int(16 * ui), HudOverlay.COLOR_GOOD, -1)
+	_text(font, Vector2(x, y), String(mission.get("title", "Mission")), int(17 * ui), HudOverlay.COLOR_GOOD, -1)
 	draw_multiline_string_outline(font, Vector2(x, y + 19 * ui), _objective(mission), HORIZONTAL_ALIGNMENT_LEFT,
-		340 * ui, int(13 * ui), 3, 2, Color(HudOverlay.COLOR_SHADOW, 0.5))
+		380 * ui, int(15 * ui), 3, 2, HudOverlay.COLOR_SHADOW)
 	draw_multiline_string(font, Vector2(x, y + 19 * ui), _objective(mission), HORIZONTAL_ALIGNMENT_LEFT,
-		340 * ui, int(13 * ui), 3, UiTheme.TEXT_DIM)
+		380 * ui, int(15 * ui), 3, Color(UiTheme.TEXT, 0.88))
 
 
 ## What is left to do, in one line if the numbers say it, else the mission's own words.
@@ -182,15 +182,16 @@ func _draw_own_status(font: Font, vp: Vector2, ui: float) -> void:
 	var health := session.ship.health
 	var size := Vector2(250, 7) * ui
 	var x := vp.x * 0.5 - size.x * 0.5
-	var y := vp.y - 134.0 * ui
+	# In the cockpit the instrument panel fills the bottom of the picture.
+	var y := 86.0 * ui if session.camera_rig.mode == CameraRig.Mode.FIRST_PERSON else vp.y - 134.0 * ui
 	var hull := health.get_fraction()
 	var hull_color := HudOverlay.COLOR_HOSTILE if hull < 0.35 else HudOverlay.COLOR_WARN if hull < 0.65 else HudOverlay.COLOR_GOOD
 	_bar(Rect2(Vector2(x, y), size), health.get_shield_fraction(), SHIELD)
 	_bar(Rect2(Vector2(x, y + 12 * ui), size), hull, hull_color)
-	_text(font, Vector2(x - 10 * ui, y + 8 * ui), "SHIELD", int(12 * ui), Color(SHIELD, 0.8), 1)
-	_text(font, Vector2(x - 10 * ui, y + 21 * ui), "HULL", int(12 * ui), Color(hull_color, 0.8), 1)
-	_text(font, Vector2(x + size.x + 10 * ui, y + 8 * ui), "%d" % roundi(health.shield), int(12 * ui), Color(SHIELD, 0.8), -1)
-	_text(font, Vector2(x + size.x + 10 * ui, y + 21 * ui), "%d" % roundi(health.current), int(12 * ui), Color(hull_color, 0.8), -1)
+	_text(font, Vector2(x - 10 * ui, y + 8 * ui), "SHIELD", int(14 * ui), Color(SHIELD, 0.8), 1)
+	_text(font, Vector2(x - 10 * ui, y + 21 * ui), "HULL", int(14 * ui), Color(hull_color, 0.8), 1)
+	_text(font, Vector2(x + size.x + 10 * ui, y + 8 * ui), "%d" % roundi(health.shield), int(14 * ui), Color(SHIELD, 0.8), -1)
+	_text(font, Vector2(x + size.x + 10 * ui, y + 21 * ui), "%d" % roundi(health.current), int(14 * ui), Color(hull_color, 0.8), -1)
 	if _flash > 0.0:
 		draw_rect(Rect2(x - 3 * ui, y - 3 * ui, size.x + 6 * ui, 25 * ui), Color(1, 1, 1, _flash * 0.6), false, 1.5 * ui)
 
@@ -213,7 +214,7 @@ func _draw_target(font: Font, vp: Vector2, ui: float) -> void:
 		line = "%s   %s" % [String(state.def().name), GameData.FACTIONS[state.owner].name]
 	var color := HudOverlay.relation_color(TargetTracker.relation_of(body))
 	_text(font, Vector2(x, y), name_, int(20 * ui), color, 1)
-	_text(font, Vector2(x, y + 20 * ui), line, int(14 * ui), UiTheme.TEXT_DIM, 1)
+	_text(font, Vector2(x, y + 20 * ui), line, int(16 * ui), Color(UiTheme.TEXT, 0.85), 1)
 	var size := Vector2(200, 5) * ui
 	var at := Vector2(x - size.x, y + 30 * ui)
 	if health is ShipHealth:
@@ -221,7 +222,7 @@ func _draw_target(font: Font, vp: Vector2, ui: float) -> void:
 		at.y += 9 * ui
 	_bar(Rect2(at, size), health.get_fraction(), color)
 	_text(font, Vector2(x, at.y + 24 * ui), Units.distance(body.global_position.distance_to(session.ship.global_position)),
-		int(14 * ui), UiTheme.TEXT_DIM, 1)
+		int(16 * ui), Color(UiTheme.TEXT, 0.85), 1)
 
 
 func _bar(rect: Rect2, fraction: float, color: Color) -> void:
@@ -237,5 +238,5 @@ func _text(font: Font, pos: Vector2, text: String, size: int, color: Color, alig
 		width = 900.0
 		alignment = HORIZONTAL_ALIGNMENT_CENTER if align == 0 else HORIZONTAL_ALIGNMENT_RIGHT
 		pos.x -= width * (0.5 if align == 0 else 1.0)
-	draw_string_outline(font, pos, text, alignment, width, size, maxi(size / 6, 2), Color(HudOverlay.COLOR_SHADOW, color.a * 0.55))
+	draw_string_outline(font, pos, text, alignment, width, size, maxi(size / 6, 2), Color(HudOverlay.COLOR_SHADOW, color.a * 0.8))
 	draw_string(font, pos, text, alignment, width, size, color)

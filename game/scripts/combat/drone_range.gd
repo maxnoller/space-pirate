@@ -46,8 +46,9 @@ func set_active(active: bool) -> void:
 			remove_child(drone)
 
 
-func _exit_tree() -> void:
-	if is_queued_for_deletion() or get_parent() != null and get_parent().is_queued_for_deletion():
+## Drones taken out of the world have no parent that would free them.
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
 		for drone in drones:
-			if drone.get_parent() == null:
-				drone.queue_free()
+			if is_instance_valid(drone) and drone.get_parent() == null:
+				drone.free()

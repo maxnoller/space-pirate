@@ -61,11 +61,27 @@ func room(ware: StringName) -> int:
 	return int(float(capacity.get(ware, 0.0)) - float(stock.get(ware, 0.0)))
 
 
+## Credits it would spend on a ware now. A company station keeps a reserve once it has some of the ware, so that
+## it cannot put its last credit into ore and then lack the energy to smelt it.
+func funds_for(ware: StringName) -> int:
+	if owner != &"player" or not construction.is_empty() or float(stock.get(ware, 0.0)) < float(capacity[ware]) * 0.3:
+		return credits
+	return maxi(credits - budget / 3, 0)
+
+
 ## Price per unit right now: empty shelves pay the maximum, full ones the minimum.
 func price(ware: StringName) -> int:
 	var w: Dictionary = GameData.WARES[ware]
 	var fill := clampf(float(stock.get(ware, 0.0)) / float(capacity.get(ware, 1.0)), 0.0, 1.0)
 	return roundi(lerpf(w.max, w.min, fill))
+
+
+## Average price per unit when a ship buys (or sells) that many at once: a big load moves the price while
+## it is traded. For a few units this is price(). GalaxySim.buy() and sell() charge amount * this.
+func bulk_price(ware: StringName, amount: int, ship_buys: bool) -> int:
+	var w: Dictionary = GameData.WARES[ware]
+	var middle := float(stock.get(ware, 0.0)) + amount * (-0.5 if ship_buys else 0.5)
+	return roundi(lerpf(w.max, w.min, clampf(middle / float(capacity.get(ware, 1.0)), 0.0, 1.0)))
 
 
 func to_dict() -> Dictionary:

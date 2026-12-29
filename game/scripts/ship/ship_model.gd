@@ -200,12 +200,15 @@ func find_marker(marker_name: String) -> Node3D:
 	return visual_root.find_child(marker_name, true, false) as Node3D
 
 
-## Bounding box of all meshes, in this node's local space (= ship space).
+## Bounding box of all meshes, in this node's local space (= ship space). Effects that live in
+## world space (`top_level`, like the exhaust trail) are not part of the hull.
 func compute_local_aabb() -> AABB:
 	var inv := global_transform.affine_inverse()
 	var result := AABB()
 	var first := true
 	for mi in _mesh_instances(self):
+		if _is_detached(mi):
+			continue
 		var box: AABB = (inv * mi.global_transform) * mi.get_aabb()
 		if first:
 			result = box
@@ -286,6 +289,15 @@ func get_warmup_materials() -> Array[Material]:
 			if m != null and m not in mats:
 				mats.append(m)
 	return mats
+
+
+func _is_detached(node: Node3D) -> bool:
+	var at: Node = node
+	while at != null and at != self:
+		if at is Node3D and (at as Node3D).top_level:
+			return true
+		at = at.get_parent()
+	return false
 
 
 func _mesh_instances(node: Node) -> Array[MeshInstance3D]:

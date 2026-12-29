@@ -14,6 +14,8 @@ enum Dock { NONE, GRANTED, CAPTURE, DOCKED }
 
 const REQUEST_RANGE := 5000.0
 const CAPTURE_DISTANCE := 18.0
+## Speed left when the travel drive stops in front of an obstacle, m/s.
+const OBSTACLE_EXIT_SPEED := 40.0
 const CAPTURE_SPEED := 30.0
 const CAPTURE_TIME := 1.6
 const RESPAWN_DELAY := 4.5
@@ -36,6 +38,9 @@ var dock_index := -1
 ## Where the player wants to go: {sector, pos, station (-1 = none), ship (-1 = none), label}.
 ## Empty = nowhere.
 var nav: Dictionary = {}
+## Where we were heading before the automatic docking took over `nav`.
+var _nav_before_dock: Dictionary = {}
+var _auto_docking := false
 var autopilot: AiPilot
 var is_dead := false
 var is_jumping := false
@@ -106,6 +111,7 @@ func adopt(state: ShipState) -> void:
 		_settle_in_dock(false)
 	else:
 		ship.place(Transform3D(Basis(state.rot.normalized()), _free_spot(state.pos)), state.vel.limit_length(200.0))
+		ship.set_throttle(maxf(ship.get_forward_speed(), 0.0) / ship.stats.max_speed_forward)
 	_last_pos = ship.global_position
 	camera_rig.reset_chase()
 	flight_input.virtual_stick = Vector2.ZERO
@@ -259,12 +265,19 @@ func toggle_autopilot() -> void:
 	start_autopilot()
 
 
+func _engage_autopilot(state: ShipState) -> void:
+	ship.cancel_full_stop()  # still braking from a full stop is not a hand on the controls
+	_nav_before_dock = {}
+	_auto_docking = false
+	autopilot = AiPilot.new(ship, state, view)
+	autopilot.autopilot = true
+
+
 func start_autopilot() -> void:
 	var state := sim.player_ship()
 	if state == null or nav.is_empty():
 		return
-	autopilot = AiPilot.new(ship, state, view)
-	autopilot.autopilot = true
+	_engage_autopilot(state)
 	flight_input.virtual_stick = Vector2.ZERO
 	# The order makes the simulation (and the map) know where we are heading.
 	var order: Dictionary = {type = &"dock", station = nav.station} if nav.station >= 0 \
@@ -281,6 +294,9 @@ func stop_autopilot(text := "") -> void:
 	ship.set_throttle(minf(ship.throttle, 0.5))
 	ship.stop_travel()
 	_set_orders([])
+	if _auto_docking:
+		_auto_docking = false
+		nav = _nav_before_dock
 	if not text.is_empty():
 		notice.emit(text)
 
@@ -310,8 +326,7 @@ func _on_orders_changed(state: ShipState) -> void:
 			if station != null:
 				set_nav(station.sector_id, station.pos, station.id, station.name)
 	if dock_state == Dock.NONE or dock_state == Dock.GRANTED:
-		autopilot = AiPilot.new(ship, state, view)
-		autopilot.autopilot = true
+		_engage_autopilot(state)
 		notice.emit("AUTOPILOT ON")
 
 
@@ -409,7 +424,7 @@ func _update_travel() -> void:
 	var soft := ShipController.travel_brake_distance(speed) + speed * 0.05 + 150.0
 	travel_block = view.travel_obstacle(ship, dir, hard, ignore, offset)
 	if not travel_block.is_empty():
-		ship.stop_travel(travel_block, true)
+		_brake_for(travel_block, true)
 		return
 	if ship.travel_state != ShipController.Travel.ACTIVE:
 		return
@@ -418,7 +433,17 @@ func _update_travel() -> void:
 		if ignore.global_position.distance_to(ship.global_position) < soft + 500.0:
 			travel_block = "jump gate"
 	if not travel_block.is_empty():
-		ship.stop_travel(travel_block)
+		_brake_for(travel_block, false)
+
+
+## Ends the travel in front of something. A pilot flying by hand comes out slow, or the ship would
+## coast into it; the autopilot keeps its speed because it steers on by itself.
+func _brake_for(what: String, hard: bool) -> void:
+	if autopilot != null or what == "jump gate":
+		ship.stop_travel(what, hard)
+		return
+	ship.set_throttle(0.0)
+	ship.stop_travel(what, hard, OBSTACLE_EXIT_SPEED)
 
 
 func _on_travel_changed(state: ShipController.Travel, reason: String) -> void:
@@ -441,8 +466,11 @@ func press_dock() -> void:
 			_cancel_docking("DOCKING CANCELLED")
 			stop_autopilot()
 		else:
+			var before := nav
 			set_nav(view.sector.id, dock_station.position, dock_station.station_id, dock_station.station.name)
 			start_autopilot()
+			_nav_before_dock = before
+			_auto_docking = autopilot != null
 			notice.emit("AUTO DOCK")
 	else:
 		request_dock(_station_for_docking())
@@ -462,7 +490,7 @@ func request_dock(station: WorldStation) -> void:
 	dock_station = station
 	dock_index = dock
 	dock_state = Dock.GRANTED
-	notice.emit("DOCKING GRANTED: PORT %d" % (dock + 1))
+	notice.emit("DOCKING GRANTED: PORT " + station.dock_names[dock])
 
 
 ## The station the nose points at, else the nearest one in range.

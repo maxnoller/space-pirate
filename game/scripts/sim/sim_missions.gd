@@ -243,7 +243,7 @@ static func _offer_deliver(sim: GalaxySim, player: ShipState, hops: Dictionary) 
 	var value := float(amount * int(GameData.WARES[ware].avg))
 	_make(sim, &"deliver", "%s for %s" % [GameData.ware_name(ware), station.name],
 		"%s is running out of %s. Deliver %d units. The station also pays the market price." % [station.name, GameData.ware_name(ware), amount],
-		_round_reward(5000.0 + 1500.0 * hops[station.sector_id] + minf(value * 0.3, 40000.0)),
+		_round_reward(2500.0 + 1000.0 * hops[station.sector_id] + minf(value * 0.2, 40000.0)),
 		{station = station.id, sector = station.sector_id, ware = ware, goal = float(amount), faction = station.owner})
 
 
@@ -253,8 +253,8 @@ static func _offer_courier(sim: GalaxySim, _player: ShipState, hops: Dictionary)
 		return
 	var distance: int = hops[station.sector_id]
 	_make(sim, &"courier", "Sealed documents for %s" % station.name,
-		"Carry sealed documents to %s in %s, %d jumps away. They take no cargo space." % [station.name, sim.sectors[station.sector_id].name, distance],
-		_round_reward(3500.0 + 2500.0 * distance), {station = station.id, sector = station.sector_id, faction = station.owner,
+		"Carry sealed documents to %s in %s, %s away. They take no cargo space." % [station.name, sim.sectors[station.sector_id].name, "1 jump" if distance == 1 else "%d jumps" % distance],
+		_round_reward(1800.0 + 1500.0 * distance), {station = station.id, sector = station.sector_id, faction = station.owner,
 		time_limit = 600.0 + 300.0 * distance, rep = 0.02})
 
 
@@ -271,7 +271,7 @@ static func _offer_bounty(sim: GalaxySim, _player: ShipState, hops: Dictionary) 
 		return
 	_make(sim, &"bounty", "Wanted: %s" % prey.pilot_name,
 		"%s flies the %s %s for the Red Wake and was last seen in %s. Destroy the ship." % [prey.pilot_name, prey.def().name, prey.name,
-		sim.sectors[prey.sector_id].name], _round_reward(8000.0 + float(prey.def().price) * 0.07),
+		sim.sectors[prey.sector_id].name], _round_reward(4000.0 + float(prey.def().price) * 0.05),
 		{ship = prey.id, sector = prey.sector_id, faction = issuer.owner, time_limit = 2700.0, rep = 0.04})
 
 
@@ -288,7 +288,7 @@ static func _offer_escort(sim: GalaxySim, _player: ShipState, hops: Dictionary) 
 		_make(sim, &"escort", "Escort for %s" % ship.name,
 			"%s carries %s to %s in %s and expects trouble. Meet it, then stay in its sector until it docks." % [ship.name,
 			GameData.ware_name(ship.deal.ware), station.name, sim.sectors[station.sector_id].name],
-			_round_reward(9000.0 + 4000.0 * distance), {ship = ship.id, station = station.id, sector = ship.sector_id, faction = ship.owner,
+			_round_reward(5000.0 + 3000.0 * distance), {ship = ship.id, station = station.id, sector = ship.sector_id, faction = ship.owner,
 			expires = sim.time + 400.0, time_limit = 2400.0, rep = 0.04})
 		return
 
@@ -311,7 +311,7 @@ static func _offer_supply(sim: GalaxySim, player: ShipState, hops: Dictionary) -
 			_make(sim, &"supply", "Building material for %s" % station.name,
 				"%s in %s needs %d %s to go on building. Several trips are fine, any of your ships counts." % [station.name,
 				sim.sectors[station.sector_id].name, amount, GameData.ware_name(ware)],
-				_round_reward(6000.0 + minf(float(amount * int(GameData.WARES[ware].avg)) * 0.35, 60000.0)),
+				_round_reward(3500.0 + minf(float(amount * int(GameData.WARES[ware].avg)) * 0.25, 60000.0)),
 				{station = station.id, sector = station.sector_id, ware = ware, goal = float(amount), faction = station.owner, time_limit = 3600.0})
 			return
 
@@ -324,7 +324,7 @@ static func _offer_patrol(sim: GalaxySim, hops: Dictionary) -> void:
 	var minutes := sim.rng.randi_range(4, 7)
 	_make(sim, &"patrol", "Patrol %s" % sector.name,
 		"Show the flag in %s for %d minutes and keep the pirates off the shipping lanes." % [sector.name, minutes],
-		_round_reward(5000.0 + minutes * 1800.0), {sector = sector.id, goal = minutes * 60.0, faction = station.owner})
+		_round_reward(2000.0 + minutes * 1200.0), {sector = sector.id, goal = minutes * 60.0, faction = station.owner})
 
 
 ## Real pirates from nearby hear about the convoy.
@@ -348,7 +348,7 @@ static func on_docked(sim: GalaxySim, ship: ShipState, station: StationState) ->
 		if ship.id == sim.player_ship_id:
 			if m.type == &"courier" and m.station == station.id:
 				complete(sim, m)
-			elif m.type == &"story" and m.step == &"dock":
+			elif m.type == &"story" and m.step == &"dock" and m.station == station.id:
 				complete(sim, m)
 		if m.type == &"escort" and m.ship == ship.id and m.station == station.id:
 			if float(m.progress) >= float(m.get("total", 0.0)) * 0.4:

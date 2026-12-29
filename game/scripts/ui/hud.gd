@@ -66,8 +66,7 @@ func setup(sim: GalaxySim, session: PlayerSession, view: SectorView, tracker: Ta
 
 
 func show_sector(sector: SectorState) -> void:
-	var security := "Lawless" if sector.security < 0.2 else "Low security" if sector.security < 0.6 else "Policed"
-	panels.show_title(sector.name, "%s   %s" % [GameData.FACTIONS.get(sector.owner, {}).get("name", "Unclaimed"), security])
+	panels.show_title(sector.name, "%s   %s" % [GameData.FACTIONS.get(sector.owner, {}).get("name", "Unclaimed"), SimAdapter.security_name(sector.security)])
 
 
 func set_ship(ship: ShipController) -> void:

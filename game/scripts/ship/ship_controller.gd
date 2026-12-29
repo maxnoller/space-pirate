@@ -86,6 +86,8 @@ var _curr_ang_vel := Vector3.ZERO
 var _prev_felt_accel := Vector3.ZERO
 var _prev_engine_output := 0.0
 var _hard_brake := false
+## Speed the travel drive brakes to; INF = ordinary flight speed.
+var _brake_to := INF
 var _tick := 0
 # Limits from `stats`, which never change after _ready.
 var _accel_pos := Vector3.ZERO
@@ -158,6 +160,11 @@ func request_full_stop() -> void:
 		full_stop_changed.emit(true)
 
 
+## Gives the controls back after a full stop, for an autopilot taking over.
+func cancel_full_stop() -> void:
+	_set_full_stop(false)
+
+
 ## Moves the ship somewhere else at once, without drawing the way there.
 func place(xf: Transform3D, velocity := Vector3.ZERO) -> void:
 	global_transform = xf.orthonormalized()
@@ -199,14 +206,17 @@ func engage_travel() -> void:
 
 
 ## Ends or cancels travel. `hard` brakes as quickly as the frame can take.
-func stop_travel(reason := "", hard := false) -> void:
+## `to_speed` brakes below flight speed, for something solid ahead.
+func stop_travel(reason := "", hard := false, to_speed := INF) -> void:
 	if travel_state == Travel.CHARGING:
 		_set_travel(Travel.OFF, reason)
 	elif travel_state == Travel.ACTIVE:
 		_hard_brake = hard
+		_brake_to = to_speed
 		_set_travel(Travel.BRAKING, reason)
-	elif travel_state == Travel.BRAKING and hard:
-		_hard_brake = true
+	elif travel_state == Travel.BRAKING:
+		_hard_brake = _hard_brake or hard
+		_brake_to = minf(_brake_to, to_speed)
 
 
 func is_travelling() -> bool:
@@ -396,9 +406,10 @@ func _travel_velocity(velocity: Vector3, nose: Vector3, dt: float) -> Vector3:
 		speed = move_toward(speed, travel_speed, TRAVEL_ACCEL * dt)
 	else:
 		main_engine_output = 0.2
-		var goal := stats.max_speed_forward * clampf(throttle, 0.0, 1.0)
+		var top := minf(stats.max_speed_forward, _brake_to)
+		var goal := minf(stats.max_speed_forward * clampf(throttle, 0.0, 1.0), top)
 		speed = move_toward(speed, goal, (TRAVEL_HARD_BRAKE if _hard_brake else TRAVEL_BRAKE) * dt)
-		if speed <= stats.max_speed_forward:
+		if speed <= top:
 			_set_travel.call_deferred(Travel.OFF, "")
 	return dir * speed
 
