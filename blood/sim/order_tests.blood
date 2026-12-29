@@ -111,6 +111,23 @@ test "an attack order across a gate ends with a kill" {
     assert g.credits == before + 5700
 }
 
+test "a beaten hunter looks for a station that lets it in" {
+    let g = peaceful_galaxy()
+    // Two neighbours that belong to the pirates: no shelter in either.
+    let is_closed: Vec<bool> = []
+    for i in 0..g.sectors.len() { is_closed.push(!g.sectors[i].stations.any({ x => !shoots_at(g, .Player, g.stations[x].owner) })) }
+    let from = g.sectors.len()
+    let to = from
+    for i in 0..g.sectors.len() { for gate in g.sectors[i].gates { if is_closed[i] && is_closed[gate.to] { from = i; to = gate.to } } }
+    assert from < g.sectors.len()
+    let prey = g.ships[ship_at(mut g, .Burrow, to, math.Vec3.ZERO, .RedWake, .Hold)].id
+    let hunter = ship_at(mut g, .Mule, from, core.vec3(900.0, 0.0, 0.0), .Player, .Attack { ship: prey })
+    g.ships[hunter].pilot = "Test Pilot"
+    g.ships[hunter].hull = 0.2
+    assert runs_until(mut g, 1200.0, 0.5, { now => now.ships[hunter].hull > 0.9 })
+    assert g.ships[hunter].docked is .Some(_) && !is_idle(g, hunter)
+}
+
 test "a pirate pack takes a lone freighter, and a yard builds a new one" {
     let g = peaceful_galaxy()
     let shoals: u64 = 2
