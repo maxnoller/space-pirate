@@ -28,7 +28,7 @@ pub fn Backdrop.draw(mut b: Backdrop, mut r: engine.Renderer, marlin: u64, root:
     let at = turned.mul_vec3(math.Vec3.new(-5.2 * b.stage, 0.6, distance))
     let planet = engine.Planet {
         direction: math.Vec3.new(-0.74, -0.20, 0.64).normalize_or_zero(), distance: 75000.0, radius: 26000.0,
-        rotation: math.Quat.from_rotation_y(2.1 + t * 0.0006).mul(math.Quat.from_rotation_x(0.3)),
+        rotation: math.Quat.from_rotation_y(4.9 + t * 0.0006).mul(math.Quat.from_rotation_x(0.3)),
     }
     r.begin(engine.Camera { position: math.DVec3.from_f32(at), rotation: turned, fov: 34.0 * DEGREE, near: 0.5 }, .Some(planet), t)
     b.exhaust.update(0.55, 0.8, false, math.DVec3.ZERO, dt)
