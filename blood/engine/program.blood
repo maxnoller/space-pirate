@@ -1,0 +1,35 @@
+/// The program among others: where it lies, what the desktop calls it, and its last words.
+namespace engine
+
+/// The folder the program lies in, with a slash at its end, wherever it was started from.
+pub fn own_folder() -> str needs { sdl.Sdl } {
+    if sdl.Sdl.base_path() is .Some(path) { path.to_str() ?? "./" } else { "./" }
+}
+
+/// Which SDL has been loaded, for instance (3, 4, 2).
+pub fn sdl_version() -> (i32, i32, i32) needs { sdl.Sdl } { let v = sdl.Sdl.version(); (v / 1000000, v / 1000 % 1000, v % 1000) }
+
+/// `id`: of the desktop's entry, `ID.desktop`; so the desktop knows whose windows these are. Before anything is started.
+pub fn introduce(name: std.ffi.CStr, version: std.ffi.CStr, id: std.ffi.CStr) needs { sdl.Sdl } { let _ = sdl.Sdl.set_metadata(name, version, id) }
+
+/// Says something in a window of its own and waits until it is read. False if there is no screen to show it on. Works
+/// even if nothing else does.
+pub fn alarm(title: std.ffi.CStr, text: str) -> bool needs { sdl.Sdl } {
+    let bytes = std.bytes.of_str(text)
+    bytes.push(0)
+    sdl.Sdl.message_box(sdl.MESSAGE_ERROR, title, bytes, 0)
+}
+
+/// The picture for the window in lists and bars, where the desktop does not take that of its entry. `pixels`: RGBA.
+pub fn Window.set_icon(w: Window, width: u32, height: u32, pixels: [u8]) needs { sdl.Sdl } requires pixels.len() == (width * height * 4).to_u64() {
+    if w.handle == 0 { return }
+    let memory = sdl.Sdl.allocate(pixels.len())
+    if memory == 0 { return }
+    let _ = sdl.Sdl.copy_in(memory, pixels, pixels.len())
+    let surface = sdl.Sdl.create_surface(width.to_i32(), height.to_i32(), sdl.RGBA32, memory, (width * 4).to_i32())
+    if surface != 0 {
+        let _ = sdl.Sdl.set_window_icon(w.handle, surface)
+        sdl.Sdl.destroy_surface(surface)
+    }
+    sdl.Sdl.free(memory)
+}
