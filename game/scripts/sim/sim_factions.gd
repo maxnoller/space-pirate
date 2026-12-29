@@ -7,6 +7,7 @@ const TREASURY := 20000000
 const HUNT_TIME := 1200.0       # a pirate pack changes its hunting ground this often
 const CHARTER_AFTER := 14400.0  # a loss no yard could replace for so long is made good from outside
 const CAPTURE_RATE := 0.012     # control lost per minute against a clearly stronger enemy
+const OFFENSIVE_TIME := 7200.0   # for so long one side of a war presses and the other holds
 const MAX_NEW_STATIONS := 10
 const PILOT_FIRST := ["Ada", "Bram", "Cyra", "Dov", "Esme", "Falk", "Greer", "Hanno", "Ines", "Joss", "Kaya", "Lio", "Mara", "Nils",
 	"Oona", "Pell", "Quin", "Rhea", "Sten", "Tova", "Uri", "Vesna", "Wren", "Yara", "Zeno"]
@@ -216,7 +217,7 @@ static func diplomacy(sim: GalaxySim) -> void:
 				if a in pair and b in pair:
 					base = pair[2]
 			var value := float(sim.relations[a][b])
-			set_relation(sim, a, b, value + (base - value) * 0.12 + sim.rng.randf_range(-0.12, 0.12))
+			set_relation(sim, a, b, value + (base - value) * 0.1 + sim.rng.randf_range(-0.08, 0.08))
 
 
 static func _lawful() -> Array[StringName]:
@@ -232,6 +233,9 @@ static func update_wars(sim: GalaxySim, seconds: float) -> void:
 	for sector: SectorState in sim.sectors.values():
 		if not sector.core:
 			_contest(sim, sector, seconds / 60.0)
+	for faction: StringName in sim.treasuries:
+		# Taxes and upkeep: a rich faction spends more, a broke one recovers within a day.
+		sim.treasuries[faction] = int(sim.treasuries[faction]) + int((TREASURY - int(sim.treasuries[faction])) * 0.004)
 	if sim.due(&"fleets", 600.0):
 		_send_fleets(sim)
 
@@ -268,8 +272,10 @@ static func _capture(sim: GalaxySim, sector: SectorState, winner: StringName) ->
 	sim.message.emit(&"info", "%s has taken %s from %s" % [GameData.FACTIONS[winner].name, sector.name, GameData.FACTIONS[loser].name])
 
 
-## Fleet ships guard their home sector in peace and go to the contested sector in war.
+## Fleet ships guard their home sector in peace and go to the contested sector in war: most of them on the
+## side whose offensive it is, a few on the other. So a front moves back and forth.
 static func _send_fleets(sim: GalaxySim) -> void:
+	var defenders_press := hash([sim.seed_value, int(sim.time / OFFENSIVE_TIME)]) % 2 == 0
 	var goal := {}
 	var lawful := _lawful()
 	for a in lawful:
@@ -282,8 +288,12 @@ static func _send_fleets(sim: GalaxySim) -> void:
 	for ship in sim._ship_ring:
 		if ship.duty.is_empty() or not ship.duty[0].get("fleet", false):
 			continue
-		# A third stays at home; the front never drains a faction completely.
-		var sector_id: int = goal.get(ship.owner, ship.duty[0].home) if ship.id % 3 != 0 else ship.duty[0].home
+		var sector_id: int = ship.duty[0].home
+		if goal.has(ship.owner):
+			var defending := sim.sectors[goal[ship.owner]].owner == ship.owner
+			var share := 3 if defending == defenders_press else 1  # of four ships
+			if ship.id % 4 < share:
+				sector_id = goal[ship.owner]
 		if ship.duty[0].sector != sector_id:
 			ship.duty[0].sector = sector_id
 			if not ship.orders.is_empty() and ship.orders[0].type == &"patrol":

@@ -63,11 +63,11 @@ const LINKS := [[&"reach", &"court"], [&"reach", &"orchard"], [&"ring", &"ledger
 
 ## Ships per faction: class -> count. What they do follows from the class.
 const FLEETS := {
-	&"meridian": {&"tern": 10, &"mule": 30, &"drover": 5, &"burrow": 18, &"quarry": 3, &"kestrel": 14, &"marlin": 8, &"warden": 12, &"bastion": 2},
-	&"free_haulers": {&"tern": 14, &"mule": 32, &"drover": 5, &"burrow": 14, &"quarry": 2, &"kestrel": 10, &"warden": 10},
-	&"halcyon": {&"tern": 8, &"mule": 22, &"drover": 4, &"burrow": 14, &"quarry": 2, &"kestrel": 14, &"marlin": 4, &"warden": 10, &"bastion": 3},
-	&"korrin": {&"tern": 6, &"mule": 22, &"drover": 4, &"burrow": 16, &"quarry": 4, &"kestrel": 16, &"warden": 12, &"bastion": 3},
-	&"red_wake": {&"jackal": 36, &"reaver": 12, &"mule": 4, &"burrow": 6},
+	&"meridian": {&"tern": 14, &"mule": 30, &"drover": 5, &"burrow": 14, &"quarry": 3, &"kestrel": 14, &"marlin": 8, &"warden": 12, &"bastion": 2},
+	&"free_haulers": {&"tern": 17, &"mule": 32, &"drover": 5, &"burrow": 11, &"quarry": 2, &"kestrel": 9, &"warden": 9},
+	&"halcyon": {&"tern": 11, &"mule": 22, &"drover": 4, &"burrow": 11, &"quarry": 2, &"kestrel": 14, &"marlin": 4, &"warden": 10, &"bastion": 3},
+	&"korrin": {&"tern": 10, &"mule": 22, &"drover": 4, &"burrow": 12, &"quarry": 4, &"kestrel": 16, &"warden": 12, &"bastion": 3},
+	&"red_wake": {&"jackal": 40, &"reaver": 16, &"mule": 4, &"burrow": 6},
 }
 
 const STATION_WORDS := ["Bright", "Hollow", "Tarn", "Marrow", "Kindle", "Ferrow", "Osprey", "Quiet", "Saffron", "Tidewell", "Umber",
@@ -201,11 +201,17 @@ static func _fleet(sim: GalaxySim, faction: StringName) -> void:
 			continue
 		own.append(sector)
 		for field in sector.resources:
-			if field.ware == &"salvage" and faction != &"red_wake":
+			# Only the Red Wake breaks wrecks, and it has no smelter for ore.
+			if field.ware == (&"ore" if faction == &"red_wake" else &"salvage"):
 				continue
 			for i in (3 if field.ware == &"ore" else 2):
 				fields.append([sector, field.ware])
+	var posts: Array[SectorState] = []  # patrols concentrate where the law counts
+	for sector in own:
+		for i in maxi(int(sector.security * 10.0) - 2, 1):
+			posts.append(sector)
 	var wing := 0
+	var guard := 0
 	for ship_class: StringName in FLEETS[faction]:
 		for i in int(FLEETS[faction][ship_class]):
 			var home := own[i % own.size()]
@@ -223,6 +229,8 @@ static func _fleet(sim: GalaxySim, faction: StringName) -> void:
 					elif ship_class == &"warden" and i % 3 == 0:
 						duty = {type = &"escort", ship = -1, any = true}
 					else:
+						guard += 1
+						home = posts[guard * 7 % posts.size()]
 						duty = {type = &"patrol", sector = home.id, home = home.id, fleet = i % 2 == 1 or ship_class == &"bastion"}
 			var pos := Vector3(sim.rng.randf_range(-1, 1), sim.rng.randf_range(-0.06, 0.06), sim.rng.randf_range(-1, 1)) * 11000.0
 			var ship := sim.add_ship(ship_class, home.id, pos, faction)

@@ -66,6 +66,21 @@ Types: `deliver` and `supply` (sell `goal` units of `ware` at `station`), `couri
 `step`: dock, trade, fight, freighter, automate). `expires` counts for offers, `deadline` for active ones, both in `sim.time`.
 `mission_target(id)` tells where to point the HUD marker, `tracked_mission_id` which mission the player follows.
 
+### Prices, costs and numbers behind the economy
+- `StationState.price(ware)` is the price of the next unit. A load is charged `bulk_price(ware, amount, ship_buys)` per unit, the average along
+  the curve, so nobody can buy a shelf empty and sell it back. Show that value when the player picks an amount.
+- 19 wares in four tiers, one of them contraband (`illegal`). 18 station types. Factions keep their stations at a budget of 1.5 M Cr
+  (hubs 6 M); taxes and upkeep pull treasuries towards 20 M. Consumption rises with full shelves and production slows with a full store, so
+  stocks settle between the extremes.
+- Lost faction ships become orders for shipyards, which take about 30 % of the ship's price in materials from their own shelves.
+- Company stations: `station_cost(type)` gives fee, materials, deposit and the working capital to transfer once they run. They pay for themselves in
+  roughly 5 to 12 hours, sooner with own miners and freighters. What exceeds `budget` is sent home every minute.
+- Pirates hunt in packs around the gates of weakly policed sectors, run from warships and rest at their den. They leave a new player alone
+  for 20 minutes. About 25 to 35 of 414 ships are lost and replaced per hour.
+- `price_history(ware)`: average price every five minutes, 24 hours at most, saved.
+- `Sorrow's Span` is the border sector (`core = false`): `control` falls while enemy fleets are stronger there and at 0 it changes hands.
+- Death: the insurance takes 10 % of the ship's price for a new one of the same class, or hands out a free Skiff and up to 2,000 Cr.
+
 ### Sector looks
 `look = {seed, sun_color: Color, planet: bool, planet_palette, nebula, belt_density: 0..1}`.
 Planet palettes: `ocean ringed_gas gas terran ice desert lava` (`&""` = none). Nebulae: `ember jade rust gold amber pearl violet cobalt teal
@@ -77,7 +92,7 @@ void azure aurora crimson iron ash magenta`. Unknown names fall back to the defa
 - Simulated time equals real time. A freighter round trip should take 3–8 minutes and earn a player freighter
   about 3,000–8,000 Cr. A new player earns their first 100,000 Cr in roughly an hour.
 - Scale target: 12+ sectors, 60+ stations and 400+ ships; `GalaxySim.advance(1/60)` averages below 0.5 ms and never
-  spikes above 2 ms (spread the thinking of ships over many ticks). At most about 40 ships are bodies at once.
+  spikes above 2 ms (`tests/test_sim_perf.gd`; spread the thinking of ships over many ticks). At most about 40 ships are bodies at once.
 - Rendering target: 165 Hz (6 ms) on a GTX 1080 at 1600x900 High.
 
 ## Ownership of files (first wave)

@@ -6,12 +6,13 @@ extends RefCounted
 
 const LEG_TIME := 6.0      # charging the travel drive and braking, per flight leg
 const DOCK_TIME := 20.0    # approach and landing
-const LOAD_TIME := 28.0
+const LOAD_TIME := 36.0
 const UNDOCK_TIME := 6.0
 const JUMP_TIME := 3.0
 const HIT_SLOWS_FOR := 5.0      # seconds a hit keeps the travel drive offline
-const COMBAT_SPEED := 320.0
+const COMBAT_SPEED := 230.0
 const CHASE_SPEED := 460.0
+const ESCAPE_SPEED := 1100.0  # small fighters shake off pursuers
 const NEAR := 400.0
 const FIELD_REACH := 6000.0
 
@@ -66,7 +67,10 @@ static func update(sim: GalaxySim, ship: ShipState) -> void:
 static func _fly(sim: GalaxySim, ship: ShipState, target: Vector3, left: float) -> bool:
 	var way := target - ship.pos
 	var distance := way.length()
-	var speed := COMBAT_SPEED if ship.clock - ship.attacked_at < HIT_SLOWS_FOR else float(ship.def().travel_speed)
+	var def := ship.def()
+	var speed: float = def.travel_speed
+	if ship.clock - ship.attacked_at < HIT_SLOWS_FOR:
+		speed = COMBAT_SPEED if not GameData.is_combat_ship(ship.ship_class) else (ESCAPE_SPEED if def.size == "S" else CHASE_SPEED)
 	if distance <= speed * left:
 		ship.pos = target
 		ship.vel = Vector3.ZERO
@@ -92,6 +96,8 @@ static func _arrive(sim: GalaxySim, ship: ShipState) -> void:
 		&"flee":
 			if sim.stations.has(task.get("target_id", -1)):
 				sim.report_docked(ship.id, task.target_id)
+			elif task.has("gate"):
+				sim.report_gate_jump(ship.id, task.gate)
 			else:
 				task_done(sim, ship)
 		_:
@@ -260,7 +266,8 @@ static func think(sim: GalaxySim, ship: ShipState) -> void:
 static func go_to(sim: GalaxySim, ship: ShipState, sector_id: int, pos: Vector3) -> bool:
 	if not go_to_sector(sim, ship, sector_id):
 		return false
-	if ship.docked_at < 0 and ship.pos.distance_squared_to(pos) < NEAR * NEAR:
+	var near := 1500.0 if ship.in_world else NEAR  # real pilots do not stop on a point
+	if ship.docked_at < 0 and ship.pos.distance_squared_to(pos) < near * near:
 		return true
 	set_task(sim, ship, &"goto", -1, pos)
 	return false
@@ -323,7 +330,7 @@ static func sell_all(sim: GalaxySim, ship: ShipState, ware: StringName) -> int:
 	var station := sim.stations[ship.docked_at]
 	if not station.buys(ware):
 		return 0
-	var amount := mini(int(ship.cargo.get(ware, 0)), mini(station.room(ware), int(station.credits / station.price(ware))))
+	var amount := mini(int(ship.cargo.get(ware, 0)), mini(station.room(ware), int(station.funds_for(ware) / station.price(ware))))
 	return amount if amount > 0 and sim.sell(ship.id, ware, amount).is_empty() else 0
 
 
@@ -372,7 +379,7 @@ static func deal_found(sim: GalaxySim, ship: ShipState, deal: Dictionary) -> voi
 			pass
 		else:
 			return
-	ship.wake = maxf(ship.clock, sim.time) + sim.rng.randf_range(30.0, 60.0)
+	ship.wake = maxf(ship.clock, sim.time) + sim.rng.randf_range(45.0, 90.0)
 
 
 # --- Mining -----------------------------------------------------------------------------------------
@@ -397,7 +404,9 @@ static func _mine(sim: GalaxySim, ship: ShipState, order: Dictionary) -> void:
 			var load_ware: StringName = ware if ship.cargo.has(ware) else ship.cargo.keys()[0]
 			var buyer: StationState = sim.stations.get(order.get("station", -1))
 			if buyer == null or not buyer.buys(load_ware) or buyer.room(load_ware) <= 0:
-				buyer = SimTrade.find_buyer(sim, ship, load_ware, int(order.get("max_jumps", 3)))
+				# Faction miners wait rather than ruin the price; that leaves the market worth something to the player.
+				buyer = SimTrade.find_buyer(sim, ship, load_ware, int(order.get("max_jumps", 3)),
+					1.0 if ship.owner == GalaxySim.PLAYER else 0.65)
 			if buyer != null and buyer.id != ship.docked_at:
 				SimTrade.set_deal(sim, ship, {ware = load_ware, amount = ship.cargo[load_ware], from = -1, to = buyer.id, stage = 1, cost = 0})
 				_run_deal(sim, ship)
@@ -506,8 +515,10 @@ static func _escort(sim: GalaxySim, ship: ShipState, order: Dictionary) -> void:
 		if ship.docked_at < 0 and ship.pos.distance_squared_to(ward.pos) > 3000.0 * 3000.0:
 			set_task(sim, ship, &"goto", ward.id, ward.pos + _random_offset(sim, 1500.0))
 		return
-	if ship.pos.distance_squared_to(ward.pos) < 1500.0 * 1500.0 and not ship.in_world:
-		ship.wake = ship.clock + 2.0
+	if ship.pos.distance_squared_to(ward.pos) < 6000.0 * 6000.0 and not ship.in_world:
+		ship.pos = ward.pos + Vector3(200, 60, 200)  # in formation; nobody is there to see how
+		ship.vel = ward.vel
+		ship.wake = ship.clock + 3.0
 		return
 	# Aim ahead of the ward, it is moving at travel speed.
 	set_task(sim, ship, &"goto", ward.id, ward.pos + ward.vel * 1.5 + _random_offset(sim, 300.0))
@@ -549,7 +560,11 @@ static func _raid(sim: GalaxySim, ship: ShipState) -> void:
 		for ware: StringName in ship.cargo.keys():
 			if sell_all(sim, ship, ware) == 0:
 				ship.cargo.erase(ware)
-	elif loaded or SimCombat.wants_out(ship):
+		if ship.plan.has("lie_low"):
+			ship.plan.erase("lie_low")
+			ship.wake = ship.clock + sim.rng.randf_range(300.0, 800.0)
+			return
+	elif loaded or SimCombat.wants_out(ship) or ship.plan.has("lie_low"):
 		var den := _home_base(sim, ship)
 		if den != null:
 			go_dock(sim, ship, den.id)
@@ -565,7 +580,10 @@ static func _raid(sim: GalaxySim, ship: ShipState) -> void:
 		ship.wake = ship.clock + sim.rng.randf_range(15.0, 40.0)
 		return
 	ship.plan.arrived = true
-	set_task(sim, ship, &"goto", -1, place_of_interest(sim, ship.sector_id) + _random_offset(sim, 2500.0))
+	# Gates are the best place to wait: everybody passes, and stations are far away.
+	var gates := sim.sectors[ship.sector_id].gates
+	var gate: Dictionary = gates[hash([ship.plan.slot, ship.orders[0].get("wing", 0)]) % gates.size()]
+	set_task(sim, ship, &"goto", -1, gate.pos + _random_offset(sim, 2500.0))
 
 
 static func _home_base(sim: GalaxySim, ship: ShipState) -> StationState:

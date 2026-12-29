@@ -31,13 +31,19 @@ signal mission_updated(mission: Dictionary)
 signal message(category: StringName, text: String)
 
 const SAVE_VERSION := 2
-## Longest slice of time worked out in one go; longer advances are split.
-const MAX_STEP := 10.0
+## Longest slice of time worked out in one go; longer advances are split. Fights need the short steps.
+const MAX_STEP := 2.0
 const SHIP_INTERVAL := 0.5     # every ship is looked at this often...
 const STATION_INTERVAL := 2.0  # ...and every station this often, spread evenly over the ticks
 ## Hops of a route through a lawless sector count this much extra.
 const LAWLESS_DETOUR := 1.5
 const PLAYER := &"player"
+## Seconds between two values of price_history(), and how many are kept (24 hours).
+const PRICE_INTERVAL := 300.0
+const PRICES_KEPT := 288
+## [job, seconds between runs]; rare ones first, so a frequent one cannot starve them.
+const SLOW_JOBS := [[&"expansion", 1800.0], [&"diplomacy", 1500.0], [&"wars", 60.0], [&"company", 60.0], [&"resources", 60.0],
+	[&"prices", PRICE_INTERVAL / 19.0], [&"mission_offers", 13.0], [&"factions", 5.0], [&"missions", 1.0]]
 
 var seed_value := 0
 var time := 0.0  # simulated seconds since the game began
@@ -68,6 +74,9 @@ var ledger: Array[Dictionary] = []
 ## Counters since the start of the game: ships_lost, ships_built, kills, player_kills, player_deaths, missions_done, trade_volume...
 var stats: Dictionary = {}
 
+## ware -> PackedInt32Array of average prices, see price_history()
+var price_log: Dictionary = {}
+
 var rng := RandomNumberGenerator.new()
 var _next_id := 1
 
@@ -75,6 +84,7 @@ var _next_id := 1
 var trade_jobs: Array[Dictionary] = []      # ships waiting for a deal, see SimTrade
 var ledger_buckets: Array[Dictionary] = []  # five-minute sums, see SimCompany
 var _due: Dictionary = {}
+var _price_cursor := 0
 var _ship_credit := 0.0
 var _ship_cursor := 0
 var _station_credit := 0.0
@@ -135,23 +145,25 @@ func _step(delta: float) -> void:
 
 	SimTrade.process(self, maxi(1, roundi(delta * 60.0)))
 
-	# Slow business, one kind per tick at most, so they never add up to a spike.
-	if due(&"missions", 1.0):
-		SimMissions.update(self)
-	elif due(&"factions", 5.0):
-		SimFactions.update(self)
-	elif due(&"mission_offers", 13.0):
-		SimMissions.refresh_offers(self)
-	elif due(&"company", 60.0):
-		SimCompany.update(self)
-	elif due(&"wars", 60.0):
-		SimFactions.update_wars(self, 60.0)
-	elif due(&"diplomacy", 1500.0):
-		SimFactions.diplomacy(self)
-	elif due(&"expansion", 1800.0):
-		SimFactions.expand(self)
-	elif due(&"resources", 60.0):
-		SimEconomy.regrow_resources(self, 60.0)
+	# Slow business. In real time one kind per tick at most, so it never adds up to a spike.
+	for job: Array in SLOW_JOBS:
+		if due(job[0], job[1]):
+			_run_slow(job[0])
+			if delta < 0.5:
+				break
+
+
+func _run_slow(job: StringName) -> void:
+	match job:
+		&"missions": SimMissions.update(self)
+		&"factions": SimFactions.update(self)
+		&"prices": SimTrade.log_next_price(self)
+		&"mission_offers": SimMissions.refresh_offers(self)
+		&"company": SimCompany.update(self)
+		&"wars": SimFactions.update_wars(self, 60.0)
+		&"diplomacy": SimFactions.diplomacy(self)
+		&"expansion": SimFactions.expand(self)
+		&"resources": SimEconomy.regrow_resources(self, 60.0)
 
 
 ## True once per `interval` of simulated time.
@@ -265,6 +277,11 @@ func price_range(ware: StringName) -> Dictionary:
 	return SimTrade.price_range(self, ware)
 
 
+## Average price of a ware over all lawful stations every PRICE_INTERVAL seconds, oldest first, the last 24 hours at most.
+func price_history(ware: StringName) -> PackedInt32Array:
+	return price_log.get(ware, PackedInt32Array())
+
+
 ## {id, name, text, color, reputation, sectors, stations, ships, freighters, miners, warships, treasury,
 ## allies: [ids], enemies: [ids], relations: {id: value}, fine: cost of settle_fine() or 0}
 func faction_info(faction: StringName) -> Dictionary:
@@ -326,7 +343,8 @@ func pilots_for_hire() -> Array[Dictionary]:
 	return recruits
 
 
-## Cost of a company station: {fee, materials: {ware: units}, deposit: paid into its budget to buy them, total}.
+## Cost of a company station: {fee, materials: {ware: units}, deposit: paid into its budget to buy them, total,
+## capital: credits it should have (transfer_station_credits) once it runs}.
 func station_cost(type: StringName) -> Dictionary:
 	return SimCompany.station_cost(type)
 
@@ -360,7 +378,7 @@ func ship_status(ship_id: int) -> String:
 
 # --- Commands (player and AI use the same ones) ---------------------------------------------
 
-## The docked ship buys from / sells to the station it is docked at.
+## The docked ship buys from / sells to the station it is docked at, for StationState.bulk_price() per unit.
 func buy(ship_id: int, ware: StringName, amount: int) -> String:
 	var ship: ShipState = ships.get(ship_id)
 	if ship == null or not ship.is_docked():
@@ -370,7 +388,7 @@ func buy(ship_id: int, ware: StringName, amount: int) -> String:
 		return "Not enough in stock"
 	if float(GameData.WARES[ware].volume) * amount > ship.cargo_free() + 0.001:
 		return "Not enough cargo space"
-	var price := station.price(ware)
+	var price := station.bulk_price(ware, amount, true)
 	var cost := price * amount
 	if ship.owner == PLAYER:
 		if cost > credits:
@@ -395,7 +413,7 @@ func sell(ship_id: int, ware: StringName, amount: int) -> String:
 		return "Not enough cargo"
 	if float(station.stock.get(ware, 0.0)) + amount > float(station.capacity[ware]):
 		return "The station is full"
-	var price := station.price(ware)
+	var price := station.bulk_price(ware, amount, false)
 	var pay := price * amount
 	if pay > station.credits:
 		return "The station cannot pay"
@@ -690,6 +708,9 @@ static func new_game(options: Dictionary = {}) -> GalaxySim:
 	sim.difficulty = options.get("difficulty", &"normal")
 	GalaxyBuilder.build(sim)
 	SimMissions.start_opening(sim)
+	for i in GameData.WARES.size():
+		SimTrade.log_next_price(sim)
+	sim._prepare()
 	return sim
 
 
@@ -697,6 +718,13 @@ static func new_game(options: Dictionary = {}) -> GalaxySim:
 
 ## &"easy" | &"normal" | &"hard": how often pirates find the company's ships worth it.
 var difficulty: StringName = &"normal"
+
+
+## Works out the derived tables now instead of in the middle of the first ticks.
+func _prepare() -> void:
+	_ensure_routes()
+	if _market_dirty:
+		_rebuild_market()
 
 
 func _take_id() -> int:
@@ -866,7 +894,10 @@ func to_dict() -> Dictionary:
 		recruits = recruits.duplicate(true), ledger = ledger.duplicate(true), stats = stats.duplicate(),
 		trade_jobs = trade_jobs.duplicate(true), ledger_buckets = ledger_buckets.duplicate(true), due = _due.duplicate(),
 		hostile = _hostile.duplicate(true), ship_credit = _ship_credit, ship_cursor = _ship_cursor,
-		station_credit = _station_credit, station_cursor = _station_cursor, sector_ships = {}}
+		station_credit = _station_credit, station_cursor = _station_cursor, sector_ships = {},
+		price_log = {}, price_cursor = _price_cursor}
+	for ware: StringName in price_log:
+		d.price_log[ware] = price_log[ware].duplicate()
 	for s: SectorState in sectors.values():
 		d.sectors.append(s.to_dict())
 	for s: StationState in stations.values():
@@ -905,6 +936,10 @@ static func from_dict(d: Dictionary) -> GalaxySim:
 	sim.trade_jobs.assign(d.trade_jobs)
 	sim.ledger_buckets.assign(d.ledger_buckets)
 	sim._due = d.due
+	sim._price_cursor = d.get("price_cursor", 0)
+	var log: Dictionary = d.get("price_log", {})
+	for ware: StringName in log:
+		sim.price_log[ware] = log[ware].duplicate()
 	sim._hostile = d.hostile
 	sim._ship_credit = d.ship_credit
 	sim._ship_cursor = d.ship_cursor
@@ -930,6 +965,7 @@ static func from_dict(d: Dictionary) -> GalaxySim:
 	for ship in sim._ship_ring:
 		if ship.listed_sector < 0:
 			sim._list_ship(ship)
+	sim._prepare()
 	return sim
 
 
@@ -955,6 +991,17 @@ static func _migrate(d: Dictionary) -> Dictionary:
 		for list: Array in [d.stations, d.ships]:
 			for e: Dictionary in list:
 				e.clock = d.time
+		for e: Dictionary in d.stations:
+			# Station types need more wares now than they used to.
+			var def: Dictionary = GameData.STATION_TYPES[e.type]
+			for side: Dictionary in [def.produces, def.consumes, def.get("storage", {})]:
+				for ware: StringName in side:
+					if not e.capacity.has(ware):
+						e.capacity[ware] = maxf(float(side[ware]) * SimEconomy.HOURS_STORED, 200.0)
+						e.stock[ware] = floorf(e.capacity[ware] * 0.5)
+		for e: Dictionary in d.sectors:
+			for field: Dictionary in e.resources:
+				field.max = field.amount
 		for e: Dictionary in d.ships:
 			if e.owner != PLAYER:
 				e.duty = e.orders.duplicate(true)
