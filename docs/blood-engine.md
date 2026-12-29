@@ -41,7 +41,7 @@ textures (distance is therefore a second colour target that gets resolved).
 
 | File | What | Good to know |
 |---|---|---|
-| `window` | size, borderless, exclusive, monitor, vsync / mailbox / immediate, capturing the mouse, rumble | `apply` changes only what differs; a present mode the driver lacks becomes vsync, and `settings` says so |
+| `window` | size, borderless, exclusive, monitor, vsync / mailbox / immediate, capturing the mouse, rumble, list of monitors, clipboard | `apply` changes only what differs; a present mode the driver lacks becomes vsync, and `settings` says so |
 | `input` | keys by place or by letter, mouse, gamepad; actions with four slots each, by number and by name | fed with plain events, so tests press keys without a window; `text` is what was typed, for menus |
 | `pacing` | `Steps`: 60 simulation steps a second and the fraction to draw at; `Pacer`: frame limit | after a hitch the simulation slows down rather than doing more than 8 steps at once |
 | `sound` | WAV, buses, 3D positions, volume and pitch while playing | mixed on its own thread; the game only sends lists of commands; silent without a device |
@@ -50,7 +50,14 @@ textures (distance is therefore a second colour target that gets resolved).
 Without a window everything works the same: `Gpu.open(0, ...)`, `Window.none()`, `run_sound(line, false)`,
 then `Renderer.picture()`. In `game` that is `--demo SECONDS OUT.png`: a scripted flight, always the same.
 
-Not there yet: adaptive vsync (SDL's GPU interface has none), upscaling from a lower resolution, compressed
+`Renderer.set_quality` changes everything about the picture while the game runs; `Quality.scale` is the size of the 3D picture relative
+to the screen, while the flat drawing always has the full size. `Renderer.snapshot` is the last scene in small, without the
+instruments, for saved games.
+
+The flat drawing (`Canvas`) knows boxes, outlines, lines, arcs, triangles, text, gradients, soft shadows and pictures
+(`Renderer.add_picture`), and can be cut to a rectangle (`clip`). `dim` fades everything drawn so far.
+
+Not there yet: adaptive vsync (SDL's GPU interface has none), a better filter for render scales below 100 %, compressed
 sound files.
 
 ## Models, effects, sky
@@ -73,6 +80,10 @@ sound files.
 | `noises` | which event makes which sound |
 | `hud`, `contacts`, `panels` | instruments; markers and docking guide; text at the edges |
 | `sky` | a sector's look |
+| `shell` | what lies around the flight: menus, loading, saving, settings and who they reach; see `docs/blood-ui.md` |
+| `chimes` | sounds of the interface, music of the main menu |
+| `album`, `backdrop` | pictures of all menus (`--album DIR`); what flies behind the main menu |
+| `script` | the whole program played from a list of events, `--script FILE` |
 | `demo` | scripted scenes for pictures: `--scene range --demo 2 OUT.png` |
 | `rocks` | rocks, lumps, ore, chips and dust |
 | `perf` | the performance display (F2, or `--perf`) |

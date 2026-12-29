@@ -8,7 +8,7 @@ pub const WELL: engine.Color = engine.Color { r: 0.0, g: 0.004, b: 0.008, a: 0.5
 pub const LINE: engine.Color = engine.Color { r: 0.78, g: 0.86, b: 0.88, a: 0.17 }
 pub const LINE_STRONG: engine.Color = engine.Color { r: 0.78, g: 0.86, b: 0.88, a: 0.38 }
 pub const TEXT: engine.Color = engine.Color { r: 0.93, g: 0.92, b: 0.88 }
-/// Second in rank, but still 7:1 against a panel.
+/// Second in rank, but still 10:1 against a panel, and 6:1 in the pause menu in front of something white.
 pub const TEXT_DIM: engine.Color = engine.Color { r: 0.70, g: 0.74, b: 0.75 }
 pub const WHITE: engine.Color = engine.Color { r: 1.0, g: 1.0, b: 1.0 }
 pub const INK: engine.Color = engine.Color { r: 0.03, g: 0.045, b: 0.055 }

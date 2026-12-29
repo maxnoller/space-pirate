@@ -1,0 +1,70 @@
+# The interface
+
+Package `blood/ui`: a toolkit, the settings, the saved games and the menus. The game screens (map, station, company ...)
+will come on top. The flight instruments are not part of it; they are in `game/hud.blood`.
+
+## How it works
+
+Immediate mode: every picture, a page is a function that draws its widgets and gets their answers back.
+`if u.button(box, "Start", .Primary) { ... }`. There are no widget objects, so nothing has to be kept in step with the game, and
+what is not on the page costs nothing. Only a few things last from picture to picture, all in `Ui`: the focus, how far areas are
+scrolled, the open list, the dragged slider.
+
+- **Units** are pixels at 1080 lines, times the interface scale. `u.screen` is the room there is; pages cut it up with
+  `Rect.cut_top`, `cut_left`, ... and never see real pixels. A page never has less than 1200 x 675 units: in a
+  window too small for the chosen scale, a smaller one is used.
+- **Focus**: every widget reports its box with `u.touch`. Arrow keys and the gamepad go to the nearest one in that direction; a page
+  remembers its focus. A widget that wants an arrow key for itself takes it with `u.take(.Left)`.
+- **Layers**: a dialog calls `u.raise()`; what lies below is drawn but no longer answers.
+- **Sounds** are events in `u.sounds`; `game/chimes.blood` plays them.
+- **Text in front of a picture** (`u.on_picture`) gets a dark edge. Dim text is lighter than in the Godot version:
+  contrast 10:1 instead of 8:1 on panels, 6:1 instead of 5:1 in the pause menu in front of something white.
+- **Colours** are in `theme.blood`. Friend, warning and enemy come from `u.good()`, `u.warn()`, `u.bad()`, which follow the colour vision
+  setting; never use fixed colours for them.
+- **Notes**: with `u.watch` on, every widget and text leaves a note of what it says and where. Tests and scripts find things by
+  their text with it. Off in the game.
+
+| File | What |
+|---|---|
+| `rect`, `theme`, `text` | boxes, colours and sizes, lines and paragraphs, numbers and units |
+| `ui` | input, focus, layers, scrolling, basic drawing |
+| `widgets`, `popup`, `field`, `table` | buttons, tabs, sliders, switches, steppers; lists, tooltips, dialogs; text input; sorted tables |
+| `settings`, `settings_file` | the table `DEFS` of all options; the file |
+| `settings_page`, `bindings_page` | their pages; both are built from `DEFS` and from the actions |
+| `saves`, `save_page` | files with a first line for the list, a picture beside them; the page to load and save |
+| `menus`, `front_pages`, `pause_page` | the stack of pages, questions, saving; main menu, new game, credits; pause, controls, loading |
+
+## What the owner of the menus does
+
+`game/shell.blood` shows it in full. `Menus` decides nothing about the game:
+
+- it calls `menus.frame` while `is_open`, and `loading_frame` while `is_loading`;
+- it takes `menus.wishes` (start, load, save, resume, leave, quit, play a sample) and `menus.told` (lines for the pilot);
+- it applies `settings.changed` and clears it;
+- it sends `menus.outbox` to a thread that calls `Parcel.deliver`, and hands the receipts to `delivered`. Packing a game takes 1 to 2 ms, but
+  writing waits for the disk: 10 to 600 ms on the test server. Before a menu opens or a game is loaded it waits for what is
+  underway.
+
+## Settings
+
+One line in `DEFS` makes an option: its name in the file, its page, texts, range, default. `settings.toml` holds only what differs from the
+defaults. Unknown and broken lines are left out. A new option needs a reader: `Flight.follow` in `game/shell.blood` for
+the flight, `Settings.quality` for the renderer. Options without one are `hidden`: asteroid distance, voice, subtitles.
+
+A change of window mode, monitor or window size asks "Keep this display setting?" and returns by itself after ten seconds; until then the file
+has the old value.
+
+Left out from the Godot version, because the engine has nothing like it: upscaler, sharpness, smoothing after the picture, sky
+reflections, adaptive vsync, output device.
+
+## Tests and pictures
+
+- `ui/*_tests.blood` play with keys, mouse and gamepad on a file system in memory, after `test_menus.gd`.
+- `game/menus_tests.blood` checks every page in six windows (1280x720 to 3440x1440) at 75, 100, 125 and 150 %: no text cut short, nothing beside the
+  screen, no two widgets on top of each other.
+- `game --album DIR [--size W H] [--scale PERCENT] [--only PAGE] [--time]` draws every page to a JPG; `--time` measures instead.
+- `game --script FILE [--data DIR]` plays the whole program without a window from a list of events, see `game/script.blood`. Only the pictures it is asked for
+  are drawn, so a run takes seconds even without a graphics card.
+
+Without a graphics card: `VK_DRIVER_FILES` for lavapipe, SDL 3.4 with `SDL_VIDEO_DRIVER=offscreen` and
+`SDL_AUDIO_DRIVER=dummy`.
