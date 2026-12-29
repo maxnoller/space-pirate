@@ -51,6 +51,20 @@ pub fn World.add_station(mut w: World, id: u64, kind: data.StationType, position
 /// The place of a station in the list.
 pub fn World.find_station(w: World, id: u64) -> Option<u64> { w.stations.find_index({ s => s.id == id }) }
 
+/// The place in the list of the one closest to `from`.
+pub fn World.nearest_station(w: World, from: math.Vec3) -> Option<u64> {
+    let best: Option<u64> = .None
+    let least = std.f32.INFINITY
+    for i in 0..w.stations.len() {
+        let distance = w.stations[i].position.sub(from).length_sq()
+        if distance < least {
+            least = distance
+            best = .Some(i)
+        }
+    }
+    best
+}
+
 /// The way out of a port.
 pub fn Port.out(p: Port) -> math.Vec3 { p.pose.basis.z_axis.neg() }
 
@@ -94,6 +108,33 @@ pub fn Station.reserve(mut s: Station, ship: u32, from: math.Vec3, large: bool) 
     }
     if best is .Some(i) { s.ports[i].guest = .Some(ship) }
     best
+}
+
+/// A guest closer to the player than this stays where it is, metres.
+priv const SEEN: f64 = 700.0
+
+/// Asks station `s` of the list for a port for ship `i` of the list. If all are taken, a docked ship that nobody
+/// looks at is moved into the hangar: it leaves the world, so places in the list of ships may change.
+pub fn World.request_port(mut w: World, s: u64, i: u64) -> Option<u64> {
+    let ship = w.crafts[i].ship.id
+    let from = w.crafts[i].ship.position
+    let large = is_large(w.crafts[i].class)
+    let is_player = w.crafts[i].ship.piloted
+    if w.stations[s].reserve(ship, from, large) is .Some(port) { return .Some(port) }
+    let eye = w.crafts.find({ craft => craft.ship.piloted })
+    for port in w.stations[s].ports {
+        let .Some(guest) = port.guest else { continue }
+        if large && !port.large { continue }
+        let .Some(k) = w.find(guest) else { continue }
+        if !w.crafts[k].held || w.crafts[k].ship.piloted { continue }
+        if !is_player {
+            if eye is .Some(player) { if core.distance(port.pose.position, player.ship.position).to_f64() <= SEEN { continue } }
+        }
+        w.stations[s].release(guest)
+        w.remove_craft(guest)
+        return w.stations[s].reserve(ship, from, large)
+    }
+    .None
 }
 
 pub fn Station.release(mut s: Station, ship: u32) {

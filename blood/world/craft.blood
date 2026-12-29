@@ -94,6 +94,20 @@ pub fn World.place(mut w: World, i: u64, position: math.Vec3, rotation: math.Qua
     w.space.place(w.crafts[i].body, position, rotation)
 }
 
+/// Starts charging a ship's travel drive.
+pub fn World.engage_travel(mut w: World, i: u64) {
+    let told: Vec<flight.Event> = []
+    w.crafts[i].ship.engage_travel(mut told)
+    for event in told { w.events.push(.Ship(event)) }
+}
+
+/// Ends a ship's travel, if it travels.
+pub fn World.stop_travel(mut w: World, i: u64, brake: flight.Brake) {
+    let told: Vec<flight.Event> = []
+    w.crafts[i].ship.stop_travel(brake, mut told)
+    for event in told { w.events.push(.Ship(event)) }
+}
+
 /// Holds a ship where it is, or lets it go again.
 pub fn World.hold(mut w: World, i: u64, held: bool) {
     w.crafts[i].held = held

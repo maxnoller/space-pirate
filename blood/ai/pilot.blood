@@ -1,0 +1,277 @@
+/// `Pilot.update` runs every few steps. Decisions come a few times per second, at another moment for every
+/// pilot; in between only the steering is refreshed. Reflexes come before the task: warships shoot back and help
+/// their own side, everybody else runs away from whoever attacks them.
+namespace ai
+
+pub struct Pilot {
+    /// The ship it flies.
+    pub ship: u32
+    /// 0 is a trainee, 1 an ace: aim, reactions, evasion, the length of a burst.
+    pub skill: f64
+    /// Flies the player's ship: does what it is told and nothing else.
+    pub autopilot: bool = false
+    /// Who it is dealing with: an attacker, or the target of its task.
+    pub enemy: Option<u32> = .None
+    pub mood: Mood = .Working
+    /// Seconds straight ahead, on the way out of a dock.
+    pub launch: f64 = 0.0
+    /// Makes pilots look around, weave and keep formation differently. 0..8
+    pub phase: u32
+
+    /// Flies a warship. The others turn and accelerate gently.
+    armed: bool
+    /// What the retro thrusters can do in practice, m/s².
+    brake: f64
+    time: f64 = 0.0
+    /// Seconds until the next decision.
+    think_wait: f64
+    /// Seconds for which it stays angry or afraid.
+    grudge: f64 = 0.0
+    before: math.Vec3
+    /// What it is doing about its task.
+    task: sim.Task = .Idle
+    done: bool = false
+    landing: Landing = Landing {}
+    rock: Option<Rock> = .None
+    drilled: f64 = 0.0
+    avoid: Avoid = Avoid {}
+    stuck: f64 = 0.0
+    backing: f64 = 0.0
+    fight: Fight = Fight {}
+}
+
+@derive(Copy, Eq, Show)
+pub enum Mood { Working, Fighting, Fleeing }
+
+/// What a pilot has done that somebody must see to.
+@derive(Copy, Eq, Show)
+pub enum Report {
+    /// Its task is done.
+    Arrived
+    /// It is at the port it reserved, and stands still there until somebody holds the ship.
+    Docked { station: u64, port: u64 }
+    /// It flew through the gate to this sector.
+    Crossed(u64)
+}
+
+/// Something to fly around.
+@derive(Copy)
+priv struct Avoid {
+    way: math.Vec3 = math.Vec3.ZERO
+    /// Seconds to keep it up.
+    time: f64 = 0.0
+    slowly: bool = false
+    /// Which spot of the hull's outline looked ahead last.
+    probe: u32 = 0
+}
+
+/// Seconds without a hit after which an attack is over.
+priv const GRUDGE_TIME: f64 = 14.0
+priv const ENGAGE_RANGE: f64 = 2600.0
+/// m/s
+pub const LAUNCH_SPEED: f64 = 60.0
+
+/// The pilot of a ship that is in the world and in the simulation.
+pub fn Pilot.new(craft: world.Craft, ship: sim.Ship) -> Pilot {
+    let role = data.CLASSES[ship.class.tag()].role
+    let roll = (ship.id.to_u64() * 7919 % 1000).to_f64() / 1000.0
+    let talent = if role == .Escort { core.lerpf(0.5, 0.8, roll) } else { core.lerpf(0.3, 0.7, roll) }
+    let stats = craft.ship.stats
+    Pilot {
+        ship: ship.id
+        skill: core.lerpf(talent, 0.2 + 0.15 * ship.skill, 0.6).clamp(0.2, 0.9)
+        phase: ship.id % 8
+        armed: craft.gun is .Some(_) && (role == .Fighter || role == .Escort)
+        brake: stats.thrust_reverse / stats.mass_kg * 0.6
+        think_wait: (ship.id % 11).to_f64() * 0.03
+        before: craft.ship.position
+    }
+}
+
+/// Whether it can fight.
+pub fn Pilot.is_armed(p: Pilot) -> bool { p.armed }
+
+/// Somebody shot at this ship, or at a friend nearby.
+pub fn Pilot.provoke(mut p: Pilot, mut w: world.World, attacker: u32) {
+    if p.autopilot || attacker == p.ship { return }
+    if p.enemy is .Some(enemy) {
+        if enemy != attacker && p.mood == .Fighting && w.find(enemy) is .Some(_) && w.rng.randf_coarse() > 0.25 { return }
+    }
+    p.enemy = .Some(attacker)
+    p.grudge = GRUDGE_TIME
+    p.think_wait = p.think_wait.min(core.lerpf(0.7, 0.15, p.skill))
+}
+
+/// Commands the ship for the next steps, `dt` seconds after the last time. `task` is what it should do when
+/// nobody shoots.
+pub fn Pilot.update(mut p: Pilot, mut w: world.World, g: sim.Galaxy, task: sim.Task, dt: f64) -> Option<Report> {
+    let .Some(i) = w.find(p.ship) else { return .None }
+    p.time += dt
+    p.grudge -= dt
+    p.avoid.time -= dt
+    p.fight.time -= dt
+    p.fight.evade_wait -= dt
+    p.think_wait -= dt
+    if !p.autopilot { w.crafts[i].fire = false }
+    let report: Option<Report> = .None
+    if p.launch > 0.0 {
+        p.launch -= dt
+        w.crafts[i].command.rotation = math.Vec3.ZERO
+        w.crafts[i].command.translation = math.Vec3.ZERO
+        w.crafts[i].ship.throttle = (LAUNCH_SPEED / w.crafts[i].ship.stats.max_speed_forward).clamp(0.0, 1.0)
+    } else {
+        if p.think_wait <= 0.0 { think(mut p, mut w, i, g, task) }
+        if !back_off(mut p, mut w.crafts[i], dt) {
+            match p.mood {
+                .Fleeing => flee(mut p, mut w, i)
+                .Fighting => fight(mut p, mut w, i, dt)
+                .Working => { report = work(mut p, mut w, g, task, dt) }
+            }
+        }
+    }
+    // Its place in the list may have changed.
+    if w.find(p.ship) is .Some(at) { p.before = w.crafts[at].ship.position }
+    report
+}
+
+/// Pressed against something without moving: reverses for a moment.
+priv fn back_off(mut p: Pilot, mut craft: world.Craft, dt: f64) -> bool {
+    if p.backing > 0.0 {
+        p.backing -= dt
+        craft.ship.throttle = -1.0
+        craft.command.translation = math.Vec3.Y
+        craft.command.boost = false
+        return true
+    }
+    p.stuck = if craft.ship.throttle > 0.3 && craft.ship.speed() < 2.0 { p.stuck + dt } else { 0.0 }
+    if p.stuck > 4.0 {
+        p.stuck = 0.0
+        p.backing = 3.0
+    }
+    false
+}
+
+// --- Decisions --------------------------------------------------------------------------------------------
+
+priv fn think(mut p: Pilot, mut w: world.World, i: u64, g: sim.Galaxy, task: sim.Task) {
+    let busy = p.mood != .Working || w.crafts[i].ship.travel != .Off
+    p.think_wait = (if busy { 0.1 } else { 0.3 }) * w.rng.randd_range(0.85, 1.15)
+    if !p.autopilot { pick_enemy(mut p, mut w, i, g, task) }
+    if !is_same(task, p.task) {
+        p.task = task
+        p.done = false
+        p.landing.final = false
+        p.drilled = 0.0
+        p.rock = .None
+    }
+    look_out(mut p, mut w, i, task)
+}
+
+/// Whether a new task only repeats the old one.
+priv fn is_same(a: sim.Task, b: sim.Task) -> bool {
+    if a is .Dock { station, position, .. } { if b is .Dock { station: old, position: there, .. } { return station == old && position == there } }
+    a == b
+}
+
+/// The place in the world of a ship that a pilot can deal with. What is docked is out of reach.
+priv fn body_of(w: world.World, id: u32) -> Option<u64> {
+    let .Some(i) = w.find(id) else { return .None }
+    if w.crafts[i].is_target() { .Some(i) } else { .None }
+}
+
+priv fn pick_enemy(mut p: Pilot, mut w: world.World, i: u64, g: sim.Galaxy, task: sim.Task) {
+    if p.enemy is .Some(enemy) { if body_of(w, enemy) is .None { p.enemy = .None } }
+    let attacking = false
+    if task is .Attack { ship, .. } {
+        attacking = true
+        if p.armed && body_of(w, ship) is .Some(_) {
+            p.enemy = .Some(ship)
+            p.grudge = p.grudge.max(1.0)
+        }
+    }
+    if p.grudge <= 0.0 { p.enemy = .None }
+    let leaving = task is .Flee { .. }
+    if p.enemy is .None && p.armed && !leaving {
+        p.enemy = nearest_hostile(w, i, g, ENGAGE_RANGE)
+        if p.enemy is .Some(_) { p.grudge = 4.0 }
+    }
+    let was = p.mood
+    // A beaten fighter breaks off; the bolder ones wait longer.
+    let beaten = !attacking && w.crafts[i].health.hull_share() < core.lerpf(0.15, 0.3, 1.0 - p.skill)
+    p.mood = if p.enemy is .None { .Working } else if p.armed && !leaving && !beaten { .Fighting } else { .Fleeing }
+    if p.mood != .Fighting { return }
+    if was != .Fighting {
+        p.fight.mode = .Chase
+        p.fight.burst = 0.4
+    }
+    w.stop_travel(i, flight.Brake {})
+}
+
+/// The closest ship that this one attacks without being told to.
+priv fn nearest_hostile(w: world.World, i: u64, g: sim.Galaxy, reach: f64) -> Option<u32> {
+    let own = w.crafts[i].faction
+    let from = w.crafts[i].ship.position
+    let best: Option<u32> = .None
+    let least = reach * reach
+    for other in w.crafts {
+        if other.faction == own || !other.is_target() || other.health.invulnerable { continue }
+        let distance = from.sub(other.ship.position).length_sq().to_f64()
+        if distance < least && g.is_hostile(own, other.faction) {
+            least = distance
+            best = .Some(other.ship.id)
+        }
+    }
+    best
+}
+
+/// Looks for things to fly around: one ray along the flight path, moved around the hull's outline from time to
+/// time, and the ships nearby.
+priv fn look_out(mut p: Pilot, mut w: world.World, i: u64, task: sim.Task) {
+    let speed = w.crafts[i].ship.speed()
+    if speed < 5.0 || p.landing.final && p.mood == .Working && task is .Dock { .. } { return }
+    let half = w.crafts[i].half
+    let position = w.crafts[i].ship.position
+    let velocity = w.crafts[i].ship.velocity
+    let basis = w.crafts[i].ship.basis()
+    let way = core.divide(velocity, speed.to_f32())
+    if w.crafts[i].ship.is_travelling() {
+        let far = flight.travel_brake_distance(speed) + 500.0
+        if w.obstacle(i, way, far, gate_of(task), math.Vec3.ZERO) is .Some(_) { w.stop_travel(i, flight.Brake { hard: true }) }
+        return
+    }
+    p.avoid.probe = (p.avoid.probe + 1) % 5
+    let from = position
+    if p.avoid.probe > 0 {
+        let a = p.avoid.probe.to_f64() * std.f64.PI * 0.5
+        let out = basis.x_axis.scale(a.cos().to_f32()).add(basis.y_axis.scale(a.sin().to_f32()))
+        from = from.add(out.scale(half.min(12.0).to_f32()))
+    }
+    let reach = (speed * 2.6).clamp(60.0, 900.0) + half
+    if w.ray(w.crafts[i], from, from.add(way.scale(reach.to_f32()))) is .Some(hit) {
+        if !(hit.of is .Ship(_)) {
+            let slide = way.sub(hit.normal.scale(way.dot(hit.normal)))
+            let along = if core.length(slide).to_f64() > 0.15 { core.normalized(slide) } else { p.fight.side }
+            p.avoid.way = core.normalized(along.add(hit.normal.scale(0.6)))
+            p.avoid.time = 1.0
+            p.avoid.slowly = core.distance(position, hit.point).to_f64() < speed * 1.3 + half
+            return
+        }
+    }
+    let .Some(k) = w.threat(i, 2.2) else { return }
+    let other = w.crafts[k]
+    if p.enemy == .Some(other.ship.id) { return }
+    let away = other.ship.position.sub(position)
+    let closing = other.ship.velocity.sub(velocity)
+    let time = (-away.dot(closing).to_f64() / closing.length_sq().to_f64().max(1.0)).clamp(0.0, 2.5)
+    let miss = away.add(closing.scale(time.to_f32()))
+    let aside = if core.length(miss).to_f64() > 3.0 { core.normalized(miss) } else { basis.y_axis }
+    p.avoid.way = core.normalized(way.scale(0.6).sub(aside))
+    p.avoid.time = 0.6
+    p.avoid.slowly = false
+}
+
+/// The gate it wants to fly through, which must not stop its travel drive.
+priv fn gate_of(task: sim.Task) -> Option<u64> { if task is .Gate { to, .. } { .Some(to) } else { .None } }
+
+/// The way to go, or around what is in the way.
+priv fn detour(avoid: Avoid, way: math.Vec3) -> math.Vec3 { if avoid.time > 0.0 { avoid.way } else { way } }

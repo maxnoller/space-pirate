@@ -122,7 +122,7 @@ priv fn World.compare(mut w: World, step: u64, mut r: parity.Reader, mut t: Tall
                 if target is .Ship(_) | .Drone(_) { hits += 1 }
                 if harm == .Killed { kills += 1 }
             }
-            .Ship(_) | .Gun { .. } => {}
+            .Ship(_) | .Gun { .. } | .Drill { .. } => {}
         }
     }
     t.events.i64(0, impacts.to_i64())

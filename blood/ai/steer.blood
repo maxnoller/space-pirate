@@ -1,0 +1,35 @@
+namespace ai
+
+/// Turns the nose towards `way`: as fast as the ship can and still stop on the mark. `calm` ships turn gently;
+/// `upright` is how much they care about where up is, beyond the usual.
+priv fn steer(mut craft: world.Craft, way: math.Vec3, calm: bool, upright: f64) {
+    let stats = craft.ship.stats
+    let basis = craft.ship.basis()
+    let x = basis.x_axis.dot(way).to_f64()
+    let y = basis.y_axis.dot(way).to_f64()
+    let ahead = -basis.z_axis.dot(way).to_f64()
+    let sideways = (x * x + y * y).sqrt()
+    let angle = std.f64.atan2(sideways, ahead)
+    let pitch = 1.0
+    let yaw = 0.0
+    if sideways > 0.0001 {
+        pitch = y / sideways
+        yaw = x / sideways
+    }
+    let rates = stats.max_rotation_rate()
+    let limit = rates.x.min(rates.y).to_f64()
+    let alpha = stats.rotation_accel_deg.x.min(stats.rotation_accel_deg.y).to_f64() * (std.f64.PI / 180.0)
+    let rate = (angle * 3.2).min((alpha * angle).sqrt())
+    let gain = (rate / limit).min(1.0) * (if calm { 0.75 } else { 1.0 })
+    // Bank into turns like a person would; level out when flying straight.
+    let eager = if calm { 1.4 } else { 5.0 }
+    let level = 0.4 + upright
+    let bank_x = x * eager + basis.x_axis.y.to_f64() * level
+    let bank_y = y * eager + basis.y_axis.y.to_f64() * level
+    let bank = (bank_x * bank_x + bank_y * bank_y).sqrt()
+    // Straight up or down there is no level.
+    let upended = basis.z_axis.y.abs().to_f64() > 0.92 && angle < 0.2
+    let roll = 0.0
+    if bank * bank > 0.0004 && !upended { roll = (std.f64.atan2(bank_x, bank_y) * 1.3).clamp(-1.0, 1.0) * (bank * 2.0).clamp(0.0, 1.0) }
+    craft.command.rotation = core.vec3(pitch * gain, yaw * gain, roll * (if calm { 0.5 } else { 0.8 }))
+}

@@ -1,0 +1,259 @@
+namespace ai
+
+/// Further than this it is worth charging the travel drive, metres.
+priv const TRAVEL_FROM: f64 = 4500.0
+/// From here on a station is asked for a port, metres from its outside.
+priv const ASK_FROM: f64 = 3500.0
+
+/// How far the landing has come.
+@derive(Copy)
+priv struct Landing {
+    /// On the straight way in.
+    final: bool = false
+    time: f64 = 0.0
+}
+
+/// Where a miner drills.
+@derive(Copy)
+priv struct Rock { point: math.Vec3, normal: math.Vec3 }
+
+/// Where to fly, how fast to pass there, and how close is close enough.
+@derive(Copy)
+priv struct Goal {
+    position: math.Vec3
+    speed: f64 = 0.0
+    radius: f64
+    /// The gate it wants to fly through, to the sector with this number: that one does not stop the travel drive.
+    gate: Option<u64> = .None
+}
+
+/// Does what the task says.
+priv fn work(mut p: Pilot, mut w: world.World, g: sim.Galaxy, task: sim.Task, dt: f64) -> Option<Report> {
+    let .Some(i) = w.find(p.ship) else { return .None }
+    if !p.autopilot { w.crafts[i].aim = .None }
+    let top = w.crafts[i].ship.stats.max_speed_forward
+    let near = 120.0 + w.crafts[i].half
+    match task {
+        .Idle => {
+            p.rest(mut w, i)
+            .None
+        }
+        .Goto { position, follow: .Some(id) } => {
+            // Escort duty: the leader's place is refreshed all the time.
+            if body_of(w, id) is .Some(k) { p.keep_up(mut w, i, k) } else {
+                let _ = p.fly_to(mut w, i, Goal { position, speed: top * 0.7, radius: 300.0 })
+            }
+            .None
+        }
+        .Goto { position, follow: .None } => p.finish(p.fly_to(mut w, i, Goal { position, radius: near }))
+        .Dock { station, .. } => p.dock(mut w, i, station, dt)
+        .Flee { station: .Some(station), .. } => p.dock(mut w, i, station, dt)
+        .Flee { position, .. } => p.finish(p.fly_to(mut w, i, Goal { position, radius: near }))
+        .Gate { to, .. } => p.pass_gate(mut w, i, to)
+        .Attack { ship, .. } => {
+            // The target is too far away to be in the world: go where the simulation says it is.
+            if quarry(g, p.ship, ship) is .Some(position) {
+                let _ = p.fly_to(mut w, i, Goal { position, speed: top, radius: 400.0 })
+                return .None
+            }
+            p.rest(mut w, i)
+            p.finish(true)
+        }
+        .Mine { position } => {
+            p.mine(mut w, i, position, dt)
+            .None
+        }
+    }
+}
+
+/// Where the target of an attack is, if the attacker can get to it.
+priv fn quarry(g: sim.Galaxy, hunter: u32, target: u32) -> Option<math.Vec3> {
+    let .Some(from) = g.slot(hunter) else { return .None }
+    let .Some(to) = g.slot(target) else { return .None }
+    if g.ships[to].sector == g.ships[from].sector && g.ships[to].docked is .None { .Some(g.ships[to].position) } else { .None }
+}
+
+/// Reports the end of a task, once.
+priv fn Pilot.finish(mut p: Pilot, arrived: bool) -> Option<Report> {
+    if !arrived || p.done { return .None }
+    p.done = true
+    .Some(.Arrived)
+}
+
+/// Formation flying: a place beside and behind the leader, at the leader's speed.
+priv fn Pilot.keep_up(mut p: Pilot, mut w: world.World, i: u64, k: u64) {
+    let half = w.crafts[i].half
+    let gap = 70.0 + half + w.crafts[k].half * 1.5
+    let side = if p.phase % 2 == 1 { 1.0 } else { -1.0 }
+    let spot = w.crafts[k].pose().point(core.vec3(gap * side, 12.0 * (p.phase.to_f64() - 3.0), gap * 0.8))
+    let to = spot.sub(w.crafts[i].ship.position)
+    let leader_speed = w.crafts[k].ship.speed()
+    let travel = w.crafts[k].ship.travel
+    if core.length(to).to_f64() > 1500.0 && !w.crafts[k].ship.is_travelling() {
+        let _ = p.fly_to(mut w, i, Goal { position: spot, speed: leader_speed, radius: 100.0 })
+        return
+    }
+    let nose = w.crafts[k].ahead()
+    if w.crafts[i].ship.travel == .Off {
+        if travel == .Active && w.crafts[i].ahead().dot(nose).to_f64() > 0.99 { w.engage_travel(i) }
+    } else if travel != .Active {
+        w.stop_travel(i, flight.Brake {})
+    }
+    let top = w.crafts[i].ship.stats.max_speed_forward
+    let speed = leader_speed + to.dot(w.crafts[i].ahead()).to_f64() * 0.4
+    steer(mut w.crafts[i], detour(p.avoid, core.normalized(nose.scale(260.0).add(to))), !p.armed, 0.0)
+    w.crafts[i].ship.throttle = (speed / top).clamp(0.0, 1.0)
+    w.crafts[i].command.translation = math.Vec3.ZERO
+    w.crafts[i].command.boost = speed > top * 1.2 && !w.crafts[i].ship.boost_locked
+}
+
+/// Stops and waits.
+priv fn Pilot.rest(p: Pilot, mut w: world.World, i: u64) {
+    w.crafts[i].command = flight.Command {}
+    w.crafts[i].ship.throttle = 0.0
+    w.stop_travel(i, flight.Brake {})
+    if p.armed && p.avoid.time > 0.0 { steer(mut w.crafts[i], p.avoid.way, false, 0.0) }
+}
+
+/// Flies to a point, by travel drive when it is far. Tells whether it is there.
+priv fn Pilot.fly_to(mut p: Pilot, mut w: world.World, i: u64, goal: Goal) -> bool {
+    let position = w.crafts[i].ship.position
+    let distance = core.distance(position, goal.position).to_f64()
+    if distance <= goal.radius && !w.crafts[i].ship.is_travelling() {
+        if goal.speed <= 0.0 { p.rest(mut w, i) }
+        return true
+    }
+    let next = w.way_point(position, goal.position, w.crafts[i].half)
+    let to = next.sub(position)
+    let leg = core.length(to).to_f64()
+    let way = core.divide(to, leg.max(0.01).to_f32())
+    let is_last = next == goal.position
+    let top = w.crafts[i].ship.stats.max_speed_forward
+    let fast = top * (if p.armed { 1.0 } else { 0.85 })
+    let speed = fast
+    if is_last { speed = fast.min(goal.speed + (2.0 * p.brake * (distance - goal.radius * 0.7).max(0.0)).sqrt()) }
+    if p.avoid.time > 0.0 && !w.crafts[i].ship.is_travelling() {
+        way = p.avoid.way
+        if p.avoid.slowly { speed = speed.min(fast * 0.3) }
+    }
+    p.use_travel_drive(mut w, i, way, leg, if is_last { 500.0 + goal.radius } else { 300.0 }, goal.gate)
+    steer(mut w.crafts[i], way, !p.armed, 0.0)
+    let ahead = w.crafts[i].ahead().dot(way).to_f64()
+    w.crafts[i].ship.throttle = (speed / top).clamp(0.0, 1.0) * ((ahead - 0.3) / 0.6).clamp(0.06, 1.0)
+    w.crafts[i].command.translation = math.Vec3.ZERO
+    w.crafts[i].command.boost = false
+    false
+}
+
+/// Engages the drive for a long leg, and brakes `margin` before its end. `gate`: the one it flies to.
+priv fn Pilot.use_travel_drive(p: Pilot, mut w: world.World, i: u64, way: math.Vec3, distance: f64, margin: f64, gate: Option<u64>) {
+    let travel = w.crafts[i].ship.travel
+    if travel == .Off {
+        if distance > TRAVEL_FROM && p.avoid.time <= 0.0 && w.crafts[i].health.since_hit > 4.0
+            && w.crafts[i].ahead().dot(way).to_f64() > 0.9995
+            && w.obstacle(i, way, distance.min(6000.0), gate, math.Vec3.ZERO) is .None { w.engage_travel(i) }
+    } else if travel == .Active {
+        let speed = w.crafts[i].ship.speed()
+        let is_off_course = speed > 1500.0 && w.crafts[i].ship.velocity.dot(way).to_f64() < speed * 0.8
+        if is_off_course || distance <= flight.travel_brake_distance(speed) + margin { w.stop_travel(i, flight.Brake {}) }
+    }
+}
+
+priv fn Pilot.pass_gate(mut p: Pilot, mut w: world.World, i: u64, sector: u64) -> Option<Report> {
+    let .Some(gate) = w.gate_to(sector) else {
+        p.rest(mut w, i)
+        return .None
+    }
+    let inward = gate.pose.ahead()
+    let position = w.crafts[i].ship.position
+    let from = position.sub(gate.pose.position)
+    let along = from.dot(inward).to_f64()
+    let beside = core.length(from.sub(inward.scale(along.to_f32()))).to_f64()
+    if gate.is_crossed(p.before, position) { return .Some(.Crossed(sector)) }
+    let room = gate.opening.to_f64() * (0.45 + along / 1600.0) - w.crafts[i].half.min(30.0) * 0.5
+    if along > 0.0 && along < 1600.0 && beside < room {
+        // Lined up: straight through.
+        w.stop_travel(i, flight.Brake {})
+        let behind = gate.pose.position.sub(inward.scale(200.0))
+        steer(mut w.crafts[i], core.normalized(behind.sub(position)), !p.armed, 0.0)
+        w.crafts[i].ship.throttle = (120.0 / w.crafts[i].ship.stats.max_speed_forward).clamp(0.0, 1.0)
+        w.crafts[i].command.translation = math.Vec3.ZERO
+    } else {
+        let _ = p.fly_to(mut w, i, Goal { position: gate.pose.position.add(inward.scale(900.0)), speed: 80.0, radius: 60.0, gate: .Some(sector) })
+    }
+    .None
+}
+
+priv fn Pilot.dock(mut p: Pilot, mut w: world.World, at: u64, station: u64, dt: f64) -> Option<Report> {
+    let i = at
+    let .Some(s) = w.find_station(station) else {
+        p.rest(mut w, i)
+        return .None
+    }
+    let position = w.crafts[i].ship.position
+    let half = w.crafts[i].half
+    let port = w.stations[s].port_of(p.ship)
+    if port is .None && core.distance(position, w.stations[s].position).to_f64() < w.stations[s].radius + ASK_FROM { port = w.request_port(s, i) }
+    // A guest nobody sees may have made room, and left the world.
+    if w.find(p.ship) is .Some(now) { i = now }
+    let .Some(k) = port else {
+        // Too far away to ask, or all ports are taken: wait outside.
+        let away = core.normalized(position.sub(w.stations[s].position))
+        let spot = w.stations[s].position.add(away.scale((w.stations[s].radius + 1100.0).to_f32()))
+        let _ = p.fly_to(mut w, i, Goal { position: spot, radius: 250.0 })
+        return .None
+    }
+    if !p.landing.final {
+        p.landing.time = 0.0
+        // Heavy ships cannot hit a point exactly: close is enough, the thrusters do the rest.
+        let door = Goal { position: w.stations[s].approach(k, half), speed: 15.0, radius: (half * 5.0).clamp(45.0, 130.0) }
+        if p.fly_to(mut w, i, door) { p.landing.final = true }
+        return .None
+    }
+    p.landing.time += dt
+    let out = w.stations[s].ports[k].out()
+    let offset = position.sub(w.stations[s].ports[k].berth(half))
+    let along = offset.dot(out).to_f64()
+    let beside = offset.sub(out.scale(along.to_f32()))
+    let drift = core.length(beside).to_f64()
+    if drift > 220.0 || p.landing.time > 120.0 {
+        p.landing.final = false
+        return .None
+    }
+    steer(mut w.crafts[i], out.neg(), !p.armed, 1.0)
+    // Glide down the line; the side thrusters keep the ship on it.
+    let is_lined_up = w.crafts[i].ahead().dot(out.neg()).to_f64() > 0.97 && drift < 3.0 + along * 0.08
+    let stats = w.crafts[i].ship.stats
+    let push = stats.thrust_lateral / stats.mass_kg
+    let back = beside.scale((-((push * drift).sqrt().min(drift * 0.6) / drift.max(0.01))).to_f32())
+    let local = core.to_local(w.crafts[i].ship.basis(), back)
+    let translation = core.vec3(
+        (local.x.to_f64() / stats.max_speed_lateral).clamp(-1.0, 1.0), (local.y.to_f64() / stats.max_speed_vertical).clamp(-1.0, 1.0), 0.0,
+    )
+    w.crafts[i].ship.throttle = if is_lined_up { (along * 0.28).clamp(5.0, 60.0) / w.crafts[i].ship.stats.max_speed_forward } else { 0.0 }
+    w.crafts[i].command.translation = translation
+    w.crafts[i].command.boost = false
+    if core.length(offset).to_f64() < 7.0 { .Some(.Docked { station, port: k }) } else { .None }
+}
+
+/// Hovers in front of a rock near `spot`, and drills.
+priv fn Pilot.mine(mut p: Pilot, mut w: world.World, i: u64, spot: math.Vec3, dt: f64) {
+    if p.rock is .None {
+        if !p.fly_to(mut w, i, Goal { position: spot, speed: 20.0, radius: 500.0 }) { return }
+        p.rock = if w.find_rock(i) is .Some(hit) { .Some(Rock { point: hit.point, normal: hit.normal }) } else {
+            .Some(Rock { point: spot, normal: math.Vec3.Y })
+        }
+    }
+    let .Some(rock) = p.rock else { return }
+    let stand = rock.point.add(rock.normal.scale((w.crafts[i].half + 35.0).to_f32()))
+    if core.distance(w.crafts[i].ship.position, stand).to_f64() > 40.0 {
+        let _ = p.fly_to(mut w, i, Goal { position: stand, radius: 30.0 })
+        return
+    }
+    p.rest(mut w, i)
+    steer(mut w.crafts[i], core.normalized(rock.point.sub(w.crafts[i].ship.position)), !p.armed, 0.0)
+    let before = (p.drilled * 3.0).floor()
+    p.drilled += dt
+    // Sparks, three times a second.
+    if (p.drilled * 3.0).floor() != before { w.events.push(.Drill { ship: p.ship, point: rock.point, normal: rock.normal }) }
+}

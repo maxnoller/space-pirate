@@ -1,0 +1,158 @@
+/// Pilots against the game. Where everybody is comes from the file before every update; what the pilots make of
+/// it has to come out by itself.
+namespace ai
+
+priv const DELTA: f64 = 0.05
+
+priv struct Tallies {
+    /// Moods, enemies, travel, triggers, reports, ports.
+    choices: parity.Tally
+    /// Stick, throttle, guns.
+    commands: parity.Tally
+}
+
+test "pilots command their ships as in the game" {
+    provide { std.sys.Host } {
+        let r = parity.Reader.open("pilot.bin")?
+        let w = world.World.new(shapes.Library.open(std.sys.Fs.read("parity/data/shapes.bin")?)?, 1)
+        let g = sim.Galaxy.new(sim.NewGame { seed: 1 })
+        let crew = gather(mut w, mut g, mut r)
+        let t = Tallies { choices: parity.Tally.new("pilots: decisions"), commands: parity.Tally.limited("pilots: commands", 0.01) }
+        let dice: i64 = 0
+        for _ in 0..r.cases { replay(mut w, mut g, mut crew, mut dice, mut r, mut t) }
+        assert r.at_end()
+        t.choices.check_rare(1000)
+        t.commands.check_rare(1000)
+    }
+}
+
+/// The sector of the script, with the player's ship first and a pilot for each of the others.
+priv fn gather(mut w: world.World, mut g: sim.Galaxy, mut r: parity.Reader) -> Vec<Pilot> {
+    for _ in 0..r.count() {
+        let id = r.count()
+        let kind = data.STATION_TYPES[r.count()]
+        w.add_station(id, kind, r.vec3())
+    }
+    let to = r.count()
+    w.add_gate(to, r.vec3())
+    let own = g.add_ship(.Marlin, sim.Place { sector: 0, position: core.vec3(500.0, 900.0, 0.0) }, .Player, "Own")
+    assert own == r.i64().to_u32()
+    let _ = w.add_craft(world.NewCraft { id: own, class: .Marlin, faction: .Player, piloted: true, position: math.Vec3.ZERO })
+    let crew: Vec<Pilot> = []
+    for _ in 0..r.count() {
+        let id = r.i64().to_u32()
+        let class = data.SHIP_CLASSES[r.count()]
+        let faction = data.FACTIONS[r.count()]
+        assert g.add_ship(class, sim.Place { sector: 0, position: math.Vec3.ZERO }, faction, "Crew") == id
+        let .Some(slot) = g.slot(id) else { continue }
+        g.ships[slot].skill = r.f64()
+        let i = w.add_craft(world.NewCraft { id, class, faction, position: math.Vec3.ZERO })
+        let pilot = Pilot.new(w.crafts[i], g.ships[slot])
+        assert (pilot.skill - r.f64()).abs() < 1e-12
+        crew.push(pilot)
+    }
+    for sector in 0u64..2 {
+        let ghost = sim.Place { sector, position: core.vec3(-9000.0, 500.0, -12_000.0) }
+        assert g.add_ship(.Mule, ghost, .RedWake, "Ghost") == r.i64().to_u32()
+    }
+    crew
+}
+
+priv fn replay(mut w: world.World, mut g: sim.Galaxy, mut crew: Vec<Pilot>, mut dice: i64, mut r: parity.Reader, mut t: Tallies) {
+    for _ in 0..r.count() { follow_event(mut w, mut g, mut crew, mut dice, mut r) }
+    read_ship(mut w, 0, mut r)
+    for pilot in crew {
+        let .Some(i) = w.find(pilot.ship) else { continue }
+        read_ship(mut w, i, mut r)
+        g.report_motion(pilot.ship, w.crafts[i].ship.position, math.Vec3.ZERO, math.Quat.IDENTITY)
+    }
+    w.events.clear()
+    for pilot in mut crew {
+        let .Some(slot) = g.slot(pilot.ship) else { continue }
+        dice += 1
+        w.rng = core.Rng.new(dice)
+        let task = g.ships[slot].task
+        let report = pilot.update(mut w, g, task, DELTA)
+        compare(w, pilot, report, mut r, mut t)
+    }
+    t.choices.i64(w.events.count({ e => e is .Drill { .. } }).to_i64(), r.i64())
+}
+
+priv fn follow_event(mut w: world.World, mut g: sim.Galaxy, mut crew: Vec<Pilot>, mut dice: i64, mut r: parity.Reader) {
+    let kind = r.i64()
+    let id = r.i64().to_u32()
+    if kind == 3 {
+        // A docked ship at a big port.
+        let .Some(s) = w.find_station(r.count()) else { return }
+        let .Some(port) = w.stations[s].reserve(id, math.Vec3.ZERO, true) else { return }
+        let i = w.add_craft(world.NewCraft { id, class: .Mule, faction: .Korrin, position: math.Vec3.ZERO })
+        let berth = w.stations[s].ports[port].berth(w.crafts[i].half)
+        w.place(i, berth, core.quat_of(w.stations[s].ports[port].pose.basis), math.Vec3.ZERO)
+        w.hold(i, true)
+        return
+    }
+    let .Some(p) = crew.find_index({ pilot => pilot.ship == id }) else { return }
+    if kind == 0 {
+        dice += 1
+        w.rng = core.Rng.new(dice)
+        crew[p].provoke(mut w, r.i64().to_u32())
+    } else if kind == 1 {
+        if g.slot(id) is .Some(slot) { g.ships[slot].task = read_task(mut r) }
+    } else {
+        if w.find_station(r.count()) is .Some(s) { w.stations[s].release(id) }
+        crew[p].launch = r.f64()
+    }
+}
+
+priv fn read_task(mut r: parity.Reader) -> sim.Task {
+    let kind = r.i64()
+    let target = r.i64()
+    let follows = r.bool()
+    let position = r.vec3()
+    if kind == 1 { return .Goto { position, follow: if follows { Option<u32>.Some(target.to_u32()) } else { Option<u32>.None } } }
+    if kind == 2 { return .Dock { station: target.to_u64(), position, landing: false } }
+    if kind == 3 { return .Gate { to: target.to_u64(), position } }
+    if kind == 4 { return .Attack { ship: target.to_u32(), position } }
+    if kind == 5 { return .Flee { station: if target >= 0 { Option<u64>.Some(target.to_u64()) } else { Option<u64>.None }, gate: .None, position } }
+    if kind == 6 { return .Mine { position } }
+    .Idle
+}
+
+priv fn read_ship(mut w: world.World, i: u64, mut r: parity.Reader) {
+    let position = r.vec3()
+    let rotation = r.quat()
+    w.place(i, position, rotation, r.vec3())
+    w.crafts[i].health.hull = w.crafts[i].health.max_hull * r.f32().to_f64()
+    w.crafts[i].health.since_hit = r.f32().to_f64()
+    w.crafts[i].ship.throttle = r.f32().to_f64()
+    w.crafts[i].ship.boost_energy = r.f32().to_f64()
+    w.crafts[i].ship.boost_locked = r.bool()
+    w.crafts[i].ship.travel = travel(r.u8())
+}
+
+priv fn travel(tag: u8) -> flight.Travel { [flight.Travel.Off, .Charging, .Active, .Braking][tag.to_u64()] }
+
+priv fn compare(w: world.World, pilot: Pilot, report: Option<Report>, mut r: parity.Reader, mut t: Tallies) {
+    let .Some(i) = w.find(pilot.ship) else { return }
+    let craft = w.crafts[i]
+    t.commands.vec3(craft.command.rotation, r.vec3())
+    t.commands.vec3(craft.command.translation, r.vec3())
+    t.commands.f32(craft.ship.throttle.to_f32(), r.f32())
+    t.commands.vec3(craft.aim ?? math.Vec3.ZERO, r.vec3())
+    t.choices.bool(craft.command.boost, r.bool())
+    t.choices.bool(craft.fire, r.bool())
+    t.choices.bool(craft.ship.travel == travel(r.u8()), true)
+    t.choices.bool(pilot.mood == [Mood.Working, .Fighting, .Fleeing][r.u8().to_u64()], true)
+    let (kind, number) = match report {
+        .None => (0i64, -1i64)
+        .Some(.Arrived) => (1i64, -1i64)
+        .Some(.Docked { station, .. }) => (2i64, station.to_i64())
+        .Some(.Crossed(to)) => (3i64, to.to_i64())
+    }
+    t.choices.i64(kind, r.u8().to_i64())
+    t.choices.i64(number, r.i64())
+    t.choices.i64(if pilot.enemy is .Some(id) { id.to_i64() } else { -1 }, r.i64())
+    let ports: i64 = 0
+    for station in w.stations { ports = ports * 10 + (if station.port_of(pilot.ship) is .Some(k) { k.to_i64() + 1 } else { 0 }) }
+    t.choices.i64(ports, r.i64())
+}

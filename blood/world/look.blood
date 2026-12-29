@@ -67,6 +67,25 @@ priv fn around(center: math.Vec3, clear: f64, from: math.Vec3, to: math.Vec3, ne
     .Some(center.add(core.normalized(away).scale(clear.to_f32()).scale(1.3)))
 }
 
+/// How far a miner looks for a rock, metres.
+priv const ROCK_RANGE: f32 = 2500.0
+
+/// The surface of the closest rock that stands still, seen from a ship.
+pub fn World.find_rock(w: World, i: u64) -> Option<collide.Hit> {
+    let from = w.crafts[i].ship.position
+    let best = math.Vec3.ZERO
+    let least = ROCK_RANGE * ROCK_RANGE
+    for body in w.space.bodies {
+        if body.gone || body.inverse_mass != 0.0 || !(body.of is .Rock(_)) { continue }
+        let distance = body.position.sub(from).length_sq()
+        if distance < least {
+            least = distance
+            best = body.position
+        }
+    }
+    if least == ROCK_RANGE * ROCK_RANGE { .None } else { w.ray(w.crafts[i], from, best) }
+}
+
 /// What keeps the travel drive from running along `way` for `distance` metres. Big things are checked with room
 /// around them, everything else with a ray, which starts `offset` beside the ship's middle. `ignored`: the
 /// sector whose gate the ship flies to.

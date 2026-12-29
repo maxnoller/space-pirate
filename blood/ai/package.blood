@@ -1,0 +1,10 @@
+/// Computer pilots. They turn the simulation's task for a ship into the commands that a player's hands would
+/// give, fight and run away, and fly the player's ship while the autopilot is on. Pure.
+Package {
+    name: "ai"
+    deps: [
+        Dep { name: "core" }, Dep { name: "data" }, Dep { name: "flight" }, Dep { name: "combat" }, Dep { name: "collide" },
+        Dep { name: "sim" }, Dep { name: "world" }, Dep { name: "math", source: .Blood },
+    ]
+    test_deps: [Dep { name: "parity", caps: [.Env, .Fs, .Stdio] }, Dep { name: "shapes" }]
+}

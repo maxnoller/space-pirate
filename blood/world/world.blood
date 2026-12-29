@@ -25,6 +25,8 @@ pub enum Event {
     Impact(Impact)
     /// Somebody was shot at. `harm` is nothing if it did not hurt.
     Hit { target: collide.Of, by: Option<u32>, harm: combat.Harm, amount: f64 }
+    /// A miner's drill bites into a rock.
+    Drill { ship: u32, point: math.Vec3, normal: math.Vec3 }
 }
 
 pub struct Impact {
