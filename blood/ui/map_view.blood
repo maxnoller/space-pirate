@@ -1,0 +1,729 @@
+/// The map itself: one plane from the whole galaxy down to a single sector. Sectors are discs at their place in the
+/// galaxy, with what is in them drawn to scale, so zooming in needs no other view.
+///
+/// A point of the map is a galaxy coordinate with y down; in a sector, x is right and z is down.
+namespace ui
+
+/// Something that can be pointed at.
+@derive(Copy, Eq) pub enum Thing { None, Sector(u64), Station(u64), Ship(u32), Gate { sector: u64, to: u64 }, Field { sector: u64, index: u64 } }
+
+/// How near the pointer has to be.
+priv const REACH: f32 = 13.0
+priv const DRAG_START: f32 = 5.0
+/// The radius of a sector, in units on the screen, from which more of it appears.
+priv const FROM_ICONS: f32 = 110.0
+priv const FROM_NAMES: f32 = 210.0
+priv const FROM_SHIP_NAMES: f32 = 900.0
+priv const MAP: u64 = 7_770_100
+/// Behind everything on the map.
+priv const VOID: engine.Color = engine.Color { r: 0.012, g: 0.017, b: 0.024 }
+
+struct Atlas {
+    view: Rect = Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }
+    center: math.Vec2 = math.Vec2.ZERO
+    /// Units on the screen for one of the map.
+    zoom: f32 = 100.0
+    /// Where the camera is going.
+    goal: math.Vec2 = math.Vec2.ZERO
+    goal_zoom: f32 = 100.0
+    /// The radius of a sector on the map, and what the map spans.
+    disc: f32 = 0.4
+    low: math.Vec2 = math.Vec2.ZERO
+    high: math.Vec2 = math.Vec2.ZERO
+    is_fitted: bool = false
+
+    thing: Thing = .None
+    /// The company's ships that take orders now.
+    crew: Vec<u32> = []
+    hover: Thing = .None
+
+    /// 0: all; else one more than the tag.
+    faction: u64 = 0
+    ware: u64 = 0
+    role: u64 = 0
+    ships: bool = true
+    stations: bool = true
+    fields: bool = true
+
+    /// A place for this is wanted, and the one chosen so far.
+    placing: Option<data.StationType> = .None
+    site: Option<sim.Place> = .None
+
+    pressed: Option<math.Vec2> = .None
+    pointer: math.Vec2 = math.Vec2.ZERO
+    dragged: bool = false
+    boxed: bool = false
+    /// Keys or a gamepad move the map under a cross in its middle.
+    aimed: bool = false
+    clicked: f64 = -1.0
+    taken: Vec<Rect> = []
+    /// Where buttons lie on the map: nothing below them is pointed at.
+    covered: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    covered_low: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+/// The player wants to know what can be done here.
+@derive(Copy) struct Asked { thing: Thing, place: Option<sim.Place>, at: math.Vec2 }
+
+priv fn seat(s: sim.Sector) -> math.Vec2 { math.Vec2.new(s.map.x, -s.map.y) }
+
+/// Learns how big the galaxy is.
+fn Atlas.fit(mut a: Atlas, g: sim.Galaxy) {
+    let nearest = std.f32.INFINITY
+    a.low = seat(g.sectors[0])
+    a.high = a.low
+    for i in 0..g.sectors.len() {
+        let p = seat(g.sectors[i])
+        a.low = math.Vec2.new(a.low.x.min(p.x), a.low.y.min(p.y))
+        a.high = math.Vec2.new(a.high.x.max(p.x), a.high.y.max(p.y))
+        for j in 0..i { nearest = nearest.min(p.sub(seat(g.sectors[j])).length()) }
+    }
+    a.disc = if nearest < std.f32.INFINITY { nearest * 0.41 } else { 0.4 }
+    let edge = math.Vec2.new(a.disc * 1.25, a.disc * 1.4)
+    a.low = a.low.sub(edge)
+    a.high = a.high.add(edge)
+    a.is_fitted = true
+}
+
+// --- Places ---------------------------------------------------------------------------------------------------
+
+fn Atlas.point(a: Atlas, g: sim.Galaxy, p: sim.Place) -> math.Vec2 {
+    let s = g.sectors[p.sector]
+    seat(s).add(math.Vec2.new(p.position.x, p.position.z).scale(a.disc / s.radius.to_f32()))
+}
+
+fn Atlas.shown(a: Atlas, point: math.Vec2) -> math.Vec2 { point.sub(a.center).scale(a.zoom).add(a.view.middle()) }
+fn Atlas.under(a: Atlas, at: math.Vec2) -> math.Vec2 { at.sub(a.view.middle()).scale(1.0 / a.zoom).add(a.center) }
+fn Atlas.spot(a: Atlas, g: sim.Galaxy, p: sim.Place) -> math.Vec2 { a.shown(a.point(g, p)) }
+
+/// The place under a point of the screen; none between the sectors.
+fn Atlas.place_at(a: Atlas, g: sim.Galaxy, at: math.Vec2) -> Option<sim.Place> {
+    let p = a.under(at)
+    for i in 0..g.sectors.len() {
+        let off = p.sub(seat(g.sectors[i]))
+        if off.length() > a.disc * 1.02 { continue }
+        let there = off.scale(g.sectors[i].radius.to_f32() / a.disc)
+        return .Some(sim.Place { sector: i, position: math.Vec3.new(there.x, 0.0, there.y) })
+    }
+    .None
+}
+
+/// Where a thing is now, if it still is.
+fn place_of_thing(g: sim.Galaxy, t: Thing) -> Option<sim.Place> {
+    match t {
+        .None => .None
+        .Sector(sector) => .Some(sim.Place { sector, position: math.Vec3.ZERO })
+        .Station(i) => .Some(sim.Place { sector: g.stations[i].sector, position: g.stations[i].position })
+        .Ship(id) => if g.slot(id) is .Some(slot) { .Some(sim.Place { sector: g.ships[slot].sector, position: g.ships[slot].position }) } else { .None }
+        .Gate { sector, to } => .Some(sim.Place { sector, position: gate_of(g, sector, to) })
+        .Field { sector, index } => .Some(sim.Place { sector, position: g.sectors[sector].fields[index].position })
+    }
+}
+
+fn gate_of(g: sim.Galaxy, from: u64, to: u64) -> math.Vec3 {
+    for gate in g.sectors[from].gates { if gate.to == to { return gate.position } }
+    math.Vec3.ZERO
+}
+
+// --- Camera ---------------------------------------------------------------------------------------------------
+
+fn Atlas.radius(a: Atlas) -> f32 { a.disc * a.zoom }
+
+priv fn Atlas.least(a: Atlas) -> f32 { (a.view.w / (a.high.x - a.low.x)).min(a.view.h / (a.high.y - a.low.y)) }
+priv fn Atlas.limited(a: Atlas, zoom: f32) -> f32 { std.f32.clamp(zoom, a.least() * 0.8, a.view.h * 6.0 / a.disc) }
+
+fn Atlas.fly_to(mut a: Atlas, point: math.Vec2, zoom: f32) { a.goal = point; a.goal_zoom = a.limited(zoom) }
+fn Atlas.jump(mut a: Atlas) { a.center = a.goal; a.zoom = a.goal_zoom }
+
+fn Atlas.show_galaxy(mut a: Atlas) { a.fly_to(a.low.add(a.high).scale(0.5), a.least()) }
+/// The title above the disc needs its own room.
+fn Atlas.show_sector(mut a: Atlas, g: sim.Galaxy, sector: u64) { a.fly_to(seat(g.sectors[sector]), (a.view.h * 0.5 - 44.0) / a.disc) }
+fn Atlas.show_place(mut a: Atlas, g: sim.Galaxy, p: sim.Place) { a.fly_to(a.point(g, p), (a.view.h * 0.9 / a.disc).max(a.goal_zoom)) }
+
+fn Atlas.show(mut a: Atlas, g: sim.Galaxy, t: Thing) {
+    if t is .Sector(i) { a.show_sector(g, i) } else if place_of_thing(g, t) is .Some(p) { a.show_place(g, p) }
+}
+
+/// The point under `at` stays where it is.
+fn Atlas.zoom_at(mut a: Atlas, at: math.Vec2, by: f32) {
+    let off = at.sub(a.view.middle())
+    let anchor = off.scale(1.0 / a.goal_zoom).add(a.goal)
+    a.goal_zoom = a.limited(a.goal_zoom * by)
+    a.goal = a.held(anchor.sub(off.scale(1.0 / a.goal_zoom)))
+}
+
+priv fn Atlas.held(a: Atlas, p: math.Vec2) -> math.Vec2 { math.Vec2.new(std.f32.clamp(p.x, a.low.x, a.high.x), std.f32.clamp(p.y, a.low.y, a.high.y)) }
+
+fn Atlas.pan(mut a: Atlas, by: math.Vec2) { a.goal = a.held(a.goal.sub(by.scale(1.0 / a.goal_zoom))) }
+
+priv fn Atlas.glide(mut a: Atlas, dt: f32, calm: bool) {
+    if calm { a.jump(); return }
+    let k = 1.0 - std.f32.exp(-14.0 * dt)
+    // The zoom moves in proportion and takes the middle along, so that the point under the mouse stays put.
+    let before = a.zoom
+    a.zoom = before * std.f32.pow(a.goal_zoom / before, k)
+    if std.f32.abs(a.zoom / a.goal_zoom - 1.0) < 0.001 { a.zoom = a.goal_zoom }
+    let share = if std.f32.abs(a.goal_zoom / before - 1.0) > 0.001 { (1.0 / before - 1.0 / a.zoom) / (1.0 / before - 1.0 / a.goal_zoom) } else { k }
+    a.center = a.center.add(a.goal.sub(a.center).scale(std.f32.clamp(share, 0.0, 1.0)))
+    if a.goal.sub(a.center).length() * a.zoom < 0.2 { a.center = a.goal }
+}
+
+// --- Finding and choosing ---------------------------------------------------------------------------------------
+
+fn Atlas.sees_ship(a: Atlas, g: sim.Galaxy, slot: u64) -> bool {
+    let s = g.ships[slot]
+    if s.id == g.player || s.owner == .Player && a.crew.contains(s.id) { return true }
+    a.ships && (g.sectors[s.sector].known || s.owner == .Player) && (a.faction == 0 || s.owner.tag() + 1 == a.faction) && (a.role == 0 || data.CLASSES[s.class.tag()].role == ROLES[a.role - 1])
+}
+
+const ROLES: [data.Role; 4] = [.Fighter, .Freighter, .Miner, .Escort]
+
+priv fn Atlas.sees_station(a: Atlas, g: sim.Galaxy, i: u64) -> bool { a.stations && (g.sectors[g.stations[i].sector].known || g.stations[i].owner == .Player) }
+
+/// The others stay as faint landmarks.
+priv fn Atlas.suits(a: Atlas, s: sim.Station) -> bool { (a.faction == 0 || s.owner.tag() + 1 == a.faction) && (a.ware == 0 || s.trades(data.WARES[a.ware - 1])) }
+
+priv fn off_by(p: math.Vec3, from: math.Vec2) -> f32 { math.Vec2.new(p.x - from.x, p.z - from.y).length() }
+
+fn Atlas.thing_at(a: Atlas, g: sim.Galaxy, at: math.Vec2) -> Thing {
+    let point = a.under(at)
+    let near = REACH / a.zoom
+    for i in 0..g.sectors.len() {
+        let s = g.sectors[i]
+        let off = point.sub(seat(s))
+        if off.length() > a.disc * 1.1 + near { continue }
+        if a.radius() > FROM_ICONS * 0.5 {
+            // In metres, so that a ship costs one subtraction.
+            let metres = s.radius.to_f32() / a.disc
+            let (x, z, px) = (off.x * metres, off.y * metres, a.zoom / metres)
+            let here = math.Vec2.new(x, z)
+            let best = REACH
+            let found: Thing = .None
+            for slot in s.ships {
+                let ship = g.ships[slot]
+                if ship.docked is .Some(_) { continue }
+                // What is small and moves wins over the big things below, and the company's ships over all.
+                let d = off_by(ship.position, here) * px - (if ship.owner == .Player { 4.0 } else { 1.0 })
+                if d < best && a.sees_ship(g, slot) { best = d; found = .Ship(ship.id) }
+            }
+            for k in s.stations { let d = off_by(g.stations[k].position, here) * px; if d < best && a.sees_station(g, k) { best = d; found = .Station(k) } }
+            if found != .None { return found }
+            for gate in s.gates { if off_by(gate.position, here) * px < REACH { return .Gate { sector: i, to: gate.to } } }
+            if a.fields && s.known { for k in 0..s.fields.len() { if off_by(s.fields[k].position, here) * px < 16.0 { return .Field { sector: i, index: k } } } }
+        }
+        if off.length() <= a.disc * 1.02 { return .Sector(i) }
+    }
+    .None
+}
+
+/// Chooses like a click. The company's ships become those that take orders.
+fn Atlas.pick(mut a: Atlas, g: sim.Galaxy, t: Thing, add: bool) {
+    let own: Option<u32> = if t is .Ship(id) && g.slot(id) is .Some(slot) && g.ships[slot].owner == .Player { .Some(id) } else { .None }
+    if own is .Some(id) && add {
+        if a.crew.contains(id) { a.crew.retain(|x: u32| -> bool { x != id }) } else { a.crew.push(id) }
+    } else {
+        a.crew.clear()
+        if own is .Some(id) { a.crew.push(id) }
+    }
+    a.thing = t
+}
+
+priv fn Atlas.pick_box(mut a: Atlas, g: sim.Galaxy, box: Rect) {
+    a.crew.clear()
+    for slot in g.fleet {
+        let s = g.ships[slot]
+        if s.owner == .Player && s.id != g.player && s.docked is .None && box.contains(a.spot(g, sim.Place { sector: s.sector, position: s.position })) { a.crew.push(s.id) }
+    }
+    a.thing = if a.crew.is_empty() { .None } else { .Ship(a.crew[0]) }
+}
+
+priv fn between(a: math.Vec2, b: math.Vec2) -> Rect { Rect.new(a.x.min(b.x), a.y.min(b.y), std.f32.abs(a.x - b.x), std.f32.abs(a.y - b.y)) }
+
+priv const ARROWS: [(u32, f32, f32); 4] = [(79, -1.0, 0.0), (80, 1.0, 0.0), (81, 0.0, -1.0), (82, 0.0, 1.0)]
+
+/// Takes in what mouse, keys and gamepad do on the map, and moves the camera.
+fn Atlas.steer(mut a: Atlas, mut u: Ui, g: sim.Galaxy, i: engine.Input) -> Option<Asked> {
+    if !a.is_fitted {
+        a.fit(g)
+        a.show_galaxy()
+        a.jump()
+        a.pick(g, .Ship(g.player), false)
+        a.show(g, a.thing)
+    }
+    let t = u.touch(MAP, a.view, true)
+    u.note(.Panel, "map", a.view, MAP, true, false)
+    if u.by_pointer { a.aimed = false }
+    let out: Option<Asked> = .None
+    let over = u.by_pointer && u.is_over(a.view) && !a.covered.contains(u.pointer) && !(a.placing.is_some() && a.covered_low.contains(u.pointer))
+    if over && u.wheel != 0.0 { a.zoom_at(u.pointer, std.f32.pow(1.22, u.wheel)) }
+
+    // The mouse: a click chooses, dragging moves, with Shift it draws a box around ships.
+    if t.held && a.pressed is .None && u.press { a.pressed = .Some(u.pointer); a.dragged = false; a.boxed = u.shift }
+    if a.pressed is .Some(from) {
+        if u.pointer.sub(from).length() > DRAG_START { a.dragged = true }
+        if a.dragged && !a.boxed && t.held { a.pan(u.pointer.sub(a.pointer)); a.jump() }
+        if u.release {
+            if a.boxed && a.dragged { a.pick_box(g, between(from, u.pointer)) }
+            else if !a.dragged && t.clicked { a.choose(mut u, g, u.pointer) }
+        }
+        if !u.down { a.pressed = .None }
+    } else if t.clicked { a.choose(mut u, g, a.view.middle()) }
+    a.pointer = u.pointer
+    if over && u.press_right { out = a.ask(g, u.pointer) }
+
+    // Keys and gamepad move the map under the cross in the middle.
+    if t.focused && !u.by_pointer {
+        a.aimed = true
+        let by = math.Vec2.ZERO
+        if u.on_pad {
+            by = math.Vec2.new(-firm(i.axes[2]), -firm(i.axes[3]))
+            let lever = firm(i.axes[5]) - firm(i.axes[4])
+            if lever != 0.0 { a.zoom_at(a.view.middle(), std.f32.exp(lever * 2.0 * u.dt)) }
+            u.turn = 0.0
+        } else {
+            for (key, x, y) in ARROWS { for h in i.held { if h.key == .Key(key) { by = by.add(math.Vec2.new(x, y)) } } }
+            if u.nav == .Up || u.nav == .Down || u.nav == .Left || u.nav == .Right { u.nav = .None }
+            if i.typed(.Key(46)) || i.typed(.Key(87)) { a.zoom_at(a.view.middle(), 1.25) }
+            if i.typed(.Key(45)) || i.typed(.Key(86)) { a.zoom_at(a.view.middle(), 0.8) }
+            if u.take(.First) { a.pick(g, .Ship(g.player), false); a.show(g, a.thing) }
+        }
+        if by != math.Vec2.ZERO { a.pan(by.scale(900.0 * u.dt)) }
+        if u.take(.Clear) || i.typed(.Key(101)) { out = a.ask(g, a.view.middle()) }
+    }
+    a.glide(u.dt, u.calm)
+    // While the map itself moves under the mouse nothing is pointed at.
+    a.hover = if a.aimed { a.thing_at(g, a.view.middle()) } else if over && !a.dragged { a.thing_at(g, u.pointer) } else { .None }
+    if a.pressed is .None { a.dragged = false }
+    // What is gone cannot stay chosen.
+    if a.thing != .None && place_of_thing(g, a.thing) is .None { a.thing = .None }
+    a.crew.retain(|id: u32| -> bool { g.slot(id) is .Some(_) })
+    out
+}
+
+priv fn firm(x: f32) -> f32 { if std.f32.abs(x) < 0.2 { 0.0 } else { x } }
+
+priv fn Atlas.choose(mut a: Atlas, mut u: Ui, g: sim.Galaxy, at: math.Vec2) {
+    u.play(.Click)
+    if a.placing is .Some(_) {
+        if a.place_at(g, at) is .Some(place) { a.site = .Some(place) }
+        return
+    }
+    let t = a.thing_at(g, at)
+    // Twice, or once more with a key: closer.
+    if t != .None && t == a.thing && !u.shift && (u.time - a.clicked < 0.35 || !u.by_pointer) { a.show(g, t) }
+    a.clicked = u.time
+    a.pick(g, t, u.shift)
+}
+
+priv fn Atlas.ask(a: Atlas, g: sim.Galaxy, at: math.Vec2) -> Option<Asked> {
+    let (thing, place) = (a.thing_at(g, at), a.place_at(g, at))
+    if thing == .None && place is .None { return .None }
+    .Some(Asked { thing, place, at })
+}
+
+// --- Drawing --------------------------------------------------------------------------------------------------
+
+fn Ui.circle(mut u: Ui, at: math.Vec2, radius: f32, width: f32, color: engine.Color) {
+    let s = u.scale
+    u.canvas.arc(at.x * s, at.y * s, radius * s, std.f32.max(width * s, 1.0), 0.0, std.f32.PI, u.tint(color))
+}
+
+fn Ui.dot(mut u: Ui, at: math.Vec2, radius: f32, color: engine.Color) {
+    let s = u.scale
+    u.canvas.box((at.x - radius) * s, (at.y - radius) * s, radius * 2.0 * s, radius * 2.0 * s, u.tint(color), radius * s)
+}
+
+/// The piece of a line that lies in the box.
+priv fn cut_line(box: Rect, a: math.Vec2, b: math.Vec2) -> Option<(math.Vec2, math.Vec2)> {
+    let d = b.sub(a)
+    let (from, to) = (0.0f32, 1.0f32)
+    for (p, q) in [(-d.x, a.x - box.x), (d.x, box.right() - a.x), (-d.y, a.y - box.y), (d.y, box.bottom() - a.y)] {
+        if p == 0.0 { if q < 0.0 { return .None }; continue }
+        let r = q / p
+        if p < 0.0 { from = from.max(r) } else { to = to.min(r) }
+    }
+    if from >= to { .None } else { .Some((a.add(d.scale(from)), a.add(d.scale(to)))) }
+}
+
+fn Atlas.stroke(a: Atlas, mut u: Ui, from: math.Vec2, to: math.Vec2, width: f32, color: engine.Color, dashed: bool) {
+    let .Some((p, q)) = cut_line(a.view, from, to) else { return }
+    if !dashed { u.line(p.x, p.y, q.x, q.y, width, color); return }
+    let way = q.sub(p)
+    let long = way.length()
+    let step = way.scale(13.0 / long.max(1.0))
+    for k in 0..(long / 13.0).ceil().to_u64() {
+        let x = p.add(step.scale(k.to_f32()))
+        let left = long - 13.0 * k.to_f32()
+        let y = x.add(step.scale((left / 13.0).min(0.6)))
+        u.line(x.x, x.y, y.x, y.y, width, color)
+    }
+}
+
+/// Text beside a point, where there is still room. `gap` below 0: in the middle of it.
+priv fn Atlas.label(mut a: Atlas, mut u: Ui, p: math.Vec2, gap: f32, text: str, color: engine.Color, anyway: bool) {
+    let w = u.width(text, SMALL)
+    let h: f32 = 17.0
+    let sides: [Rect; 4] = if gap < 0.0 { [Rect.new(p.x - w * 0.5, p.y - h * 0.5, w, h); 4] } else {
+        [Rect.new(p.x + gap, p.y - h * 0.5, w, h), Rect.new(p.x + gap, p.y + h * 0.45, w, h), Rect.new(p.x - gap - w, p.y - h * 0.5, w, h), Rect.new(p.x - gap - w, p.y + h * 0.45, w, h)]
+    }
+    let place: Option<Rect> = if anyway { .Some(sides[0]) } else { .None }
+    for side in sides {
+        // At the edge the other side has room.
+        let free = side.x >= a.view.x + 4.0 && side.right() <= a.view.right() - 4.0
+        if free { for t in a.taken { if t.x < side.right() && side.x < t.right() && t.y < side.bottom() && side.y < t.bottom() { free = false; break } } }
+        if free { place = .Some(side); break }
+    }
+    let .Some(box) = place else { return }
+    a.taken.push(box)
+    let _ = u.text(box.x, box.y + h * 0.5, SMALL, color, text)
+}
+
+priv fn Atlas.is_near(a: Atlas, p: math.Vec2, margin: f32) -> bool {
+    p.x > a.view.x - margin && p.x < a.view.right() + margin && p.y > a.view.y - margin && p.y < a.view.bottom() + margin
+}
+
+/// `goal`: the player's destination.
+fn Atlas.draw(mut a: Atlas, mut u: Ui, g: sim.Galaxy, goal: Option<sim.Place>) {
+    let outer = u.clip
+    u.fill(a.view, VOID, CORNER)
+    u.set_clip(outer.meet(a.view))
+    a.taken.clear()
+    let r = a.radius()
+    for i in 0..g.sectors.len() {
+        for gate in g.sectors[i].gates {
+            if gate.to < i { continue }
+            let lit = is_gate(a.thing, i, gate.to)
+            a.stroke(mut u, a.spot(g, sim.Place { sector: i, position: gate.position }), a.spot(g, sim.Place { sector: gate.to, position: gate_of(g, gate.to, i) }), 1.0, if lit { faded(TEXT, 0.8) } else { faded(LINE, 0.26) }, false)
+        }
+    }
+    let visible: Vec<u64> = []
+    for i in 0..g.sectors.len() { if a.is_near(a.shown(seat(g.sectors[i])), r) { visible.push(i) } }
+    for i in visible { a.draw_sector(mut u, g, i, r) }
+    if a.stations && r > FROM_ICONS * 0.35 { a.draw_stations(mut u, g, visible, r) }
+    // The names of the stations come first where both would want the same place.
+    if r < FROM_NAMES * 2.2 { for i in visible { a.draw_title(mut u, g, i, r) } }
+    a.draw_ways(mut u, g, goal)
+    a.draw_ships(mut u, g, visible, r)
+    a.draw_marks(mut u, g, goal)
+    if a.placing is .Some(kind) { a.draw_site(mut u, g, kind) }
+    else if a.boxed && a.dragged && a.pressed is .Some(from) {
+        let box = between(from, u.pointer)
+        u.fill(box, faded(ACCENT, 0.08), 0.0)
+        u.outline(box, ACCENT, 1.0, 0.0)
+    } else { a.draw_hover(mut u, g) }
+    if a.aimed {
+        let c = a.view.middle()
+        for (x, y) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] { u.line(c.x + x * 6.0, c.y + y * 6.0, c.x + x * 17.0, c.y + y * 17.0, 1.5, TEXT) }
+    }
+    u.set_clip(outer)
+    let ring = u.focused() == MAP && !u.by_pointer
+    u.outline(a.view, if ring { faded(ACCENT, 0.9) } else { LINE }, if ring { 2.0 } else { 1.0 }, CORNER)
+}
+
+priv fn is_gate(t: Thing, x: u64, y: u64) -> bool { if t is .Gate { sector, to } { sector == x && to == y || sector == y && to == x } else { false } }
+
+priv fn Atlas.draw_sector(mut a: Atlas, mut u: Ui, g: sim.Galaxy, i: u64, r: f32) {
+    let s = g.sectors[i]
+    let c = a.shown(seat(s))
+    let color = u.vision.faction(s.owner)
+    let chosen = a.thing == .Sector(i)
+    u.dot(c, r, faded(color, if r < a.view.h { 0.055 } else { 0.03 }))
+    u.circle(c, r, if chosen { 2.0 } else { 1.0 }, faded(color, if chosen { 0.95 } else { 0.42 }))
+    if r > FROM_NAMES {
+        // A ring for every 10 km, for a feeling of the distances.
+        let n = (s.radius / 10_000.0).to_u64()
+        for k in 1..n + 1 {
+            let ring = r * (k * 10_000).to_f32() / s.radius.to_f32()
+            if ring < r * 0.99 { u.circle(c, ring, 1.0, faded(TEXT, 0.09)) }
+            let _ = u.text(c.x + 5.0, c.y - ring + 11.0, SMALL, faded(TEXT_DIM, 0.75), "${k * 10} km")
+        }
+        u.line(c.x - 6.0, c.y, c.x + 6.0, c.y, 1.0, faded(TEXT, 0.25))
+        u.line(c.x, c.y - 6.0, c.x, c.y + 6.0, 1.0, faded(TEXT, 0.25))
+    }
+    if a.fields && s.known { for k in 0..s.fields.len() { a.draw_field(mut u, g, i, k, r) } }
+    if r > FROM_ICONS * 0.35 {
+        for gate in s.gates {
+            let p = a.spot(g, sim.Place { sector: i, position: gate.position })
+            if !a.is_near(p, 10.0) { continue }
+            let size = std.f32.clamp(r * 0.02, 3.0, 7.0)
+            u.dot(p, size + 2.0, VOID)
+            u.circle(p, size, 2.0, if is_gate(a.thing, i, gate.to) { WHITE } else { TEXT_DIM })
+            if r > FROM_NAMES { a.label(mut u, p, size + 6.0, "Gate to ${g.sectors[gate.to].name}", TEXT_DIM, false) }
+        }
+    }
+}
+
+/// Dotted rings: loose rocks, not to be taken for the lines of sectors and distances.
+priv fn Atlas.draw_field(mut a: Atlas, mut u: Ui, g: sim.Galaxy, sector: u64, index: u64, r: f32) {
+    let f = g.sectors[sector].fields[index]
+    let p = a.spot(g, sim.Place { sector, position: f.position })
+    let size = ((f.radius / g.sectors[sector].radius).to_f32() * r).max(5.0)
+    if !a.is_near(p, size) { return }
+    let lit = a.thing == .Field { sector, index } || a.ware == f.ware.tag() + 1
+    let color = if lit { TEXT } else { TEXT_DIM }
+    if size < 26.0 { u.dot(p, size, faded(color, if lit { 0.28 } else { 0.11 })); return }
+    let n = std.num.clamp((size * 0.45).to_i64(), 8, 40)
+    let dot = std.f32.clamp(size * 0.035, 0.9, 1.8)
+    for (share, light) in [(1.0f32, 0.6f32), (0.62, 0.4)] {
+        for k in 0..n {
+            let turn = std.f32.PI * 2.0 * k.to_f32() / n.to_f32() + share
+            u.dot(p.add(math.Vec2.new(std.f32.cos(turn), std.f32.sin(turn)).scale(size * share)), dot, faded(color, light))
+        }
+    }
+    if r > FROM_ICONS { a.label(mut u, p, -1.0, f.ware.name(), color, false) }
+}
+
+priv fn Atlas.draw_stations(mut a: Atlas, mut u: Ui, g: sim.Galaxy, visible: [u64], r: f32) {
+    let size = std.f32.clamp(r * 0.022, 2.2, 6.5)
+    // The own ones and the chosen one get a place for their names first.
+    let first: Vec<u64> = []
+    let rest: Vec<u64> = []
+    for i in visible {
+        for k in g.sectors[i].stations {
+            if !a.sees_station(g, k) || !a.is_near(a.spot(g, sim.Place { sector: i, position: g.stations[k].position }), 20.0) { continue }
+            if g.stations[k].owner == .Player || a.thing == .Station(k) { first.push(k) } else { rest.push(k) }
+        }
+    }
+    first.append_copy(rest)
+    for k in first {
+        let s = g.stations[k]
+        let p = a.spot(g, sim.Place { sector: s.sector, position: s.position })
+        let color = u.vision.faction(s.owner)
+        u.station_mark(p, size, s, if a.suits(s) { color } else { faded(color, 0.22) })
+        a.taken.push(Rect.new(p.x - size, p.y - size, size * 2.0, size * 2.0))
+    }
+    if r < FROM_NAMES && a.ware == 0 { return }
+    for k in first {
+        let s = g.stations[k]
+        if !a.suits(s) { continue }
+        let p = a.spot(g, sim.Place { sector: s.sector, position: s.position })
+        if a.ware > 0 {
+            let ware = data.WARES[a.ware - 1]
+            let verb = if s.sells(ware) && s.buys(ware) { "Trades" } else if s.sells(ware) { "Sells" } else { "Buys" }
+            a.label(mut u, p, size + 6.0, if r > FROM_ICONS { "$verb at ${grouped(s.price(ware))}" } else { grouped(s.price(ware)) }, if s.sells(ware) && !s.buys(ware) { u.good() } else { TEXT }, true)
+        }
+        if r > FROM_NAMES { a.label(mut u, p, size + 6.0, s.name, if s.owner == .Player { TEXT } else { faded(TEXT, 0.85) }, false) }
+    }
+}
+
+/// The shape tells what a station is for: a diamond for trade, a hexagon for ships, a square for production. Hollow while
+/// it is being built.
+fn Ui.station_mark(mut u: Ui, p: math.Vec2, size: f32, s: sim.Station, color: engine.Color) {
+    if s.kind == .TradeHub {
+        for (k, c) in [(size * 1.6 + 2.0, VOID), (size * 1.6, color)] {
+            u.triangle(beside(p, -k, 0.0), beside(p, 0.0, -k), beside(p, k, 0.0), c)
+            u.triangle(beside(p, -k, 0.0), beside(p, k, 0.0), beside(p, 0.0, k), c)
+        }
+    } else if data.STATIONS[s.kind.tag()].yard {
+        for (k, c) in [(size * 1.35 + 2.0, VOID), (size * 1.35, color)] {
+            let (x, y) = (k * 0.5, k * 0.866)
+            u.triangle(beside(p, -k, 0.0), beside(p, -x, -y), beside(p, -x, y), c)
+            u.triangle(beside(p, -x, -y), beside(p, x, -y), beside(p, -x, y), c)
+            u.triangle(beside(p, x, -y), beside(p, x, y), beside(p, -x, y), c)
+            u.triangle(beside(p, x, -y), beside(p, k, 0.0), beside(p, x, y), c)
+        }
+    } else {
+        let k = size * 0.95
+        u.fill(Rect.new(p.x - k - 2.0, p.y - k - 2.0, k * 2.0 + 4.0, k * 2.0 + 4.0), VOID, 0.0)
+        u.fill(Rect.new(p.x - k, p.y - k, k * 2.0, k * 2.0), color, 0.0)
+    }
+    if size > 4.0 && !s.is_built() { u.dot(p, size * 0.6, VOID) }
+}
+
+priv fn beside(p: math.Vec2, x: f32, y: f32) -> math.Vec2 { math.Vec2.new(p.x + x, p.y + y) }
+
+priv fn Atlas.draw_title(mut a: Atlas, mut u: Ui, g: sim.Galaxy, i: u64, r: f32) {
+    let s = g.sectors[i]
+    let c = a.shown(seat(s))
+    let size = if r > 60.0 { 17.0 } else { SMALL }
+    let y = c.y - r - (if r > 48.0 { 29.0 } else { 12.0 })
+    let _ = u.text(c.x - u.width(s.name, size) * 0.5, y, size, TEXT, s.name)
+    if r <= 48.0 { return }
+    let text = if s.known { security_name(s.security) } else { "Not visited yet" }
+    let _ = u.text(c.x - u.width(text, SMALL) * 0.5, y + 18.0, SMALL, if s.security < 0.4 { u.security_color(s.security) } else { TEXT_DIM }, text)
+}
+
+priv fn Atlas.draw_ships(mut a: Atlas, mut u: Ui, g: sim.Galaxy, visible: [u64], r: f32) {
+    let size = std.f32.clamp(r * 0.013, 1.7, 6.5)
+    let detail = size > 2.6
+    let tints: Vec<engine.Color> = [u.vision.faction(f) for f in data.FACTIONS]
+    for i in visible {
+        let s = g.sectors[i]
+        let middle = a.shown(seat(s))
+        let k = r / s.radius.to_f32()
+        for slot in s.ships {
+            let ship = g.ships[slot]
+            if ship.docked is .Some(_) || ship.id == g.player { continue }
+            let p = math.Vec2.new(middle.x + ship.position.x * k, middle.y + ship.position.z * k)
+            if !a.is_near(p, 10.0) || !a.sees_ship(g, slot) { continue }
+            let own = ship.owner == .Player
+            let m = if own { (size * 1.35).max(4.2) } else { size }
+            let color = faded(tints[ship.owner.tag()], if own { 1.0 } else if detail { 0.9 } else { 0.65 })
+            // From afar every ship is a speck; what it is and where it flies appears when there is room for it.
+            if !detail && !own { u.triangle(math.Vec2.new(p.x, p.y - m), math.Vec2.new(p.x - m, p.y + m), math.Vec2.new(p.x + m, p.y + m), color); continue }
+            // Ships that are only reckoned with have no speed of their own; they look where they are going.
+            let way = if ship.task.position() is .Some(there) && core.length(ship.velocity) < 1.0 { there.sub(ship.position) } else { ship.velocity }
+            let dir = heading(way, m)
+            let side = math.Vec2.new(-dir.y, dir.x)
+            let role = data.CLASSES[ship.class.tag()].role
+            let (left, right) = (p.sub(dir).sub(side.scale(0.85)), p.sub(dir).add(side.scale(0.85)))
+            if role == .Freighter || role == .Miner {
+                let (a0, a1) = (p.add(dir.scale(1.3)).sub(side.scale(0.45)), p.add(dir.scale(1.3)).add(side.scale(0.45)))
+                u.triangle(a1, a0, left, color)
+                u.triangle(a1, left, right, color)
+            } else { u.triangle(p.add(dir.scale(1.7)), left, right, color) }
+            if r > FROM_SHIP_NAMES || own && r > FROM_NAMES { a.label(mut u, p, m + 7.0, ship.name, if own { ACCENT } else { TEXT_DIM }, false) }
+        }
+    }
+}
+
+/// Where something flies on the map; up if it stands still.
+priv fn heading(v: math.Vec3, long: f32) -> math.Vec2 {
+    let d = math.Vec2.new(v.x, v.z)
+    let l = d.length()
+    if l > 1.0 { d.scale(long / l) } else { math.Vec2.new(0.0, -long) }
+}
+
+/// The needle's colour is the player's, on every scale.
+priv fn Atlas.draw_marks(mut a: Atlas, mut u: Ui, g: sim.Galaxy, goal: Option<sim.Place>) {
+    if goal is .Some(place) {
+        let p = a.spot(g, place)
+        u.line(p.x, p.y, p.x, p.y - 21.0, 1.5, TEXT)
+        u.triangle(math.Vec2.new(p.x, p.y - 22.0), math.Vec2.new(p.x + 14.0, p.y - 16.5), math.Vec2.new(p.x, p.y - 11.0), TEXT)
+    }
+    for id in a.crew { if id != g.player && place_of_thing(g, .Ship(id)) is .Some(place) { u.circle(a.spot(g, place), 12.0, 1.5, ACCENT) } }
+    let covered = if a.thing is .Ship(id) { a.crew.contains(id) } else { a.thing is .Sector(_) }
+    if !covered && place_of_thing(g, a.thing) is .Some(place) { u.circle(a.spot(g, place), 14.0, 1.5, TEXT) }
+    let .Some(slot) = g.player_slot() else { return }
+    let me = g.ships[slot]
+    let p = a.spot(g, sim.Place { sector: me.sector, position: me.position })
+    let d = heading(me.rotation.mul_vec3(math.Vec3.new(0.0, 0.0, -100.0)), 1.0)
+    let side = math.Vec2.new(-d.y, d.x)
+    u.circle(p, 14.0, 1.5, NEEDLE)
+    let (tip, notch) = (p.add(d.scale(9.0)), p.sub(d.scale(3.0)))
+    u.triangle(tip, notch, p.sub(d.scale(6.0)).sub(side.scale(5.5)), WHITE)
+    u.triangle(tip, notch, p.sub(d.scale(6.0)).add(side.scale(5.5)), WHITE)
+}
+
+priv fn Atlas.draw_ways(mut a: Atlas, mut u: Ui, g: sim.Galaxy, goal: Option<sim.Place>) {
+    let ids = a.crew.clone()
+    if a.thing is .Ship(id) && !ids.contains(id) { ids.push(id) }
+    for id in ids {
+        let .Some(slot) = g.slot(id) else { continue }
+        if id == g.player { continue }
+        let s = g.ships[slot]
+        let fights = !s.orders.is_empty() && s.orders[0] is .Attack { .. }
+        let color = if fights { u.bad() } else if s.owner == .Player { ACCENT } else { TEXT_DIM }
+        a.draw_way(mut u, g, stops_of(g, slot), sim.Place { sector: s.sector, position: s.position }, color, false)
+    }
+    if goal is .Some(place) && g.player_slot() is .Some(slot) { a.draw_way(mut u, g, [place], sim.Place { sector: g.ships[slot].sector, position: g.ships[slot].position }, TEXT, true) }
+}
+
+/// Along the stops, through the gates.
+fn way_along(g: sim.Galaxy, from: sim.Place, stops: [sim.Place]) -> Vec<sim.Place> {
+    let out: Vec<sim.Place> = [from]
+    let here = from.sector
+    for stop in stops {
+        let route = g.find_route(here, stop.sector)
+        if route.is_empty() { continue }
+        for i in 1..route.len() {
+            out.push(sim.Place { sector: route[i - 1], position: gate_of(g, route[i - 1], route[i]) })
+            out.push(sim.Place { sector: route[i], position: gate_of(g, route[i], route[i - 1]) })
+        }
+        out.push(stop)
+        here = stop.sector
+    }
+    out
+}
+
+priv fn yard_at(g: sim.Galaxy, i: Option<u64>) -> Option<sim.Place> { if i is .Some(k) { place_of_thing(g, .Station(k)) } else { .None } }
+
+/// Where a ship's orders lead it, one after the other.
+fn stops_of(g: sim.Galaxy, slot: u64) -> Vec<sim.Place> {
+    let out: Vec<sim.Place> = []
+    let s = g.ships[slot]
+    for i in 0..s.orders.len() {
+        // The deal being carried out says more than the order it comes from.
+        if i == 0 && s.deal is .Some(deal) {
+            if !deal.delivering && yard_at(g, deal.from) is .Some(p) { out.push(p) }
+            if yard_at(g, deal.to) is .Some(p) { out.push(p) }
+            continue
+        }
+        match s.orders[i] {
+            .Move { sector, position } => out.push(sim.Place { sector, position })
+            .Dock { station: k } | .Supply { station: k, .. } => { if yard_at(g, .Some(k)) is .Some(p) { out.push(p) } }
+            .Trade { from, to, .. } => { for k in [from, to] { if yard_at(g, k) is .Some(p) { out.push(p) } } }
+            .Mine { sector, .. } | .Patrol { sector, .. } => { if sector != s.sector { out.push(sim.Place { sector, position: math.Vec3.ZERO }) } }
+            .Escort { ship: .Some(id), .. } | .Attack { ship: id } | .WaitFor { ship: id, .. } => { if place_of_thing(g, .Ship(id)) is .Some(p) { out.push(p) } }
+            _ => {}
+        }
+    }
+    if out.is_empty() && s.task.position() is .Some(position) { out.push(sim.Place { sector: s.sector, position }) }
+    out
+}
+
+priv fn Atlas.draw_way(mut a: Atlas, mut u: Ui, g: sim.Galaxy, stops: [sim.Place], from: sim.Place, color: engine.Color, dashed: bool) {
+    let way = way_along(g, from, stops)
+    if way.len() < 2 { return }
+    let at = a.spot(g, way[0])
+    for p in way[1..way.len()] {
+        let next = a.spot(g, p)
+        a.stroke(mut u, at, next, 1.5, faded(color, 0.8), dashed)
+        at = next
+    }
+    u.dot(at, 3.5, color)
+}
+
+priv fn Atlas.draw_hover(mut a: Atlas, mut u: Ui, g: sim.Galaxy) {
+    if a.hover is .None || a.hover is .Sector(_) { return }
+    let .Some(place) = place_of_thing(g, a.hover) else { return }
+    let p = a.spot(g, place)
+    u.circle(p, 12.0, 1.0, faded(TEXT, 0.6))
+    let (title, text) = match a.hover {
+        .Ship(id) => if g.slot(id) is .Some(slot) { (g.ships[slot].name.clone(), "${g.ships[slot].owner.name()}  ·  ${if id == g.player { "You" } else { g.ship_status(id) }}") } else { ("", "") }
+        .Station(i) => (g.stations[i].name.clone(), "${g.stations[i].kind.name()}  ·  ${g.stations[i].owner.name()}")
+        .Gate { to, .. } => ("Gate to ${g.sectors[to].name}", "")
+        .Field { sector, index } => ("${g.sectors[sector].fields[index].ware.name()} field", "")
+        _ => ("", "")
+    }
+    a.card(mut u, math.Vec2.new(p.x + 18.0, p.y + 12.0), title, text, TEXT_DIM)
+}
+
+priv fn Atlas.card(a: Atlas, mut u: Ui, at: math.Vec2, title: str, text: str, color: engine.Color) {
+    let w = u.width(title, 16.0).max(u.width(text, SMALL)) + 22.0
+    let h: f32 = if text == "" { 30.0 } else { 50.0 }
+    let box = Rect.new(std.f32.clamp(at.x, a.view.x + 4.0, a.view.right() - w - 4.0), std.f32.clamp(at.y, a.view.y + 4.0, a.view.bottom() - h - 4.0), w, h)
+    u.panel(box, engine.Color { r: 0.055, g: 0.069, b: 0.083 }, LINE_STRONG)
+    let _ = u.text(box.x + 11.0, box.y + 15.0, 16.0, TEXT, title)
+    if text != "" { let _ = u.text(box.x + 11.0, box.y + 35.0, SMALL, color, text) }
+}
+
+/// Why a station cannot stand there, or nothing.
+fn site_problem(g: sim.Galaxy, kind: data.StationType, place: sim.Place) -> str {
+    g.check_site(kind, place) catch { sim.Refused { why } => { return why } }
+    ""
+}
+
+priv fn Atlas.draw_site(mut a: Atlas, mut u: Ui, g: sim.Galaxy, kind: data.StationType) {
+    if a.site is .Some(place) {
+        let p = a.spot(g, place)
+        u.fill(Rect.new(p.x - 7.0, p.y - 7.0, 14.0, 14.0), ACCENT, 0.0)
+        u.circle(p, 16.0, 1.5, ACCENT)
+    }
+    if !a.aimed && !(u.by_pointer && u.is_over(a.view) && !a.covered.contains(u.pointer) && !a.covered_low.contains(u.pointer)) { return }
+    let at = if a.aimed { a.view.middle() } else { u.pointer }
+    let under = math.Vec2.new(at.x + 15.0, at.y + 12.0)
+    let .Some(place) = a.place_at(g, at) else { a.card(mut u, under, "Choose a place inside a sector", "", TEXT_DIM); return }
+    let near: Option<(f32, u64)> = .None
+    for i in g.sectors[place.sector].stations {
+        let d = core.distance(g.stations[i].position, place.position)
+        if near is .Some((least, _)) && least <= d {} else { near = .Some((d, i)) }
+    }
+    let why = site_problem(g, kind, place)
+    u.outline(Rect.new(at.x - 7.0, at.y - 7.0, 14.0, 14.0), if why == "" { ACCENT } else { u.bad() }, 2.0, 0.0)
+    let text = if why != "" { why } else if near is .Some((d, i)) { "${far_text(d.to_f64())} to ${g.stations[i].name}" } else { "No other station here" }
+    a.card(mut u, under, "${kind.name()} in ${g.sectors[place.sector].name}", text, if why == "" { TEXT_DIM } else { u.warn() })
+}
+
+/// "850 m", "12.4 km"
+pub fn far_text(metres: f64) -> str { if metres < 1000.0 { "${metres.round().to_i64()} m" } else if metres < 100_000.0 { "${tenths(metres / 1000.0)} km" } else { "${grouped((metres / 1000.0).round().to_i64())} km" } }

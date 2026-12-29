@@ -231,7 +231,7 @@ pub fn Ui.begin(mut u: Ui, i: engine.Input, width: f32, height: f32, dt: f32, ba
         else if i.typed(.Key(42)) { .Backspace } else if i.typed(.Key(76)) { .Delete } else if !control { .None }
         else if i.typed(.Label(97)) { .All } else if i.typed(.Label(99)) { .Copy } else if i.typed(.Label(118)) { .Paste } else if i.typed(.Label(120)) { .Cut } else { .None }
     u.typed = if control { "" } else { i.text.clone() }
-    if u.nav != .None { u.by_pointer = false }
+    if u.nav != .None || u.on_pad && (u.turn != 0.0 || pushed_axis(i.axes[2]) != 0.0 || u.pulled[0] || u.pulled[1]) { u.by_pointer = false }
 }
 
 priv fn pushed_axis(v: f32) -> f32 { if std.f32.abs(v) < 0.25 { 0.0 } else { v } }

@@ -69,7 +69,8 @@ priv fn off(at: math.Vec2, k: f32, x: f32, y: f32) -> math.Vec2 { math.Vec2.new(
 
 /// A small button with a picture instead of a word; `text` explains it. Not a stop for the focus.
 pub fn Ui.icon_button(mut u: Ui, id: u64, box: Rect, icon: Icon, text: str) -> bool {
-    let over = u.is_over(box)
+    // It lies on top of rows and fields, and takes the click from them.
+    let over = u.is_over(box) || u.active == id && u.is_live() && u.by_pointer && box.contains(u.pointer)
     if over { u.hot_next = id }
     if over && u.press { u.active = id }
     let clicked = over && u.release && u.active == id
@@ -228,6 +229,21 @@ pub fn Ui.segments(mut u: Ui, base: u64, box: Rect, names: [str], open: [bool], 
         if t.clicked && i != current { current = i; u.play(.Click) }
     }
     current != before
+}
+
+/// A small box to tick, with its name beside it: for filters, where a `switch` takes too much room.
+pub fn Ui.check(mut u: Ui, id: u64, box: Rect, mut on: bool, name: str) -> bool {
+    let t = u.touch(id, box, true)
+    u.note(.Switch, name, box, id, true, false)
+    if t.clicked { on = !on; u.play(.Tick) }
+    if !u.is_seen(box) { return t.clicked }
+    let lit = t.over || t.focused && !u.by_pointer
+    let mark = Rect.new(box.x + 2.0, box.middle().y - 8.0, 16.0, 16.0)
+    u.panel(mark, if on { faded(ACCENT, 0.22) } else if lit { FILL_HOVER } else { FILL }, if on { ACCENT } else { LINE_STRONG })
+    if on { u.icon(.Tick, mark.middle(), 12.0, ACCENT) }
+    u.label(Rect { x: box.x + 25.0, w: box.w - 25.0, ..box }, name, 16.0, if lit { TEXT } else { TEXT_DIM }, .Left)
+    u.focus_ring(t, box)
+    t.clicked
 }
 
 /// Chooses how many, from 0 to `most`, which may be thousands: keys go in twenty steps, with Shift one by one.

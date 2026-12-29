@@ -1,10 +1,13 @@
 /// What lies above the page: open lists, explanations, questions.
 namespace ui
 
-/// The open list of a `dropdown`.
+/// The open list of a `dropdown`, or a menu.
 pub struct Popup {
     owner: u64 = 0
     names: Vec<str> = []
+    /// Which of them are titles, not to be chosen.
+    heads: Vec<u64> = []
+    /// `NO_ENTRY`: a menu, in which nothing is chosen yet.
     current: u64 = 0
     anchor: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     /// Chosen, for the owner to fetch.
@@ -13,6 +16,18 @@ pub struct Popup {
 }
 
 priv const LINE_HEIGHT: f32 = 38.0
+priv const NO_ENTRY: u64 = std.u64.MAX
+
+/// Opens a menu at a point; `chosen` tells in a later frame what became of it. `heads`: the lines that are titles.
+pub fn Ui.open_menu(mut u: Ui, id: u64, at: math.Vec2, move names: Vec<str>, move heads: Vec<u64>) {
+    u.popup = Popup { owner: id, names: move names, heads: move heads, current: NO_ENTRY, anchor: Rect.new(at.x + 2.0, at.y - 2.0, 0.0, 0.0) }
+    u.play(.Click)
+}
+
+pub fn Ui.chosen(mut u: Ui, id: u64) -> Option<u64> {
+    if u.popup.picked_for != id { return .None }
+    std.mem.replace(mut u.popup.picked, .None)
+}
 
 /// A choice among many: opens a list. Returns true if another one was chosen.
 pub fn Ui.dropdown(mut u: Ui, id: u64, box: Rect, names: [str], mut index: u64, name: str, enabled: bool) -> bool {
@@ -62,6 +77,11 @@ fn Ui.draw_popup(mut u: Ui) {
     for i in 0..count {
         let line = Rect.new(a.body.x, a.body.y + LINE_HEIGHT * i.to_f32(), a.body.w, LINE_HEIGHT)
         if !u.is_near(line) { continue }
+        if p.heads.contains(i) {
+            u.label(Rect { y: line.y + 3.0, ..line.inset(10.0, 0.0) }, p.names[i], SMALL, TEXT_DIM, .Left)
+            u.rule(line.x, line.bottom() - 3.0, line.w, LINE)
+            continue
+        }
         if i == p.current { u.start_here() }
         let one = nth(p.owner, i + 10)
         let t = u.touch(one, line, true)
@@ -76,7 +96,7 @@ fn Ui.draw_popup(mut u: Ui) {
         }
     }
     u.end_scroll(a, a.body.y + LINE_HEIGHT * count.to_f32())
-    if u.take(.Back) || u.is_live() && u.press && !box.contains(u.pointer) { keep = false; u.play(.Back) }
+    if u.take(.Back) || u.is_live() && (u.press || u.press_right) && !box.contains(u.pointer) { keep = false; u.play(.Back) }
     if !keep { p.owner = 0 }
     u.popup = move p
     u.lower()

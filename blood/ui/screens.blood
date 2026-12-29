@@ -10,7 +10,8 @@ namespace ui
 
 struct TabInfo { tab: Tab, name: str, action: str, tip: str }
 
-const TABS: [TabInfo; 2] = [
+const TABS: [TabInfo; 3] = [
+    TabInfo { tab: .Map, name: "Map", action: "open_map", tip: "The galaxy, your ships and their orders" },
     TabInfo { tab: .Station, name: "Station", action: "", tip: "Trade, ships and services at a station" },
     TabInfo { tab: .Missions, name: "Missions", action: "open_missions", tip: "Offers and active missions" },
 ]
@@ -25,6 +26,13 @@ const TABS: [TabInfo; 2] = [
     Course(u64)
     /// To what a mission is about.
     Pursue(u32)
+    /// The same to anything on the map; `fly`: and off it goes.
+    Mark { thing: Thing, place: sim.Place, fly: bool }
+    Uncourse
+    /// To the map, with this in its middle.
+    Show(Thing)
+    /// To the map, to choose a place for a station.
+    Found(data.StationType)
 }
 
 /// What a page asks before it does something that cannot be undone.
@@ -52,11 +60,18 @@ pub struct Screens {
     docked: bool = false
     /// The station the ship is told to fly to.
     course: Option<u64> = .None
+    /// Where it is told to fly, and to what.
+    goal: Option<sim.Place> = .None
+    aim: Thing = .None
+    /// The player flies, and is not docked or dead.
+    flying: bool = false
+    chart: Chart = Chart {}
     market: Market = Market.new()
     yard: Yard = Yard.new()
     hangar: Hangar = Hangar.new()
     pilots: Pilots = Pilots.new()
     board: Board = Board.new()
+    form: OrderForm = OrderForm {}
     /// Which missions the page of missions shows.
     lists: u64 = 0
 }
@@ -123,7 +138,8 @@ fn Screens.follow(mut c: Screens, mut u: Ui, go: Go) {
             c.checked = 0.0
             c.turn(mut u, true)
         }
-        .Close | .Undock | .Course(_) | .Pursue(_) => {}
+        .Show(_) | .Found(_) => { let fresh = c.open != .Some(.Map); c.open = .Some(.Map); c.turn(mut u, fresh) }
+        .Close | .Undock | .Course(_) | .Pursue(_) | .Mark { .. } | .Uncourse => {}
     }
 }
 
@@ -155,10 +171,11 @@ pub fn Screens.frame(mut c: Screens, mut m: Menus, mut s: session.Session, i: en
     match tab {
         .Station => c.station_page(mut m.u, mut s.galaxy, page)
         .Missions => c.missions_page(mut m.u, mut s.galaxy, page)
-        .Map | .Company | .Encyclopedia => {}
+        .Map => c.map_page(mut m.u, mut s.galaxy, i, page)
+        .Company | .Encyclopedia => {}
     }
     m.u.alpha = 1.0
-    c.status_line(mut m.u, foot)
+    c.status_line(mut m.u, foot, tab)
     c.answer(mut m.u, mut s.galaxy)
     if !writing && !m.u.is_covered() { c.keys(m, i, tab) }
     if m.u.take(.Back) { m.u.play(.Back); c.go = .Some(.Close) }
@@ -181,16 +198,42 @@ pub fn Screens.frame(mut c: Screens, mut m: Menus, mut s: session.Session, i: en
                     c.done(mut m.u, "Course set for the goal of this mission")
                 }
             }
+            .Mark { thing, place, fly } => c.set_course(mut m.u, mut s, thing, place, fly)
+            .Uncourse => { s.set_destination(.None); c.done(mut m.u, "Course cleared") }
+            .Show(thing) => c.show_on_map(s.galaxy, thing)
+            .Found(kind) => c.begin_placing(s.galaxy, kind)
             _ => {}
         }
     }
+}
+
+priv fn Screens.set_course(mut c: Screens, mut u: Ui, mut s: session.Session, thing: Thing, place: sim.Place, fly: bool) {
+    let label = if thing is .Sector(_) || thing == .None { s.galaxy.sectors[place.sector].name.clone() } else { title_of(s.galaxy, thing).0 }
+    let goal: Option<session.Destination> = match thing {
+        .Station(i) => .Some(s.to_station(i))
+        .Ship(ship) => s.to_ship(ship)
+        _ => .Some(session.Destination { place, label: label.clone() })
+    }
+    if goal is .None { c.refuse(mut u, "No such ship"); return }
+    s.set_destination(move goal)
+    c.aim = if thing is .Sector(_) { .None } else { thing }
+    if !fly { c.done(mut u, if c.flying { "Course set for $label" } else { "Course set for $label. The autopilot flies there once you are out" }); return }
+    s.toggle_autopilot()
+    if s.player.autopilot is .Some(_) { c.done(mut u, "The autopilot flies to $label") } else { c.refuse(mut u, "The autopilot cannot fly there") }
 }
 
 /// What several pages want to know of the game.
 priv fn Screens.look_around(mut c: Screens, s: session.Session, dt: f32) {
     let g = s.galaxy
     if c.station >= g.stations.len() { c.station = 0 }
-    c.course = if s.player.destination is .Some(d) { d.station } else { .None }
+    c.course = .None
+    c.goal = .None
+    if s.player.destination is .Some(d) {
+        c.course = d.station
+        c.goal = .Some(d.place)
+        if d.station is .Some(i) { c.aim = .Station(i) } else if d.ship is .Some(i) { c.aim = .Ship(i) }
+    } else { c.aim = .None }
+    c.flying = s.is_flying()
     let own = g.player_slot()
     c.docked = if own is .Some(slot) { g.ships[slot].docked == .Some(c.station) } else { false }
     c.checked -= dt
@@ -268,10 +311,14 @@ priv fn Screens.lead_to(mut c: Screens, tab: Tab, home: Option<u64>) {
     if tab == .Station { if home is .Some(station) { if station != c.station { c.go = .Some(.Station { station, part: c.part }) } } }
 }
 
-priv fn Screens.status_line(mut c: Screens, mut u: Ui, foot: Rect) {
+priv fn Screens.status_line(mut c: Screens, mut u: Ui, foot: Rect, tab: Tab) {
     c.said.left -= u.dt
     let line = foot.inset(24.0, 0.0)
-    let hint = if u.on_pad { "B  Close" } else { "Esc  Close" }
+    let close = if u.on_pad { "B  Close" } else { "Esc  Close" }
+    let more = if tab != .Map { "" } else if u.on_pad { "Right stick  Move     Triggers  Zoom     A  Select     X  Orders     " }
+        else if u.by_pointer { "Wheel  Zoom     Drag  Move     Right click  Orders     Shift  Several ships     " } else { "Arrows  Move     + -  Zoom     Enter  Select     Del  Orders     Home  Your ship     " }
+    // While there is something to say, it needs the room more than the keys do.
+    let hint = if more != "" && (c.said.left <= 0.0 || line.w > 1500.0) && u.width(more, SMALL) < line.w - 90.0 { "$more$close" } else { close }
     u.label(line.cut_right(u.width(hint, SMALL) + 4.0, 30.0), hint, SMALL, TEXT_DIM, .Right)
     if c.said.left <= 0.0 { return }
     u.alpha = std.f32.min(c.said.left / 0.4, 1.0)

@@ -34,6 +34,8 @@ scrolled, the open list, the dragged slider.
 | `menus`, `front_pages`, `pause_page` | the stack of pages, questions, saving; main menu, new game, credits; pause, controls, loading |
 | `screens` | the pages of the game: which one is open, the bar at the top, news, questions |
 | `station_page`, `market`, `yard`, `missions_page` | a station with its parts: market; shipyard, ships in the dock, pilots; missions |
+| `map_view`, `map_page` | the map with its camera, what is under the pointer, drawing; the list beside it, the card of what is chosen, the menu of orders, placing a station |
+| `orders` | the orders of one ship and the form for another one |
 | `trade` | what sells where: offers for a ware, loads worth taking along |
 | `words`, `chart` | orders, places, standings in words; graphs and bars |
 
@@ -63,10 +65,28 @@ changes it only through its functions. What is refused is shown at the bottom in
 - With a gamepad LB and RB change the page, LT and RT its tabs. With keys the letters of the actions change and close pages,
   Page Up and Page Down go through the tabs.
 
+### The map
+
+One plane from the galaxy down to a sector; a sector is a disc at its place. `Atlas` keeps the camera and what is chosen, `Thing` is
+whatever can be pointed at. There is nothing to rebuild: every picture draws what is visible, with less detail from afar.
+
+| | Mouse | Keyboard | Gamepad |
+|---|---|---|---|
+| Move | drag | arrows | right stick |
+| Zoom | wheel | + - | triggers |
+| Choose; once more: closer | left | Enter | A |
+| Menu with orders and course | right | Del | X |
+| Several ships | Shift, or Shift and drag a box | | |
+| Own ship | | Home | |
+| Queue an order behind the others | Shift | Shift | |
+
+Keys and gamepad work on what is under the cross in the middle. The menu shows only orders the ship can carry out. Esc ends the placing
+of a station first, then the search, then the page.
+
 The owner opens the station when `News.Docked` comes (or tells it, if another page is open), hides the instruments, and hands the controls back when
 `is_open` ends.
 
-A frame costs 30 to 140 us with 89 stations and 420 ships at 1920x1080, a frame with a search up to 0.6 ms.
+A frame costs 20 to 130 us with 89 stations and 420 ships at 1920x1080, one with a search up to 0.5 ms.
 
 ## Settings
 

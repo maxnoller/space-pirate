@@ -41,6 +41,21 @@ test "a button counts when the mouse lets go on it, and not beside it" {
     }
 }
 
+test "a small button on a row takes the click from it" {
+    provide { std.sys.Host } {
+        let d = desk()?
+        let (row, small) = (0u32, 0u32)
+        for step in 0..3 {
+            if step == 0 { d.mouse(290.0, 120.0) } else if step == 1 { d.down(.Mouse(1)) } else { d.up(.Mouse(1)) }
+            d.begin()
+            if d.u.touch(7, Rect.new(100.0, 100.0, 200.0, 40.0), true).clicked { row += 1 }
+            if d.u.icon_button(8, Rect.new(270.0, 105.0, 30.0, 30.0), .Cross, "Remove") { small += 1 }
+            d.end()
+        }
+        assert row == 0 && small == 1
+    }
+}
+
 test "keys and gamepad move the focus and press" {
     provide { std.sys.Host } {
         let d = desk()?

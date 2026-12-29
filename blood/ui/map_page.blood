@@ -1,0 +1,501 @@
+/// The page of the map: finding things on the left, the map in the middle, and on the right what is chosen, with its
+/// orders.
+namespace ui
+
+/// An entry of the menu that a right click opens.
+@derive(Copy) enum Entry { Title, Give(sim.Order), Course { thing: Thing, place: sim.Place, fly: bool }, Clear, Market(u64) }
+
+struct Chart {
+    atlas: Atlas = Atlas {}
+    list: Table = Table.new("map list", [Column { title: "Name", width: 164.0, grows: 1.4, sorts: false }, Column { title: "Where", width: 122.0, grows: 0.6, sorts: false, spare: 1 }])
+    search: str = ""
+    entries: Vec<Entry> = []
+    append: bool = false
+}
+
+priv const MENU: u64 = 7_770_200
+
+fn Thing.key(t: Thing) -> u64 {
+    match t { .Sector(i) => 1 << 32 | i, .Station(i) => 2 << 32 | i, .Ship(i) => 3 << 32 | i.to_u64(), _ => 0 }
+}
+
+priv fn thing_of(key: u64) -> Thing {
+    let i = key & 0xffff_ffff
+    match key >> 32 { 1 => .Sector(i), 2 => .Station(i), 3 => .Ship(i.to_u32()), _ => .None }
+}
+
+/// The name of a thing and whose it is.
+priv fn title_of(g: sim.Galaxy, t: Thing) -> (str, Option<data.Faction>) {
+    match t {
+        .None => ("", .None)
+        .Sector(i) => (g.sectors[i].name.clone(), .Some(g.sectors[i].owner))
+        .Station(i) => (g.stations[i].name.clone(), .Some(g.stations[i].owner))
+        .Ship(id) => if g.slot(id) is .Some(slot) { (g.ships[slot].name.clone(), .Some(g.ships[slot].owner)) } else { ("", .None) }
+        .Gate { to, .. } => ("Gate to ${g.sectors[to].name}", .None)
+        .Field { sector, index } => ("${g.sectors[sector].fields[index].ware.name()} field", .None)
+    }
+}
+
+/// Shows something on the map, as buttons of other pages do.
+fn Screens.show_on_map(mut c: Screens, g: sim.Galaxy, t: Thing) {
+    // Without this the first look at the map would go to the own ship.
+    if !c.chart.atlas.is_fitted { c.chart.atlas.fit(g); c.chart.atlas.show_galaxy(); c.chart.atlas.jump() }
+    c.chart.atlas.pick(g, t, false)
+    c.chart.atlas.show(g, t)
+}
+
+/// Lets the player choose where a new station goes.
+fn Screens.begin_placing(mut c: Screens, g: sim.Galaxy, kind: data.StationType) {
+    if g.player_slot() is .Some(slot) { c.show_on_map(g, .Sector(g.ships[slot].sector)) }
+    c.chart.atlas.placing = .Some(kind)
+    c.chart.atlas.site = .None
+}
+
+fn Screens.map_page(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, i: engine.Input, page: Rect) {
+    let rest = page
+    let left = u.plate(rest.cut_left(std.f32.clamp(page.w * 0.18, 304.0, 350.0), 12.0))
+    let right = u.plate(rest.cut_right(std.f32.clamp(page.w * 0.23, 330.0, 430.0), 12.0))
+    c.finder(mut u, g, left)
+    c.card(mut u, mut g, right)
+    c.chart.atlas.view = rest
+    u.start_here()
+    if c.chart.atlas.steer(mut u, g, i) is .Some(ask) { c.open_entries(mut u, g, ask) }
+    c.chart.atlas.draw(mut u, g, c.goal)
+    c.map_buttons(mut u, g, rest)
+    if u.chosen(MENU) is .Some(k) { if k < c.chart.entries.len() { c.carry_out(mut u, mut g, c.chart.entries[k]) } }
+    if c.chart.atlas.placing is .Some(kind) { c.placing_bar(mut u, mut g, kind, rest) }
+    // Esc goes back step by step: the building mode, the search, the page.
+    if c.chart.atlas.placing.is_some() && u.take(.Back) { c.stop_placing(); u.play(.Back) }
+    if c.chart.search != "" && u.take(.Back) { c.chart.search = ""; c.chart.list.refresh(); u.play(.Back) }
+}
+
+priv fn Screens.stop_placing(mut c: Screens) { c.chart.atlas.placing = .None; c.chart.atlas.site = .None }
+
+priv fn Screens.map_buttons(mut c: Screens, mut u: Ui, g: sim.Galaxy, view: Rect) {
+    let line = Rect.new(view.x + 10.0, view.y + 10.0, view.w - 20.0, 34.0)
+    let from = line.x
+    if u.button_as(id("map galaxy"), line.cut_left(90.0, 6.0), "Galaxy", .Normal, true, .Click) { c.chart.atlas.show_galaxy() }
+    if u.button_as(id("map own"), line.cut_left(100.0, 6.0), "My ship", .Normal, true, .Click) { c.chart.atlas.pick(g, .Ship(g.player), false); c.chart.atlas.show(g, .Ship(g.player)) }
+    if c.goal is .Some(place) && u.button_as(id("map course"), line.cut_left(90.0, 6.0), "Course", .Normal, true, .Click) { c.chart.atlas.show_place(g, place) }
+    c.chart.atlas.covered = Rect.new(from, line.y, line.x - from, line.h)
+}
+
+// --- Finding --------------------------------------------------------------------------------------------------
+
+/// Whether `text` holds `part`; capital letters count as small ones.
+fn mentions(text: str, part: str) -> bool {
+    if part.len() > text.len() { return false }
+    for from in 0..text.len() - part.len() + 1 {
+        let same = for k in 0..part.len() { if small(text.byte(from + k)) != small(part.byte(k)) { break false } } else { true }
+        if same { return true }
+    }
+    false
+}
+
+priv fn small(letter: u8) -> u8 { if letter >= 65 && letter <= 90 { letter + 32 } else { letter } }
+
+priv const MOST_FOUND: u64 = 60
+
+priv fn Screens.finder(mut c: Screens, mut u: Ui, g: sim.Galaxy, box: Rect) {
+    let rest = box
+    let line = rest.cut_top(36.0, 10.0)
+    if c.chart.search != "" && u.icon_button(id("clear search"), line.cut_right(30.0, 2.0), .Cross, "Clear the search") { c.chart.search = ""; c.chart.list.refresh() }
+    let written = u.field(id("map search"), line, mut c.chart.search, "Ships, stations, sectors", 30, true)
+    if written.changed { c.chart.list.refresh() }
+    let factions: Vec<str> = ["All factions"]
+    for f in data.FACTIONS { factions.push(f.name().clone()) }
+    let wares: Vec<str> = ["All wares"]
+    for w in data.WARES { wares.push(w.name().clone()) }
+    let roles: Vec<str> = ["All ships"]
+    for r in ROLES { roles.push("${role_name(r)}s") }
+    for (name, k) in [("Faction", 0u32), ("Ware", 1), ("Ships", 2)] {
+        let row = rest.cut_top(34.0, 5.0)
+        u.label(row.cut_left(64.0, 4.0), name, 16.0, TEXT_DIM, .Left)
+        let one = nth(id("map filter"), k.to_u64())
+        let _ = match k {
+            0 => u.dropdown(one, row, factions, mut c.chart.atlas.faction, name, true)
+            1 => u.dropdown(one, row, wares, mut c.chart.atlas.ware, name, true)
+            _ => u.dropdown(one, row, roles, mut c.chart.atlas.role, name, true)
+        }
+        u.explain(one, row, u.is_over(row), match k { 0 => "Show only the ships and stations of one faction", 1 => "Highlights the stations that trade this ware, with their prices", _ => "Show only one kind of ship" })
+    }
+    rest.cut_top(3.0, 0.0)
+    let marks = rest.cut_top(30.0, 10.0)
+    let gap = ((marks.w - u.width("Traffic", 16.0) - u.width("Stations", 16.0) - u.width("Fields", 16.0)) / 3.0 - 27.0).max(2.0)
+    let _ = u.check(id("map ships"), marks.cut_left(u.width("Traffic", 16.0) + 27.0, gap), mut c.chart.atlas.ships, "Traffic")
+    let _ = u.check(id("map stations"), marks.cut_left(u.width("Stations", 16.0) + 27.0, gap), mut c.chart.atlas.stations, "Stations")
+    let _ = u.check(id("map fields"), marks.cut_left(u.width("Fields", 16.0) + 27.0, 0.0), mut c.chart.atlas.fields, "Fields")
+
+    if c.chart.list.wants_rows(u, 0.5) { c.fill_list(g) }
+    c.chart.list.empty = "Nothing found."
+    c.chart.list.selected = c.chart.atlas.thing.key()
+    let (from, to) = u.begin_table(mut c.chart.list, rest)
+    for k in from..to {
+        let .Some(key) = u.row(mut c.chart.list, k) else { continue }
+        let t = thing_of(key)
+        if place_of_thing(g, t) is .None { continue }
+        let (name, owner) = title_of(g, t)
+        u.cell(c.chart.list, 0, Cell { text: name, dot: if owner is .Some(f) { .Some(u.vision.faction(f)) } else { .None } })
+        let place = match t {
+            .Ship(ship) => if g.slot(ship) is .Some(slot) { g.sectors[g.ships[slot].sector].name.clone() } else { "" }
+            .Station(i) => g.sectors[g.stations[i].sector].name.clone()
+            .Sector(i) => security_name(g.sectors[i].security)
+            _ => ""
+        }
+        u.cell(c.chart.list, 1, Cell { text: place, color: TEXT_DIM })
+    }
+    let did = u.end_table(mut c.chart.list)
+    if written.entered { for k in c.chart.list.keys() { c.chart.list.selected = k; did.chose = true; break } }
+    if did.chose || did.opened { c.show_on_map(g, thing_of(c.chart.list.selected)) }
+}
+
+/// Without a search: what is the player's, and the sectors.
+priv fn Screens.fill_list(mut c: Screens, g: sim.Galaxy) {
+    let part = c.chart.search.trim().clone()
+    let all = part == ""
+    c.chart.list.lines.clear()
+    let titled = false
+    for slot in g.fleet {
+        let s = g.ships[slot]
+        if s.owner != .Player || !(all || mentions(s.name, part) || mentions(s.class.name(), part)) { continue }
+        if !titled { titled = true; c.chart.list.add_title("Your ships") }
+        c.chart.list.add(Thing.Ship(s.id).key(), .Number(0.0))
+    }
+    titled = false
+    for i in 0..g.stations.len() {
+        let s = g.stations[i]
+        if !(if all { s.owner == .Player } else { (s.owner == .Player || g.sectors[s.sector].known) && (mentions(s.name, part) || mentions(s.kind.name(), part)) }) { continue }
+        if !titled { titled = true; c.chart.list.add_title(if all { "Your stations" } else { "Stations" }) }
+        c.chart.list.add(Thing.Station(i).key(), .Number(0.0))
+    }
+    titled = false
+    for i in 0..g.sectors.len() {
+        if !(all || mentions(g.sectors[i].name, part)) { continue }
+        if !titled { titled = true; c.chart.list.add_title("Sectors") }
+        c.chart.list.add(Thing.Sector(i).key(), .Number(0.0))
+    }
+    if all { return }
+    let found: u64 = 0
+    for s in g.ships {
+        if s.owner == .Player || s.hull <= 0.0 || g.slot(s.id) is .None || !g.sectors[s.sector].known || !(mentions(s.name, part) || mentions(s.class.name(), part)) { continue }
+        if found == 0 { c.chart.list.add_title("Other ships") }
+        found += 1
+        c.chart.list.add(Thing.Ship(s.id).key(), .Number(0.0))
+        if found >= MOST_FOUND { break }
+    }
+}
+
+// --- What is chosen -------------------------------------------------------------------------------------------
+
+/// A name on the left and what it is on the right, or below if that is long.
+fn Ui.tell(mut u: Ui, mut rest: Rect, name: str, value: str, color: engine.Color) {
+    let room = rest.w - u.width(name, 16.0) - 14.0
+    if u.width(value, 16.0) <= room { u.pair(rest.cut_top(27.0, 0.0), name, value, color); return }
+    u.label(rest.cut_top(24.0, 0.0), name, 16.0, TEXT_DIM, .Left)
+    let _ = rest.cut_top(u.paragraph(rest.x + 12.0, rest.y, rest.w - 12.0, value, 16.0, color) + 5.0, 0.0)
+}
+
+/// How far a place is for the player.
+priv fn far_from_player(g: sim.Galaxy, p: sim.Place) -> str {
+    let .Some(slot) = g.player_slot() else { return "Unknown" }
+    let me = g.ships[slot]
+    if me.sector == p.sector { return far_text(core.distance(me.position, p.position).to_f64()) }
+    if g.jumps(me.sector, p.sector) is .Some(n) { jumps_text(n) } else { "No route" }
+}
+
+priv fn Screens.card(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, box: Rect) {
+    let t = c.chart.atlas.thing
+    let rest = box
+    if t == .None {
+        u.label(rest.cut_top(30.0, 6.0), "Nothing selected", HEADING, TEXT, .Left)
+        rest.cut_top(u.paragraph(rest.x, rest.y, rest.w, "Click a ship, station or sector to see it here.", 16.0, TEXT_DIM) + 12.0, 0.0)
+        let _ = u.paragraph(rest.x, rest.y, rest.w, "Select one of your ships, then right-click a place, a station or a ship to give an order. With Shift it comes after the ones the ship has.", 16.0, TEXT_DIM)
+        return
+    }
+    let crew = c.chart.atlas.crew.clone()
+    if crew.len() > 1 { c.crew_card(mut u, g, rest, crew); return }
+    // What can be done stays at the bottom, whatever the rest is long.
+    let me = t == .Ship(g.player)
+    if !me {
+        let low = rest.cut_bottom(if t is .Station(_) { BUTTON * 2.0 + 8.0 } else { BUTTON }, 12.0)
+        let place = place_of_thing(g, t)
+        if t is .Station(i) { if u.button_as(id("card market"), low.cut_bottom(BUTTON, 8.0), "Market and services", .Normal, true, .Click) { c.go = .Some(.Station { station: i, part: .Market }) } }
+        let here = c.leads_to(t)
+        if u.button_as(id("card course"), low.column(0, 2, 8.0), if here { "Clear course" } else { "Set course" }, if crew.is_empty() { .Primary } else { .Normal }, place.is_some(), .Click) {
+            if here { c.go = .Some(.Uncourse) } else if place is .Some(p) { c.go = .Some(.Mark { thing: t, place: p, fly: false }) }
+        }
+        let flies = c.flying
+        let auto = low.column(1, 2, 8.0)
+        if u.button_as(id("card fly"), auto, "Autopilot", .Normal, flies && place.is_some(), .Click) && place is .Some(p) { c.go = .Some(.Mark { thing: t, place: p, fly: true }) }
+        u.explain(id("card fly"), auto, u.is_over(auto), if flies { "Your ship flies there by itself, starting now" } else { "Your ship is docked. Set a course and undock" })
+    }
+    let (name, owner) = title_of(g, t)
+    rest.cut_top(u.paragraph(rest.x, rest.y, rest.w, name, HEADING, TEXT), 0.0)
+    if owner is .Some(f) { u.label(rest.cut_top(24.0, 6.0), f.name(), 16.0, u.vision.faction(f), .Left) }
+    u.rule(rest.x, rest.y, rest.w, LINE)
+    rest.cut_top(8.0, 0.0)
+    let a = u.begin_scroll(id("map card"), rest)
+    let body = Rect { h: 6000.0, w: a.body.w - 4.0, ..a.body }
+    match t {
+        .Ship(ship) => c.ship_facts(mut u, mut g, mut body, ship)
+        .Station(i) => c.station_facts(mut u, g, mut body, i)
+        .Sector(i) => c.sector_facts(mut u, g, mut body, i)
+        .Gate { sector, to } => {
+            u.tell(mut body, "In", g.sectors[sector].name, TEXT)
+            u.tell(mut body, "Distance", far_from_player(g, sim.Place { sector, position: gate_of(g, sector, to) }), TEXT)
+            u.tell(mut body, "Security behind it", security_name(g.sectors[to].security), u.security_color(g.sectors[to].security))
+            body.cut_top(8.0, 0.0)
+            body.cut_top(u.paragraph(body.x, body.y, body.w, "Fly through the ring to jump.", 16.0, TEXT_DIM) + 4.0, 0.0)
+        }
+        .Field { sector, index } => {
+            let f = g.sectors[sector].fields[index]
+            u.tell(mut body, "In", g.sectors[sector].name, TEXT)
+            u.tell(mut body, "Distance", far_from_player(g, sim.Place { sector, position: f.position }), TEXT)
+            u.tell(mut body, "Size", "${far_text(f.radius * 2.0)} across", TEXT)
+            u.tell(mut body, "Left to mine", "${grouped(f.amount.to_i64())} units (${percent(f.amount / f.full)})", TEXT)
+            u.tell(mut body, "Usual price", "${credits(f.ware.average())} a unit", TEXT)
+            body.cut_top(8.0, 0.0)
+            body.cut_top(u.paragraph(body.x, body.y, body.w, "Select a mining ship of yours and right-click here to send it.", 16.0, TEXT_DIM) + 4.0, 0.0)
+        }
+        .None => {}
+    }
+    u.end_scroll(a, body.y + 6.0)
+}
+
+/// The player's course leads there.
+fn Screens.leads_to(c: Screens, t: Thing) -> bool { t != .None && c.goal.is_some() && c.aim == t }
+
+priv fn Screens.crew_card(mut c: Screens, mut u: Ui, g: sim.Galaxy, box: Rect, crew: [u32]) {
+    let rest = box
+    u.label(rest.cut_top(30.0, 2.0), "${crew.len()} ships", HEADING, TEXT, .Left)
+    rest.cut_top(u.paragraph(rest.x, rest.y, rest.w, "Right-click the map to give all of them an order.", 16.0, TEXT_DIM) + 10.0, 0.0)
+    let a = u.begin_scroll(id("map crew"), rest)
+    let body = Rect { h: 6000.0, w: a.body.w - 4.0, ..a.body }
+    for ship in crew {
+        let .Some(slot) = g.slot(ship) else { continue }
+        let row = body.cut_top(52.0, 0.0)
+        let one = nth(id("map crew"), ship.to_u64())
+        let t = u.touch(one, row, true)
+        u.note(.Row, g.ships[slot].name, row, one, true, false)
+        if t.over || t.focused && !u.by_pointer { u.fill(row, faded(FILL_HOVER, 0.09), 0.0) }
+        let line = row.inset(6.0, 4.0)
+        u.label(line.cut_top(22.0, 0.0), g.ships[slot].name, 16.0, TEXT, .Left)
+        u.label(line, current_order(g, slot), SMALL, TEXT_DIM, .Left)
+        u.focus_ring(t, row)
+        if t.clicked { u.play(.Click); c.show_on_map(g, .Ship(ship)) }
+    }
+    u.end_scroll(a, body.y + 6.0)
+}
+
+/// What there is to know about a ship; the order form for those of the company.
+fn Screens.ship_facts(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, mut body: Rect, id_of: u32) {
+    let .Some(slot) = g.slot(id_of) else { return }
+    let s = g.ships[slot]
+    let info = data.CLASSES[s.class.tag()]
+    let own = s.owner == .Player
+    u.tell(mut body, "Class", "${s.class.name()} (${role_name(info.role)})", TEXT)
+    u.tell(mut body, "Where", whereabouts(g, slot), TEXT)
+    u.tell(mut body, "Distance", if id_of == g.player { "This is you" } else { far_from_player(g, sim.Place { sector: s.sector, position: s.position }) }, TEXT)
+    u.tell(mut body, "Hull", percent(s.hull), u.health_color(s.hull))
+    u.tell(mut body, "Shield", percent(s.shield), TEXT)
+    if own { u.tell(mut body, "Cargo", "${amount_text(s.cargo_volume())} of ${cubic(info.cargo)}", TEXT) }
+    if own && !s.cargo.is_empty() { body.cut_top(u.paragraph(body.x + 12.0, body.y, body.w - 12.0, cargo_text(s), SMALL, TEXT_DIM) + 5.0, 0.0) }
+    if id_of == g.player { return }
+    u.tell(mut body, "Now", g.ship_status(id_of), TEXT)
+    if !own {
+        if !s.orders.is_empty() { u.tell(mut body, "Task", order_words(g, s.orders[0]), TEXT) }
+        let foe = g.is_hostile(s.owner, .Player)
+        u.tell(mut body, "Attitude to you", if foe { "Hostile" } else { "Peaceful" }, if foe { u.bad() } else { TEXT })
+        return
+    }
+    let eta = g.eta(id_of)
+    if eta > 0.0 && s.docked is .None { u.tell(mut body, "Arrives in", short_time(eta), TEXT) }
+    body.cut_top(12.0, 0.0)
+    c.order_part(mut u, mut g, mut body, id_of)
+}
+
+priv fn Screens.station_facts(mut c: Screens, mut u: Ui, g: sim.Galaxy, mut body: Rect, i: u64) {
+    let s = g.stations[i]
+    let ware: Option<data.Ware> = if c.chart.atlas.ware > 0 { .Some(data.WARES[c.chart.atlas.ware - 1]) } else { .None }
+    u.tell(mut body, "Type", s.kind.name(), TEXT)
+    u.tell(mut body, "Sector", g.sectors[s.sector].name, TEXT)
+    u.tell(mut body, "Distance", far_from_player(g, sim.Place { sector: s.sector, position: s.position }), TEXT)
+    if s.owner != .Player { let r = g.relation(.Player, s.owner); u.tell(mut body, "Your standing", standing_name(r), u.standing_color(r)) }
+    if !s.is_built() {
+        body.cut_top(8.0, 0.0)
+        u.section(body.cut_top(26.0, 2.0), "Under construction")
+        for shelf in s.shelves { u.tell(mut body, shelf.ware.name(), "${grouped(shelf.units())} of ${grouped(shelf.capacity.to_i64())}", if shelf.fill() >= 1.0 { u.good() } else { TEXT }) }
+        return
+    }
+    for selling in [true, false] {
+        let titled = false
+        for shelf in s.shelves {
+            if !(if selling { s.sells(shelf.ware) } else { s.buys(shelf.ware) }) { continue }
+            if !titled { titled = true; body.cut_top(8.0, 0.0); u.section(body.cut_top(26.0, 2.0), if selling { "Sells" } else { "Buys" }) }
+            let n = if selling { shelf.units() } else { shelf.room() }
+            let line = body.cut_top(26.0, 0.0)
+            let lit = ware == .Some(shelf.ware)
+            u.label(line.cut_right(68.0, 8.0), grouped(shelf.price()), 16.0, if n > 0 { TEXT } else { TEXT_DIM }, .Right)
+            u.label(line.cut_right(64.0, 8.0), grouped(n), 16.0, if n > 0 { TEXT_DIM } else { u.warn() }, .Right)
+            u.label(line, shelf.ware.name(), 16.0, if lit { ACCENT } else { TEXT_DIM }, .Left)
+        }
+    }
+    body.cut_top(6.0, 0.0)
+    let _ = body.cut_top(u.paragraph(body.x, body.y, body.w, "Units in store or wanted, and the price of one.", SMALL, TEXT_DIM), 0.0)
+}
+
+priv fn Screens.sector_facts(mut c: Screens, mut u: Ui, g: sim.Galaxy, mut body: Rect, i: u64) {
+    let s = g.sectors[i]
+    u.tell(mut body, "Security", security_name(s.security), u.security_color(s.security))
+    let from: Option<i64> = if g.player_slot() is .Some(slot) { g.jumps(g.ships[slot].sector, i) } else { .None }
+    u.tell(mut body, "Distance", if from is .Some(n) { if n == 0 { "You are here" } else { jumps_text(n) } } else { "No route" }, TEXT)
+    if s.known {
+        u.tell(mut body, "Stations", "${s.stations.len()}", TEXT)
+        u.tell(mut body, "Ships", "${s.ships.len()}", TEXT)
+    } else { body.cut_top(u.paragraph(body.x, body.y + 4.0, body.w, "You have not been here yet. Fly there to see its stations.", 16.0, u.warn()) + 14.0, 0.0) }
+    if !s.fields.is_empty() {
+        let names = ""
+        for f in s.fields { if !mentions(names, f.ware.name()) { names = if names == "" { f.ware.name().clone() } else { "$names, ${f.ware.name()}" } } }
+        u.tell(mut body, "Fields", names, TEXT)
+    }
+    body.cut_top(8.0, 0.0)
+    u.section(body.cut_top(26.0, 2.0), "Gates")
+    for gate in s.gates { c.leading_line(mut u, body.cut_top(32.0, 0.0), g.sectors[gate.to].name, security_name(g.sectors[gate.to].security), .Sector(gate.to), g) }
+    if s.known && !s.stations.is_empty() {
+        body.cut_top(8.0, 0.0)
+        u.section(body.cut_top(26.0, 2.0), "Stations")
+        for k in s.stations { c.leading_line(mut u, body.cut_top(32.0, 0.0), g.stations[k].name, g.stations[k].kind.name(), .Station(k), g) }
+    }
+}
+
+/// A line that shows something else on the map.
+priv fn Screens.leading_line(mut c: Screens, mut u: Ui, line: Rect, name: str, note: str, to: Thing, g: sim.Galaxy) {
+    if !u.is_near(line) { return }
+    let one = nth(id("leads to"), to.key())
+    let t = u.touch(one, line, true)
+    u.note(.Row, name, line, one, true, false)
+    if t.over || t.focused && !u.by_pointer { u.fill(line, faded(FILL_HOVER, 0.09), 0.0) }
+    let row = line.inset(6.0, 0.0)
+    u.label(row.cut_right(row.w * 0.38, 8.0), note, SMALL, TEXT_DIM, .Right)
+    u.label(row, name, 16.0, TEXT, .Left)
+    u.focus_ring(t, line)
+    if t.clicked { u.play(.Click); c.show_on_map(g, to) }
+}
+
+// --- The menu of a place --------------------------------------------------------------------------------------
+
+/// The ships that follow an order given now.
+priv fn Screens.crew(c: Screens, g: sim.Galaxy) -> Vec<u32> { [id for id in c.chart.atlas.crew if id != g.player && g.slot(id) is .Some(_)] }
+
+priv fn Screens.open_entries(mut c: Screens, mut u: Ui, g: sim.Galaxy, ask: Asked) {
+    let (thing, place) = (ask.thing, ask.place)
+    let spot = if thing is .Sector(_) || thing == .None { place } else { place_of_thing(g, thing) }
+    let .Some(p) = spot else { return }
+    let names: Vec<str> = []
+    let heads: Vec<u64> = []
+    let list: Vec<Entry> = []
+    let crew = c.crew(g)
+    c.chart.append = u.shift
+    if !crew.is_empty() && g.slot(crew[0]) is .Some(first) {
+        let who = if crew.len() == 1 { g.ships[first].name.clone() } else { "${crew.len()} ships" }
+        heads.push(names.len())
+        names.push(if u.shift { "$who, after the other orders" } else { who })
+        list.push(.Title)
+        let put = [c.fitting_orders(g, crew, thing, p)]
+        for (order, name) in put[0] { names.push(name.clone()); list.push(.Give(order)) }
+    }
+    heads.push(names.len())
+    names.push("You")
+    list.push(.Title)
+    if thing != .Ship(g.player) {
+        names.push(if thing is .Sector(_) { "Set course to this place" } else { "Set course to ${title_of(g, thing).0}" })
+        list.push(.Course { thing, place: p, fly: false })
+        if c.flying { names.push("Fly there by autopilot"); list.push(.Course { thing, place: p, fly: true }) }
+    }
+    if c.goal.is_some() { names.push("Clear course"); list.push(.Clear) }
+    if thing is .Station(i) { names.push("Market and services"); list.push(.Market(i)) }
+    if names.len() == heads.len() { return }
+    c.chart.entries = move list
+    u.open_menu(MENU, ask.at, move names, move heads)
+}
+
+/// What ships can be told to do with a thing at a place, and in which words.
+priv fn Screens.fitting_orders(c: Screens, g: sim.Galaxy, crew: [u32], thing: Thing, p: sim.Place) -> Vec<(sim.Order, str)> {
+    let _ = c
+    let out: Vec<(sim.Order, str)> = []
+    let where_ = g.sectors[p.sector].name
+    match thing {
+        .Station(i) => {
+            out.push((.Dock { station: i }, "Dock at ${g.stations[i].name}"))
+            if crew.len() == 1 && g.slot(crew[0]) is .Some(slot) {
+                let loads = loads_from(g, i, slot)
+                loads.sort_by(|a: Load, b: Load| -> std.Ordering { if a.per_minute() > b.per_minute() { .Less } else { .Greater } })
+                loads.truncate(4)
+                for l in loads { out.push((.Trade { ware: l.ware, amount: l.units, from: .Some(i), to: .Some(l.to) }, "Bring ${grouped(l.units)} ${l.ware.name()} to ${g.stations[l.to].name}  (+${credits(l.profit)})")) }
+            }
+            if g.stations[i].owner == .Player { out.push((.Supply { station: i, route: sim.Route {} }, "Supply ${g.stations[i].name}")) }
+        }
+        .Ship(id) => {
+            if g.slot(id) is .Some(slot) {
+                if g.ships[slot].owner != .Player { out.push((.Attack { ship: id }, "Attack ${g.ships[slot].name}")) }
+                if !(crew.len() == 1 && crew[0] == id) { out.push((.Escort { ship: .Some(id), any: false }, "Escort ${g.ships[slot].name}")) }
+            }
+        }
+        .Field { sector, index } => { let ware = g.sectors[sector].fields[index].ware; out.push((.Mine { sector, ware: .Some(ware), station: .None, max_jumps: 3 }, "Mine ${ware.name()} here")) }
+        _ => {}
+    }
+    if thing is .Station(_) {} else { out.push((.Move { sector: p.sector, position: p.position }, "Fly here")) }
+    out.push((.Patrol { sector: p.sector, home: p.sector, fleet: false }, "Patrol $where_"))
+    out.push((.AutoTrade(sim.Route {}), "Trade automatically"))
+    out.push((.Hold, "Hold position"))
+    // What none of them can do is left out, but for docking: there the reason matters.
+    out.retain(|x: (sim.Order, str)| -> bool { x.0 is .Dock { .. } || crew.any(|id: u32| -> bool { can_do(g, id, x.0) }) })
+    out
+}
+
+priv fn can_do(g: sim.Galaxy, id: u32, order: sim.Order) -> bool {
+    let .Some(slot) = g.slot(id) else { return false }
+    // A ship without a pilot gets the menu all the same, and the sentence about the pilot as the answer.
+    if g.ships[slot].pilot.is_empty() { return true }
+    let ok = true
+    g.check_order(id, order) catch { sim.Refused { .. } => { ok = false } }
+    ok
+}
+
+priv fn Screens.carry_out(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, e: Entry) {
+    match e {
+        .Title => {}
+        .Give(order) => { let crew = c.crew(g); let append = c.chart.append; c.give(mut u, mut g, crew, order, append) }
+        .Course { thing, place, fly } => c.go = .Some(.Mark { thing, place, fly })
+        .Clear => c.go = .Some(.Uncourse)
+        .Market(station) => c.go = .Some(.Station { station, part: .Market })
+    }
+}
+
+// --- Placing a station ----------------------------------------------------------------------------------------
+
+priv fn Screens.placing_bar(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, kind: data.StationType, view: Rect) {
+    let site = c.chart.atlas.site
+    let why = if site is .Some(p) { site_problem(g, kind, p) } else { "" }
+    let text = if site is .Some(p) { if why == "" { "${kind.name()} in ${g.sectors[p.sector].name}" } else { why } } else if u.on_pad { "Move the map and press A: ${kind.name()}" } else { "Click a place for the ${kind.name()}" }
+    let buttons: f32 = if site.is_some() { 230.0 } else { 100.0 }
+    let w = std.f32.min(u.width(text, BODY) + buttons + 50.0, view.w - 20.0)
+    let box = Rect.new(view.x + (view.w - w) * 0.5, view.bottom() - 66.0, w, 54.0)
+    u.shade(box, 14.0, engine.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.5 })
+    u.panel(box, faded(PANEL, 1.0), LINE_STRONG)
+    c.chart.atlas.covered_low = box
+    // The bar lies on the map, and so do its clicks.
+    let rest = box.inset(12.0, 8.0)
+    if u.button_as(id("placing cancel"), rest.cut_right(90.0, 8.0), "Cancel", .Normal, true, .Back) { c.stop_placing(); return }
+    if site is .Some(p) && u.button_as(id("placing build"), rest.cut_right(112.0, 12.0), "Build here", .Primary, why == "", .Click) {
+        let built: Option<u64> = .None
+        try { built = .Some(g.build_station(kind, p)?) } catch { sim.Refused { why } => c.refuse(mut u, why) }
+        if built is .Some(i) {
+            c.stop_placing()
+            c.chart.atlas.pick(g, .Station(i), false)
+            c.done(mut u, "${g.stations[i].name} founded. It needs its materials now; freighters bring them, and so can you")
+        }
+        return
+    }
+    u.label(rest, text, BODY, if why == "" { TEXT } else { u.warn() }, .Left)
+}

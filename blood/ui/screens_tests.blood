@@ -23,7 +23,7 @@ fn docked_company(credits: i64) -> sim.Galaxy {
 
 fn Visit.new(move font: engine.Font, move g: sim.Galaxy, library: shapes.Library, w: f32, h: f32) -> Visit needs { std.sys.Fs } {
     let p = Player.new(font, w, h)
-    for (name, label) in [("open_company", 107u32), ("open_missions", 108)] { p.m.actions.list.push(engine.Action.new(name, name, "Company", [.Label(label), .None, .None, .None], 0.2)) }
+    for (name, label) in [("open_company", 107u32), ("open_missions", 108), ("open_map", 109)] { p.m.actions.list.push(engine.Action.new(name, name, "Company", [.Label(label), .None, .None, .None], 0.2)) }
     Visit { p, c: Screens {}, s: session.Session.new(g, library.clone()) }
 }
 
@@ -327,6 +327,21 @@ fn Visit.tour(mut v: Visit) -> str {
     v.c.open_tab(mut v.p.m, .Missions)
     v.frames(2)
     for tab in ["Active (", "Offers (", "History ("] { wrong.push(v.look(tab, tab)) }
+    v.c.open_tab(mut v.p.m, .Map)
+    v.frames(40)
+    wrong.push(v.look("My ship", "map, own ship"))
+    wrong.push(v.look("Galaxy", "map, galaxy"))
+    let mule = v.ship("Tin Cup")
+    for (t, name) in [(Thing.Ship(mule), "map, freighter"), (.Station(yard), "map, station"), (.Sector(0), "map, sector")] {
+        v.c.show_on_map(v.s.galaxy, t)
+        v.frames(40)
+        let what = v.p.misplaced()
+        if what != "" { wrong.push("\n$name: $what") }
+    }
+    v.c.begin_placing(v.s.galaxy, .SolarPlant)
+    v.frames(20)
+    let what = v.p.misplaced()
+    if what != "" { wrong.push("\nmap, placing: $what") }
     wrong
 }
 

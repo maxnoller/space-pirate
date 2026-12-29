@@ -1,0 +1,272 @@
+/// The orders of a ship of the company: what it does now and next, and a small form for one more. The map gives orders
+/// about what is under the pointer; here is everything else.
+namespace ui
+
+/// What the form can make, in the order of its list.
+@derive(Copy, Eq) enum Deed { AutoTrade, Trade, Supply, Mine, Dock, Patrol, Escort, Move, Hold }
+
+struct DeedInfo { deed: Deed, name: str, text: str }
+
+const DEEDS: [DeedInfo; 9] = [
+    DeedInfo { deed: .AutoTrade, name: "Trade automatically", text: "Looks for the best runs by itself, over and over." }
+    DeedInfo { deed: .Trade, name: "Trade run", text: "Buys at one station and sells at another, once." }
+    DeedInfo { deed: .Supply, name: "Supply station", text: "Brings one of your stations what it needs and sells what it makes." }
+    DeedInfo { deed: .Mine, name: "Mine", text: "Fills the hold and sells it to the best buyer, over and over." }
+    DeedInfo { deed: .Dock, name: "Dock", text: "Flies to a station and waits there." }
+    DeedInfo { deed: .Patrol, name: "Patrol", text: "Guards a sector against pirates." }
+    DeedInfo { deed: .Escort, name: "Escort", text: "Stays close to another ship and defends it." }
+    DeedInfo { deed: .Move, name: "Fly to sector", text: "Flies to the middle of a sector. The map is for exact places." }
+    DeedInfo { deed: .Hold, name: "Hold position", text: "Stays where it is." }
+]
+
+/// A choice in the form: what can be chosen, and what is. Keeps its value when the list changes.
+struct Options { values: Vec<u64> = [], names: Vec<str> = [], value: u64 = 0 }
+
+fn Options.clear(mut p: Options) { p.values.clear(); p.names.clear() }
+fn Options.add(mut p: Options, value: u64, move name: str) { p.values.push(value); p.names.push(move name) }
+fn Options.has_any(p: Options) -> bool { !p.values.is_empty() }
+/// Falls back to the first if the value is gone.
+fn Options.settle(mut p: Options) { if !p.values.contains(p.value) && !p.values.is_empty() { p.value = p.values[0] } }
+
+/// `what`: its name for those who cannot see the label beside it, unlike that of any other choice on the page.
+fn Options.draw(mut p: Options, mut u: Ui, id: u64, line: Rect, name: str, what: str) -> bool {
+    let row = line
+    u.label(row.cut_left(64.0, 4.0), name, 16.0, TEXT_DIM, .Left)
+    let at = 0u64
+    for k in 0..p.values.len() { if p.values[k] == p.value { at = k } }
+    if !u.dropdown(id, row, p.names, mut at, what, p.values.len() > 0) { return false }
+    p.value = p.values[at]
+    true
+}
+
+/// The form. It knows one ship at a time.
+struct OrderForm {
+    ship: u32 = 0
+    deed: u64 = 0
+    ware: Options = Options {}
+    from: Options = Options {}
+    to: Options = Options {}
+    sector: Options = Options {}
+    other: Options = Options {}
+    amount: i64 = 0
+    most: i64 = 0
+    /// How far to look for trades, in jumps.
+    range: u64 = 3
+    /// Seconds until the choices are looked up again.
+    left: f32 = 0.0
+}
+
+/// In the lists of wares, for "any".
+priv const ANY: u64 = 999
+
+/// Looks up what there is to choose for the current kind of order.
+priv fn OrderForm.update(mut d: OrderForm, g: sim.Galaxy, slot: u64) {
+    let deed = DEEDS[d.deed].deed
+    let s = g.ships[slot]
+    d.ware.clear()
+    if deed == .Mine { d.ware.add(ANY, "The richest field") }
+    for w in data.WARES {
+        let found = deed != .Mine
+        if !found { for sector in g.sectors { if sector.fields.any({ f => f.ware == w }) { found = true; break } } }
+        if found { d.ware.add(w.tag(), w.name().clone()) }
+    }
+    d.ware.settle()
+    let ware: Option<data.Ware> = if d.ware.value == ANY { .None } else { .Some(data.WARES[d.ware.value]) }
+
+    d.sector.clear()
+    // Near ones first: that is where a ship is sent most.
+    let near: Vec<(i64, u64)> = []
+    for i in 0..g.sectors.len() {
+        if deed == .Mine && !g.sectors[i].fields.any(|f: sim.Field| -> bool { ware == .None || ware == .Some(f.ware) }) { continue }
+        near.push((g.jumps(s.sector, i) ?? 99, i))
+    }
+    near.sort_by({ a, b => if a.0 < b.0 || a.0 == b.0 && a.1 < b.1 { std.Ordering.Less } else { .Greater } })
+    for (jumps, i) in near { d.sector.add(i, "${g.sectors[i].name}, ${jumps_text(jumps)}") }
+    d.sector.settle()
+
+    d.from.clear()
+    d.to.clear()
+    match deed {
+        .Trade => {
+            let what = data.WARES[d.ware.value]
+            d.offers(g, s.sector, what, false)
+            d.from.settle()
+            let start = if d.from.has_any() { g.stations[d.from.value].sector } else { s.sector }
+            d.offers(g, start, what, true)
+            d.to.settle()
+            let room = (data.CLASSES[s.class.tag()].cargo / what.volume()).to_i64()
+            if d.most != room { d.most = room; d.amount = room }
+        }
+        .Supply => { for i in 0..g.stations.len() { if g.stations[i].owner == .Player { d.to.add(i, g.stations[i].name.clone()) } } }
+        .Dock => {
+            let found: Vec<(i64, u64)> = []
+            for i in 0..g.stations.len() { if deals_with(g, i) { found.push((g.jumps(s.sector, g.stations[i].sector) ?? 99, i)) } }
+            found.sort_by({ a, b => if a.0 < b.0 || a.0 == b.0 && a.1 < b.1 { std.Ordering.Less } else { .Greater } })
+            for (_, i) in found { d.to.add(i, "${g.stations[i].name}, ${g.sectors[g.stations[i].sector].name}") }
+        }
+        _ => {}
+    }
+    d.to.settle()
+
+    d.other.clear()
+    for k in g.fleet { if g.ships[k].owner == .Player && g.ships[k].id != s.id { d.other.add(g.ships[k].id.to_u64(), if g.ships[k].id == g.player { "${g.ships[k].name} (you)" } else { g.ships[k].name.clone() }) } }
+    d.other.settle()
+}
+
+/// Who sells or buys a ware, the best offer first.
+priv fn OrderForm.offers(mut d: OrderForm, g: sim.Galaxy, from: u64, ware: data.Ware, selling: bool) {
+    let found: Vec<Quote> = []
+    for i in 0..g.stations.len() {
+        let s = g.stations[i]
+        if !deals_with(g, i) || !(if selling { s.buys(ware) } else { s.sells(ware) }) { continue }
+        if g.jumps(from, s.sector) is .Some(jumps) { found.push(Quote { station: i, price: s.price(ware), jumps, units: 0 }) }
+    }
+    found.sort_by(|a: Quote, b: Quote| -> std.Ordering { if worth(a, ware, selling) > worth(b, ware, selling) { .Less } else { .Greater } })
+    for q in found {
+        let name = "${g.stations[q.station].name}, ${grouped(q.price)} Cr, ${jumps_text(q.jumps)}"
+        if selling { d.to.add(q.station, move name) } else { d.from.add(q.station, move name) }
+    }
+}
+
+/// Fills in the run that pays best now, so that a trade is one click away.
+priv fn OrderForm.suggest(mut d: OrderForm, g: sim.Galaxy, slot: u64) {
+    for r in g.best_trades(slot, sim.RunSearch { max_jumps: 4, limit: 6 }) {
+        if !r.ware.is_legal() { continue }
+        d.ware.value = r.ware.tag()
+        d.from.value = r.from
+        d.to.value = r.to
+        d.most = (data.CLASSES[g.ships[slot].class.tag()].cargo / r.ware.volume()).to_i64()
+        d.amount = r.amount
+        return
+    }
+}
+
+/// What a trade would bring at the prices of this moment.
+priv fn OrderForm.outcome(d: OrderForm, g: sim.Galaxy) -> Option<i64> {
+    if !d.from.has_any() || !d.to.has_any() || d.amount <= 0 { return .None }
+    let ware = data.WARES[d.ware.value]
+    let from = g.stations[d.from.value]
+    let to = g.stations[d.to.value]
+    if from.shelf(ware) is .Some(a) && to.shelf(ware) is .Some(b) { .Some((to.shelves[b].bulk_price(d.amount, .Sell) - from.shelves[a].bulk_price(d.amount, .Buy)) * d.amount) } else { .None }
+}
+
+/// The order the form describes, or nothing if there is nothing to choose.
+fn OrderForm.order(d: OrderForm) -> Option<sim.Order> {
+    let range = d.range.to_i64()
+    let ware: Option<data.Ware> = if d.ware.value == ANY || !d.ware.has_any() { .None } else { .Some(data.WARES[d.ware.value]) }
+    match DEEDS[d.deed].deed {
+        .AutoTrade => .Some(.AutoTrade(sim.Route { max_jumps: range }))
+        .Hold => .Some(.Hold)
+        .Trade => if d.from.has_any() && d.to.has_any() && d.amount > 0 && ware is .Some(w) { .Some(.Trade { ware: w, amount: d.amount, from: .Some(d.from.value), to: .Some(d.to.value) }) } else { .None }
+        .Supply => if d.to.has_any() { .Some(.Supply { station: d.to.value, route: sim.Route { max_jumps: range } }) } else { .None }
+        .Dock => if d.to.has_any() { .Some(.Dock { station: d.to.value }) } else { .None }
+        .Mine => if d.sector.has_any() { .Some(.Mine { sector: d.sector.value, ware, station: .None, max_jumps: range }) } else { .None }
+        .Patrol => .Some(.Patrol { sector: d.sector.value, home: d.sector.value, fleet: false })
+        .Move => .Some(.Move { sector: d.sector.value, position: math.Vec3.ZERO })
+        .Escort => if d.other.has_any() { .Some(.Escort { ship: .Some(d.other.value.to_u32()), any: false }) } else { .None }
+    }
+}
+
+/// Gives an order to ships; `append`: after those they have.
+fn Screens.give(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, ships: [u32], order: sim.Order, append: bool) {
+    let done: Vec<u32> = []
+    let failed = ""
+    for id in ships {
+        if order is .Escort { ship, .. } && ship == .Some(id) { continue }
+        let ok = true
+        if append { g.add_order(id, order) catch { sim.Refused { why } => { failed = why.clone(); ok = false } } }
+        else { g.set_orders(id, [order]) catch { sim.Refused { why } => { failed = why.clone(); ok = false } } }
+        if ok { done.push(id) } else if g.slot(id) is .Some(slot) { failed = "${g.ships[slot].name}: $failed" }
+    }
+    if failed != "" { c.refuse(mut u, failed); return }
+    if done.is_empty() { return }
+    let who = if done.len() > 1 { "${done.len()} ships" } else if g.slot(done[0]) is .Some(slot) { g.ships[slot].name.clone() } else { "" }
+    c.done(mut u, "$who: ${order_words(g, order)}${if append { ", after the other orders" } else { "" }}")
+}
+
+/// Another list of orders for a ship.
+priv fn Screens.replace_orders(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, ship: u32, move orders: Vec<sim.Order>, text: str) {
+    let ok = true
+    g.set_orders(ship, move orders) catch { sim.Refused { why } => { c.refuse(mut u, why); ok = false } }
+    if ok { c.done(mut u, text) }
+}
+
+/// The orders of a ship and the form below them, from the top of `rest` on.
+fn Screens.order_part(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, mut rest: Rect, ship: u32) {
+    let .Some(slot) = g.slot(ship) else { return }
+    if c.form.ship != ship { c.form = OrderForm { ship, deed: c.form.deed, range: c.form.range }; if DEEDS[c.form.deed].deed == .Trade { c.form.suggest(g, slot) } }
+    u.section(rest.cut_top(26.0, 2.0), "Orders")
+    let orders = g.ships[slot].orders.clone()
+    if orders.is_empty() { rest.cut_top(u.paragraph(rest.x, rest.y + 3.0, rest.w, "None. The ship waits where it is.", 16.0, TEXT_DIM) + 10.0, 0.0) }
+    let base = id("orders")
+    let change: Option<(u64, bool)> = .None
+    for k in 0..orders.len() {
+        let words = order_words(g, orders[k])
+        let wide = rest.w - 24.0 - (if orders.len() > 1 { 64.0 } else { 34.0 })
+        let tall = u.paragraph_height(wide, words, 16.0)
+        let row = rest.cut_top(tall + 12.0, 0.0)
+        let one = nth(base, k)
+        let t = u.touch(one, row, true)
+        u.note(.Row, words, row, one, true, false)
+        if t.over || t.focused && !u.by_pointer { u.fill(row, faded(FILL_HOVER, 0.07), 0.0) }
+        let _ = u.text(row.x + 4.0, row.y + 6.0 + 10.0, SMALL, if k == 0 { TEXT } else { TEXT_DIM }, "${k + 1}")
+        let _ = u.paragraph(row.x + 24.0, row.y + 6.0, wide, words, 16.0, if k == 0 { TEXT } else { TEXT_DIM })
+        u.rule(row.x, row.bottom() - 1.0, row.w, faded(LINE, 0.08))
+        let side = Rect { h: 28.0, y: row.y + 2.0, ..row }
+        if u.icon_button(nth(one, 1), side.cut_right(28.0, 4.0), .Cross, "Remove this order") { change = .Some((k, true)) }
+        if k > 0 && u.icon_button(nth(one, 2), side.cut_right(28.0, 4.0), .Up, "Do this earlier") { change = .Some((k, false)) }
+        u.focus_ring(t, row)
+        if t.focused && !u.by_pointer {
+            if u.take(.Clear) { change = .Some((k, true)) }
+            if t.clicked && k > 0 { change = .Some((k, false)) }
+            u.explain(one, row, true, if u.on_pad { "A  Do this earlier     X  Remove" } else { "Enter  Do this earlier     Del  Remove" })
+        }
+    }
+    if change is .Some((k, remove)) {
+        let list = orders.clone()
+        if remove { let _ = list.remove(k) catch { std.NotFound => .Hold } } else { list.swap(k - 1, k) }
+        c.replace_orders(mut u, mut g, ship, move list, if remove { "Order removed" } else { "Order moved" })
+    }
+    rest.cut_top(10.0, 0.0)
+    if ship == g.player { rest.cut_top(u.paragraph(rest.x, rest.y, rest.w, "You fly this ship yourself. Set a course and let the autopilot fly it.", 16.0, TEXT_DIM) + 8.0, 0.0); return }
+    if g.ships[slot].pilot.is_empty() { rest.cut_top(u.paragraph(rest.x, rest.y, rest.w, "This ship has no pilot and takes no orders. Hire one at a station, under Pilots.", 16.0, u.warn()) + 8.0, 0.0); return }
+
+    // --- One more ---
+    u.section(rest.cut_top(26.0, 4.0), "Add an order")
+    c.form.left -= u.dt
+    if c.form.left <= 0.0 { c.form.left = 2.0; c.form.update(g, slot) }
+    let names = [d.name.clone() for d in DEEDS]
+    let changed = u.dropdown(nth(base, 100), rest.cut_top(FORM_LINE, 4.0), names, mut c.form.deed, "Kind of order", true)
+    if changed && DEEDS[c.form.deed].deed == .Trade { c.form.suggest(g, slot) }
+    rest.cut_top(u.paragraph(rest.x, rest.y, rest.w, DEEDS[c.form.deed].text, SMALL, TEXT_DIM) + 8.0, 0.0)
+    let deed = DEEDS[c.form.deed].deed
+    if deed == .Trade || deed == .Mine { if c.form.ware.draw(mut u, nth(base, 101), rest.cut_top(FORM_LINE, 5.0), "Ware", "Ware to carry") { changed = true } }
+    if deed == .Trade { if c.form.from.draw(mut u, nth(base, 102), rest.cut_top(FORM_LINE, 5.0), "Buy at", "Where to buy") { changed = true } }
+    if deed == .Trade || deed == .Dock || deed == .Supply { let _ = c.form.to.draw(mut u, nth(base, 103), rest.cut_top(FORM_LINE, 5.0), if deed == .Trade { "Sell at" } else { "Station" }, "Station to go to") }
+    if deed == .Mine || deed == .Patrol || deed == .Move { let _ = c.form.sector.draw(mut u, nth(base, 104), rest.cut_top(FORM_LINE, 5.0), "Sector", "Sector to go to") }
+    if deed == .Escort { let _ = c.form.other.draw(mut u, nth(base, 105), rest.cut_top(FORM_LINE, 5.0), "Ship", "Ship to guard") }
+    if deed == .Trade {
+        let line = rest.cut_top(FORM_LINE, 5.0)
+        u.label(line.cut_left(64.0, 4.0), "Amount", 16.0, TEXT_DIM, .Left)
+        u.label(line.cut_right(56.0, 8.0), grouped(c.form.amount), 16.0, TEXT, .Right)
+        let _ = u.amount(nth(base, 106), line, mut c.form.amount, c.form.most, "Amount to carry")
+        if c.form.outcome(g) is .Some(gain) { u.pair(rest.cut_top(28.0, 4.0), "Earns about", "${signed(gain)} Cr", if gain > 0 { u.good() } else { u.warn() }) }
+    }
+    if deed == .AutoTrade || deed == .Supply || deed == .Mine {
+        let line = rest.cut_top(FORM_LINE, 5.0)
+        u.label(line.cut_left(64.0, 4.0), "Range", 16.0, TEXT_DIM, .Left)
+        let _ = u.stepper(nth(base, 107), line, if c.form.range == 0 { "In its sector" } else { "Up to ${jumps_text(c.form.range.to_i64())}" }, mut c.form.range, 7, "Range", true)
+    }
+    if changed { c.form.left = 0.0 }
+    rest.cut_top(4.0, 0.0)
+    let low = rest.cut_top(FORM_LINE, 12.0)
+    let order = c.form.order()
+    let now = u.button_as(nth(base, 108), low.column(0, 2, 8.0), "Do this now", .Primary, order.is_some(), .Click)
+    let after = u.button_as(nth(base, 109), low.column(1, 2, 8.0), "Add to the end", .Normal, order.is_some() && !orders.is_empty(), .Click)
+    u.explain(nth(base, 108), low.column(0, 2, 8.0), u.is_over(low.column(0, 2, 8.0)), "Replaces all orders the ship has")
+    u.explain(nth(base, 109), low.column(1, 2, 8.0), u.is_over(low.column(1, 2, 8.0)), "Begins when the orders above are done")
+    if order is .None { rest.cut_top(u.paragraph(rest.x, rest.y, rest.w, if deed == .Supply { "You have no station yet." } else if deed == .Escort { "You have no other ship." } else { "There is nothing to choose for this order right now." }, SMALL, u.warn()) + 6.0, 0.0) }
+    if (now || after) && order is .Some(o) { c.give(mut u, mut g, [ship], o, after) }
+}
+
+priv const FORM_LINE: f32 = 36.0

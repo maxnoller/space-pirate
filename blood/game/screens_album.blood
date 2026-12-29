@@ -3,11 +3,12 @@ namespace game
 
 /// A page to look at, and what a player did there.
 @derive(Copy, Eq)
-priv enum View { Buy, Sell, Yard, Hangar, Pilots, Offers, About, Afar, Active, AllOffers, History, SellShip }
+priv enum View { Buy, Sell, Yard, Hangar, Pilots, Offers, About, Afar, Active, AllOffers, History, SellShip, Map, Galaxy, MapStation, MapShip, MapMenu, MapWare }
 
-priv const VIEWS: [(View, str); 12] = [
+priv const VIEWS: [(View, str); 18] = [
     (.Buy, "station_buy"), (.Sell, "station_sell"), (.Yard, "station_yard"), (.Hangar, "station_ships"), (.Pilots, "station_pilots"), (.Offers, "station_missions"), (.About, "station_about"), (.Afar, "station_afar")
-    (.Active, "missions_active"), (.AllOffers, "missions_offers"), (.History, "missions_history"), (.SellShip, "dialog_sell_ship"),
+    (.Active, "missions_active"), (.AllOffers, "missions_offers"), (.History, "missions_history"), (.SellShip, "dialog_sell_ship")
+    (.Map, "map"), (.Galaxy, "map_galaxy"), (.MapStation, "map_station"), (.MapShip, "map_ship"), (.MapMenu, "map_menu"), (.MapWare, "map_ware"),
 ]
 
 /// A company after its first hours, with the player docked at the first station.
@@ -65,10 +66,34 @@ priv fn tab_called(m: ui.Menus, text: str) -> str {
     text.clone()
 }
 
+/// The map, at the end of its flight to what was chosen.
+priv fn show_map(shot: View, mut s: Stage, mut m: ui.Menus, mut c: ui.Screens, mut game: session.Session) {
+    c.open_tab(mut m, .Map)
+    leaf(mut s, mut m, mut c, mut game, 40)
+    if shot == .Galaxy || shot == .MapWare { aim(mut s, mut m, mut c, mut game, "Galaxy", true) }
+    if shot == .MapStation { aim(mut s, mut m, mut c, mut game, game.galaxy.sectors[0].name.clone(), true); leaf(mut s, mut m, mut c, mut game, 40); aim(mut s, mut m, mut c, mut game, game.galaxy.stations[game.galaxy.sectors[0].stations[1]].name.clone(), true) }
+    if shot == .MapShip || shot == .MapMenu { aim(mut s, mut m, mut c, mut game, "Long Patience", true) }
+    if shot == .MapShip { aim(mut s, mut m, mut c, mut game, "Kind of order", true); aim(mut s, mut m, mut c, mut game, "Trade run", true) }
+    if shot == .MapWare { aim(mut s, mut m, mut c, mut game, "Ware", true); aim(mut s, mut m, mut c, mut game, "Ore", true) }
+    leaf(mut s, mut m, mut c, mut game, 60)
+    if shot == .MapMenu {
+        s.input.feed(.Motion { x: 1.0, y: 1.0 })
+        s.input.feed(.Pointer { x: s.width * 0.42, y: s.height * 0.45 })
+        s.input.feed(.Down { key: .Mouse(3), label: .None, repeat: false })
+        leaf(mut s, mut m, mut c, mut game, 1)
+        s.input.feed(.Up { key: .Mouse(3) })
+        leaf(mut s, mut m, mut c, mut game, 20)
+        return
+    }
+    s.input.feed(.Pointer { x: -5.0, y: -5.0 })
+    leaf(mut s, mut m, mut c, mut game, 20)
+}
+
 /// Brings a page to the state of the picture.
 priv fn show(shot: View, mut s: Stage, mut m: ui.Menus, mut c: ui.Screens, mut game: session.Session) {
     m.u.watch = true
     c.forget()
+    if shot == .Map || shot == .Galaxy || shot == .MapStation || shot == .MapShip || shot == .MapMenu || shot == .MapWare { show_map(shot, mut s, mut m, mut c, mut game); return }
     let home = game.galaxy.sectors[0].stations[0]
     let yard = game.galaxy.stations.find_index({ s => data.STATIONS[s.kind.tag()].yard }) ?? home
     let here = if shot == .Yard || shot == .SellShip { yard } else { home }
@@ -97,18 +122,18 @@ priv fn show(shot: View, mut s: Stage, mut m: ui.Menus, mut c: ui.Screens, mut g
     leaf(mut s, mut m, mut c, mut game, 20)
 }
 
-/// What a frame of a page costs, in the galaxy of a real game.
+/// What a frame of a page costs, in the galaxy of a real game. The one in a hundred that takes the longest looks things up;
+/// what is above that is the machine.
 priv fn time_page(mut s: Stage, mut m: ui.Menus, mut c: ui.Screens, mut game: session.Session, name: str) needs { engine.sdl.Sdl, std.sys.Stdio } {
     m.u.watch = false
-    let total: u64 = 0
-    let worst: u64 = 0
-    let n: u64 = 600
-    for _ in 0..n {
+    let times: Vec<u64> = []
+    for _ in 0..1000 {
         let begun = engine.thread_time()
         c.frame(mut m, mut game, s.input, s.width, s.height, 1.0 / 60.0)
-        let took = engine.thread_time() - begun
-        total += took
-        worst = std.num.max(worst, took)
+        times.push(engine.thread_time() - begun)
     }
-    std.sys.Stdio.eprintln("$name: ${total / n / 1000} us, at most ${worst / 1000} us, ${m.u.canvas.data.len() / 16} shapes")
+    times.sort()
+    let total: u64 = 0
+    for t in times { total += t }
+    std.sys.Stdio.eprintln("$name: ${total / 1_000_000} us, 99 % under ${times[990] / 1000} us, ${m.u.canvas.data.len() / 16} shapes")
 }
