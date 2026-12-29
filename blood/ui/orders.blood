@@ -191,7 +191,7 @@ priv fn Screens.replace_orders(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, shi
     if ok { c.done(mut u, text) }
 }
 
-/// The orders of a ship and the form below them, from the top of `rest` on.
+/// The orders of a ship with a pilot and the form below them, from the top of `rest` on.
 fn Screens.order_part(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, mut rest: Rect, ship: u32) {
     let .Some(slot) = g.slot(ship) else { return }
     if c.form.ship != ship { c.form = OrderForm { ship, deed: c.form.deed, range: c.form.range }; if DEEDS[c.form.deed].deed == .Trade { c.form.suggest(g, slot) } }
@@ -228,8 +228,6 @@ fn Screens.order_part(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, mut rest: Re
         c.replace_orders(mut u, mut g, ship, move list, if remove { "Order removed" } else { "Order moved" })
     }
     rest.cut_top(10.0, 0.0)
-    if ship == g.player { rest.cut_top(u.paragraph(rest.x, rest.y, rest.w, "You fly this ship yourself. Set a course and let the autopilot fly it.", 16.0, TEXT_DIM) + 8.0, 0.0); return }
-    if g.ships[slot].pilot.is_empty() { rest.cut_top(u.paragraph(rest.x, rest.y, rest.w, "This ship has no pilot and takes no orders. Hire one at a station, under Pilots.", 16.0, u.warn()) + 8.0, 0.0); return }
 
     // --- One more ---
     u.section(rest.cut_top(26.0, 4.0), "Add an order")

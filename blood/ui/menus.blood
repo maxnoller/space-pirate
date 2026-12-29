@@ -325,7 +325,7 @@ priv fn Menus.ask_away(mut m: Menus) needs { engine.sdl.Sdl, std.sys.Clock, std.
 pub fn Menus.save_game(mut m: Menus, g: sim.Galaxy, move picture: Option<image.Image>, slot: str, title: str) needs { std.sys.Clock, std.sys.Fs } {
     let parcel = m.saves.pack(slot, title, g, move picture)
     m.since_save = 0.0
-    if m.sends && !m.is_open() { m.outbox.push(move parcel); m.underway += 1; return }
+    if m.sends && !m.is_open() { m.saves.note(parcel); m.outbox.push(move parcel); m.underway += 1; return }
     let receipt = parcel.deliver()
     m.saves.refresh()
     if m.facts.is_some() && receipt.trouble == "" { m.facts = .Some(facts(g)) }
@@ -354,7 +354,8 @@ pub fn Menus.quick_save(mut m: Menus, g: sim.Galaxy, move picture: Option<image.
 
 /// Overwrites the oldest of the automatic saves.
 pub fn Menus.autosave(mut m: Menus, g: sim.Galaxy, move picture: Option<image.Image>) needs { std.sys.Clock, std.sys.Fs } {
-    m.saves.refresh()
+    // The folder was read when a menu was open, unless the game began without one.
+    if !m.saves.was_read { m.saves.refresh() }
     let slot = m.saves.auto_slot()
     m.save_game(g, move picture, slot, title_for(slot))
 }
@@ -367,9 +368,8 @@ pub fn Menus.is_autosave_due(mut m: Menus, passed: f64) -> bool {
 }
 
 /// Asks for the quick save, if there is one.
-pub fn Menus.quick_load(mut m: Menus) needs { std.sys.Clock, std.sys.Fs } {
-    m.saves.refresh()
-    if m.saves.find(QUICK).is_some() { m.wishes.push(.Load(QUICK)) } else { m.told.push("NO QUICK SAVE YET") }
+pub fn Menus.quick_load(mut m: Menus) needs { std.sys.Fs } {
+    if m.saves.has(QUICK) { m.wishes.push(.Load(QUICK)) } else { m.told.push("NO QUICK SAVE YET") }
 }
 
 /// The game of a slot. If it cannot be read the player learns why.

@@ -3,22 +3,33 @@ namespace game
 
 /// A page to look at, and what a player did there.
 @derive(Copy, Eq)
-priv enum View { Buy, Sell, Yard, Hangar, Pilots, Offers, About, Afar, Active, AllOffers, History, SellShip, Map, Galaxy, MapStation, MapShip, MapMenu, MapWare }
+priv enum View { Buy, Sell, Yard, Hangar, Pilots, Offers, About, Afar, Active, AllOffers, History, SellShip, Map, Galaxy, MapStation, MapShip, MapMenu, MapWare, MapPlace
+    Money, Fleet, NoPilot, Works, Plans, Wares, Classes, Types, Factions
+}
 
-priv const VIEWS: [(View, str); 18] = [
+priv const VIEWS: [(View, str); 28] = [
     (.Buy, "station_buy"), (.Sell, "station_sell"), (.Yard, "station_yard"), (.Hangar, "station_ships"), (.Pilots, "station_pilots"), (.Offers, "station_missions"), (.About, "station_about"), (.Afar, "station_afar")
     (.Active, "missions_active"), (.AllOffers, "missions_offers"), (.History, "missions_history"), (.SellShip, "dialog_sell_ship")
-    (.Map, "map"), (.Galaxy, "map_galaxy"), (.MapStation, "map_station"), (.MapShip, "map_ship"), (.MapMenu, "map_menu"), (.MapWare, "map_ware"),
+    (.Map, "map"), (.Galaxy, "map_galaxy"), (.MapStation, "map_station"), (.MapShip, "map_ship"), (.MapMenu, "map_menu"), (.MapWare, "map_ware"), (.MapPlace, "map_place")
+    (.Money, "company_overview"), (.Fleet, "company_ships"), (.NoPilot, "company_no_pilot"), (.Works, "company_stations"), (.Plans, "company_build")
+    (.Wares, "book_wares"), (.Classes, "book_ships"), (.Types, "book_stations"), (.Factions, "book_factions"),
 ]
 
 /// A company after its first hours, with the player docked at the first station.
 fn company() -> sim.Galaxy fails { sim.Refused } {
-    let g = ui.Begin { seed: 42, credits: 250_000, pilot: "Mara Voss" }.galaxy()
+    let g = ui.Begin { seed: 42, credits: 2_000_000, pilot: "Mara Voss" }.galaxy()
     let home = g.sectors[0].stations[0]
     let place = sim.Place { sector: 0, position: g.stations[home].position }
     let mules: Vec<u32> = []
     for name in ["Long Patience", "Second Wind", "Tin Cup"] { mules.push(g.add_ship(.Mule, place, .Player, name.clone())) }
     for id in mules { if g.slot(id) is .Some(slot) { g.ships[slot].docked = .Some(home) } }
+    let works = g.add_station(.Refinery, "Tarnish Refinery", sim.Place { sector: 0, position: math.Vec3.new(9000.0, 0.0, 9000.0) }, .Player)
+    g.stations[works].credits = 180_000
+    g.stations[works].budget = 200_000
+    let _ = g.build_station(.SolarPlant, sim.Place { sector: 0, position: math.Vec3.new(-9000.0, 0.0, 9000.0) }) catch { sim.Refused { .. } => 0 }
+    let miner = g.add_ship(.Burrow, place, .Player, "Old Spade")
+    g.hire_pilot(miner, .None)?
+    g.set_orders(miner, [.Mine { sector: 0, ware: .Some(.Ore), station: .Some(works), max_jumps: 2 }, .Dock { station: home }])?
     for id in mules[0..2] {
         g.hire_pilot(id, .None) catch { sim.Refused { .. } => break }
         g.set_orders(id, [.AutoTrade(sim.Route { max_jumps: 3 })]) catch { sim.Refused { .. } => break }
@@ -75,6 +86,18 @@ priv fn show_map(shot: View, mut s: Stage, mut m: ui.Menus, mut c: ui.Screens, m
     if shot == .MapShip || shot == .MapMenu { aim(mut s, mut m, mut c, mut game, "Long Patience", true) }
     if shot == .MapShip { aim(mut s, mut m, mut c, mut game, "Kind of order", true); aim(mut s, mut m, mut c, mut game, "Trade run", true) }
     if shot == .MapWare { aim(mut s, mut m, mut c, mut game, "Ware", true); aim(mut s, mut m, mut c, mut game, "Ore", true) }
+    if shot == .MapPlace {
+        aim(mut s, mut m, mut c, mut game, "Company", true)
+        aim(mut s, mut m, mut c, mut game, "Build a station", true)
+        aim(mut s, mut m, mut c, mut game, "Hydroponics", true)
+        aim(mut s, mut m, mut c, mut game, "Choose a place on the map", true)
+        leaf(mut s, mut m, mut c, mut game, 60)
+        s.input.feed(.Motion { x: 1.0, y: 1.0 })
+        s.input.feed(.Pointer { x: s.width * 0.60, y: s.height * 0.32 })
+        s.input.feed(.Down { key: .Mouse(1), label: .None, repeat: false })
+        leaf(mut s, mut m, mut c, mut game, 1)
+        s.input.feed(.Up { key: .Mouse(1) })
+    }
     leaf(mut s, mut m, mut c, mut game, 60)
     if shot == .MapMenu {
         s.input.feed(.Motion { x: 1.0, y: 1.0 })
@@ -89,11 +112,32 @@ priv fn show_map(shot: View, mut s: Stage, mut m: ui.Menus, mut c: ui.Screens, m
     leaf(mut s, mut m, mut c, mut game, 20)
 }
 
+/// The pages of the company and the encyclopedia.
+priv fn show_office(shot: View, mut s: Stage, mut m: ui.Menus, mut c: ui.Screens, mut game: session.Session) {
+    let tab: ui.Tab = match shot { .Money | .Fleet | .NoPilot | .Works | .Plans => .Company, _ => .Encyclopedia }
+    c.open_tab(mut m, tab)
+    leaf(mut s, mut m, mut c, mut game, 3)
+    let part = match shot { .Fleet | .NoPilot | .Classes => "Ships", .Works | .Types => "Stations", .Plans => "Build a station", .Factions => "Factions", _ => "" }
+    if part != "" { aim(mut s, mut m, mut c, mut game, last_tab(m, part), true) }
+    let row = match shot { .Fleet => "Long Patience", .NoPilot => "Tin Cup", .Works => "Tarnish Refinery", .Plans => "Fabricator", .Wares => "Hull Parts", .Classes => "Bastion", .Types => "Drive Works", _ => "" }
+    if row != "" { aim(mut s, mut m, mut c, mut game, row, true) }
+    s.input.feed(.Pointer { x: -5.0, y: -5.0 })
+    leaf(mut s, mut m, mut c, mut game, 20)
+}
+
+/// Those at the top of the screen come first.
+priv fn last_tab(m: ui.Menus, text: str) -> str {
+    let out = text.clone()
+    for n in m.u.notes { if n.kind == .Tab && n.text.starts_with(text) && n.box.y > 60.0 && n.box.y < 120.0 { out = n.text.clone() } }
+    out
+}
+
 /// Brings a page to the state of the picture.
 priv fn show(shot: View, mut s: Stage, mut m: ui.Menus, mut c: ui.Screens, mut game: session.Session) {
     m.u.watch = true
     c.forget()
-    if shot == .Map || shot == .Galaxy || shot == .MapStation || shot == .MapShip || shot == .MapMenu || shot == .MapWare { show_map(shot, mut s, mut m, mut c, mut game); return }
+    if shot is .Money | .Fleet | .NoPilot | .Works | .Plans | .Wares | .Classes | .Types | .Factions { show_office(shot, mut s, mut m, mut c, mut game); return }
+    if shot is .Map | .Galaxy | .MapStation | .MapShip | .MapMenu | .MapWare | .MapPlace { show_map(shot, mut s, mut m, mut c, mut game); return }
     let home = game.galaxy.sectors[0].stations[0]
     let yard = game.galaxy.stations.find_index({ s => data.STATIONS[s.kind.tag()].yard }) ?? home
     let here = if shot == .Yard || shot == .SellShip { yard } else { home }

@@ -42,7 +42,7 @@ fn Market.new() -> Market {
             Column { title: "Best elsewhere", width: 230.0, grows: 1.4, number: true, tip: "What you gain per unit if you buy here and sell at the best station you know, or the other way round. Prices can change on the way." }
         ])
         loads: Table.new("loads", [
-            Column { title: "Ware", width: 140.0, grows: 0.8 }
+            Column { title: "Ware", width: 150.0, grows: 0.8 }
             Column { title: "Units", width: 70.0, number: true, tip: "As much as earns the most, with your free space and your credits" }
             Column { title: "Buy at", width: 130.0, grows: 0.8 }
             Column { title: "Sell at", width: 150.0, grows: 1.0 }

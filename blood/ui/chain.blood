@@ -1,0 +1,132 @@
+/// What a station makes from what, as a picture: what goes in on the left, what comes out on the right. A click on a ware
+/// looks it up.
+namespace ui
+
+priv const LINK: f32 = 48.0
+
+fn chain_height(kind: data.StationType) -> f32 {
+    let info = data.STATIONS[kind.tag()]
+    LINK * std.num.max(std.num.max(info.consumes.len(), info.produces.len()), 1).to_f32()
+}
+
+/// `stock`: the shelves of a real station, to show how full they are.
+fn Screens.chain(mut c: Screens, mut u: Ui, box: Rect, kind: data.StationType, stock: [sim.Shelf]) {
+    let info = data.STATIONS[kind.tag()]
+    let w = std.f32.min(box.w * 0.34, 260.0)
+    let hub = box.centered(std.f32.min(box.w * 0.26, 200.0), 40.0)
+    for inputs in [true, false] {
+        let rates = if inputs { info.consumes } else { info.produces }
+        let x = if inputs { box.x } else { box.right() - w }
+        if rates.is_empty() {
+            let text = if inputs { "Needs nothing" } else if info.yard { "Builds ships" } else if info.trader { "Trades wares" } else { "Uses these up" }
+            u.label(Rect { x, w, ..box }, text, 16.0, TEXT_DIM, .Middle)
+            continue
+        }
+        let y = box.y + (box.h - LINK * rates.len().to_f32()) * 0.5
+        for r in rates {
+            let one = Rect.new(x, y + 3.0, w, LINK - 6.0)
+            y += LINK
+            let from = if inputs { one.right() } else { hub.right() }
+            let to = if inputs { hub.x } else { one.x }
+            let bend = (from + to) * 0.5
+            let (here, there) = (one.middle().y, hub.middle().y)
+            u.rule(if inputs { from } else { bend }, here, std.f32.abs(to - from) * 0.5, LINE_STRONG)
+            u.post(bend, std.f32.min(here, there), std.f32.abs(here - there) + 1.0, LINE_STRONG)
+            u.rule(if inputs { bend } else { from }, there, std.f32.abs(to - from) * 0.5, LINE_STRONG)
+            if u.link_box(one, r, inputs, stock) { c.look_up(.Wares, r.ware.tag()) }
+        }
+    }
+    u.panel(hub, engine.Color { r: 0.055, g: 0.069, b: 0.083 }, LINE_STRONG)
+    u.label(hub.inset(4.0, 0.0), info.name, 16.0, TEXT, .Middle)
+}
+
+/// A ware of the chain. An empty input and a full output stop the station: those are the ones to notice.
+priv fn Ui.link_box(mut u: Ui, box: Rect, r: data.Rate, input: bool, stock: [sim.Shelf]) -> bool {
+    let one = nth(nth(id("chain"), r.ware.tag()), if input { 0 } else { 1 })
+    let t = u.touch(one, box, true)
+    u.note(.Button, r.ware.name(), box, one, true, false)
+    if !u.is_seen(box) { return t.clicked }
+    let lit = t.over || t.focused && !u.by_pointer
+    u.panel(box, if lit { FILL_HOVER } else { FILL }, LINE)
+    let text = box.inset(7.0, 3.0)
+    let note = "${grouped(r.units.to_i64())} per hour"
+    if stock.find_index(|s: sim.Shelf| -> bool { s.ware == r.ware }) is .Some(i) {
+        let share = stock[i].fill()
+        let stuck = if input { share < SHORT } else { share > FULL }
+        note = "${compact(r.units.to_i64())}/h, ${compact(stock[i].units())} in store"
+        u.fill(Rect.new(box.x + 1.0, box.bottom() - 4.0, (box.w - 2.0) * std.f64.clamp(share, 0.0, 1.0).to_f32(), 3.0), if stuck { u.warn() } else { faded(ACCENT, 0.7) }, 0.0)
+    }
+    u.label(text.cut_top(19.0, 0.0), r.ware.name(), 16.0, TEXT, .Left)
+    u.label(text.cut_top(16.0, 0.0), note, SMALL, TEXT_DIM, .Left)
+    u.focus_ring(t, box)
+    u.explain(one, box, t.over, "Look up ${r.ware.name()}")
+    t.clicked
+}
+
+/// Below this an input is as good as empty, above this a store as good as full.
+priv const SHORT: f64 = 0.03
+priv const FULL: f64 = 0.98
+
+/// The one thing worth knowing about a station of the company now.
+fn Ui.state_of(u: Ui, g: sim.Galaxy, station: u64) -> (str, engine.Color) {
+    let s = g.stations[station]
+    match s.phase {
+        .Gathering => {
+            for shelf in s.shelves { if shelf.room() > 0 { return ("Waiting for ${shelf.ware.name()}", u.warn()) } }
+            return ("Being built", ACCENT)
+        }
+        .Assembling { until } => return ("Being built, ${short_time(until - g.time)} left", ACCENT)
+        .Running => {}
+    }
+    let info = data.STATIONS[s.kind.tag()]
+    for r in info.consumes { if s.shelf(r.ware) is .Some(i) && s.shelves[i].fill() < SHORT { return ("Short of ${r.ware.name()}", u.warn()) } }
+    for r in info.produces { if s.shelf(r.ware) is .Some(i) && s.shelves[i].fill() > FULL { return ("Store full: ${r.ware.name()}", u.warn()) } }
+    (if info.produces.is_empty() { "Working" } else { "Running at ${percent(s.efficiency)}" }, TEXT)
+}
+
+/// What an hour of full work is worth, at average prices.
+fn margin_of(kind: data.StationType) -> i64 {
+    let info = data.STATIONS[kind.tag()]
+    let sum = 0.0f64
+    for r in info.produces { sum += r.units * r.ware.average().to_f64() }
+    for r in info.consumes { sum -= r.units * r.ware.average().to_f64() }
+    sum.round().to_i64()
+}
+
+/// "Refined Metals, Energy Cells"
+fn ware_names(rates: [data.Rate]) -> str {
+    let out = ""
+    for r in rates { out = if out == "" { r.ware.name() } else { "$out, ${r.ware.name()}" } }
+    out
+}
+
+/// The same for a column of a table: as many as it has room for, and how many are left.
+fn Ui.wares_in(u: Ui, t: Table, column: u64, rates: [data.Rate]) -> str {
+    let room = t.cell_box(column).w
+    let all = ware_names(rates)
+    let n = rates.len()
+    while n > 1 && u.width(all, 16.0) > room {
+        n -= 1
+        all = "${ware_names(rates[0..n])} and ${rates.len() - n} more"
+    }
+    all
+}
+
+/// A line of a list that leads somewhere; the note and the value stand at its right end.
+struct Lead { name: str, note: str = "", value: str = "", tip: str = "" }
+
+/// True when it is chosen.
+fn Ui.lead(mut u: Ui, one: u64, line: Rect, move l: Lead) -> bool {
+    if !u.is_near(line) { return false }
+    let t = u.touch(one, line, true)
+    u.note(.Row, l.name, line, one, true, false)
+    if t.over || t.focused && !u.by_pointer { u.fill(line, faded(FILL_HOVER, 0.09), 0.0) }
+    let row = line.inset(6.0, 0.0)
+    if l.value != "" { u.label(row.cut_right(62.0, 10.0), l.value, 16.0, TEXT, .Right) }
+    u.label(row.cut_right(std.f32.min(u.width(l.note, SMALL) + 2.0, row.w * 0.62), 8.0), l.note, SMALL, TEXT_DIM, .Right)
+    u.label(row, l.name, 16.0, TEXT, .Left)
+    u.focus_ring(t, line)
+    u.explain(one, line, t.over, l.tip)
+    if t.clicked { u.play(.Click) }
+    t.clicked
+}

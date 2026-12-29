@@ -34,6 +34,9 @@ scrolled, the open list, the dragged slider.
 | `menus`, `front_pages`, `pause_page` | the stack of pages, questions, saving; main menu, new game, credits; pause, controls, loading |
 | `screens` | the pages of the game: which one is open, the bar at the top, news, questions |
 | `station_page`, `market`, `yard`, `missions_page` | a station with its parts: market; shipyard, ships in the dock, pilots; missions |
+| `company_page`, `fleet_page`, `works_page` | the company: money; ships with pilot, orders and trades; its stations, and the page where a new one is chosen |
+| `encyclopedia` | wares, ship classes, types of stations, factions |
+| `chain` | what a station makes from what, as a picture; the state of a station in a few words; lines that lead somewhere |
 | `map_view`, `map_page` | the map with its camera, what is under the pointer, drawing; the list beside it, the card of what is chosen, the menu of orders, placing a station |
 | `orders` | the orders of one ship and the form for another one |
 | `trade` | what sells where: offers for a ware, loads worth taking along |
@@ -46,8 +49,9 @@ scrolled, the open list, the dragged slider.
 - it calls `menus.frame` while `is_open`, and `loading_frame` while `is_loading`;
 - it takes `menus.wishes` (start, load, save, resume, leave, quit, play a sample) and `menus.told` (lines for the pilot);
 - it applies `settings.changed` and clears it;
-- it sends `menus.outbox` to a thread that calls `Parcel.deliver`, and hands the receipts to `delivered`. Packing a game takes 1 to 2 ms, but
-  writing waits for the disk: 10 to 600 ms on the test server. Before a menu opens or a game is loaded it waits for what is
+- it sends `menus.outbox` to a thread that calls `Parcel.deliver`, and hands the receipts to `delivered`. A parcel is a copy of
+  the galaxy, which costs 0.12 ms; turning it into text (1.7 ms) and waiting for the disk (10 to 600 ms on the test server) is left to `deliver`.
+  Nor does an automatic save look into the folder: the list is read when a menu opens, and `Saves.note` keeps it right in between. Before a menu opens or a game is loaded it waits for what is
   underway.
 
 ## The pages of the game
@@ -86,7 +90,19 @@ of a station first, then the search, then the page.
 The owner opens the station when `News.Docked` comes (or tells it, if another page is open), hides the instruments, and hands the controls back when
 `is_open` ends.
 
-A frame costs 20 to 130 us with 89 stations and 420 ships at 1920x1080, one with a search up to 0.5 ms.
+A frame costs 20 to 160 us with 89 stations and 420 ships at 1920x1080, one with a search up to 0.8 ms.
+
+### The company and the encyclopedia
+
+- **Money** (`Office.add_up`) is worked out twice a second: `ledger_series` in bars of 5 minutes, 10 minutes or an hour, the sums by kind, what
+  the company is worth. A double click on a booking leads to the ship or station that did it.
+- **Pilots** are hired where the ship is chosen, here or on the map; the simulation asks for no visit to a station.
+- **A new station** is chosen on the page "Build a station" (cost, value per hour at average prices, who buys and sells its wares in the
+  known sectors) and placed on the map. The other way round, "Build a station here" in the menu of the map keeps the place in
+  `Office.site` until the kind is chosen.
+- **`look_up(chapter, key)`** opens an entry of the encyclopedia from anywhere, for instance from a ware in a chain. `Go.Prices` leads from a ware to the
+  map with its prices.
+- A tab has no tooltip, since it would lie on the tabs below; only one that is closed says why.
 
 ## Settings
 

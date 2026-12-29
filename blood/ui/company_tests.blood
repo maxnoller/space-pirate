@@ -1,0 +1,234 @@
+/// The company and the encyclopedia as a player uses them.
+namespace ui
+
+priv const KEY_K: engine.Source = .Label(107)
+
+/// A refinery of the company beside the first station.
+fn own_works(mut g: sim.Galaxy) -> u64 {
+    let i = g.add_station(.Refinery, "Own Works", sim.Place { sector: 0, position: math.Vec3.new(9000.0, 0.0, 9000.0) }, .Player)
+    g.stations[i].credits = 150_000
+    g.stations[i].budget = 200_000
+    i
+}
+
+fn Visit.open_company(mut v: Visit, part: str) -> bool {
+    if v.c.tab() != .Some(.Company) { v.c.open_tab(mut v.p.m, .Company); v.frames(2) }
+    v.click_first(part)
+}
+
+/// Clicks into the field with this id and writes over what is there.
+fn Visit.write_into(mut v: Visit, field: u64, text: str) {
+    for n in v.p.m.u.notes { if n.id == field && n.kind == .Field { v.click_at(n.box.x + 8.0, n.box.middle().y, engine.MOUSE_LEFT); break } }
+    v.p.i.feed(.Down { key: .Key(224), label: .None, repeat: false })
+    v.tap(.Label(97))
+    v.p.i.feed(.Up { key: .Key(224) })
+    v.frames(1)
+    v.p.i.text = text.clone()
+    v.frames(2)
+}
+
+test "the overview shows what the company has and where its money went" {
+    let (font, shapes_file) = provide { std.sys.Host } { (measures()?, library()?) }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let v = Visit.new(font, docked_company(25_000), shapes_file, 1920.0, 1080.0)
+        v.c.open_tab(mut v.p.m, .Company)
+        v.frames(2)
+        assert v.sees("Nothing booked yet.") && v.sees("No bookings in this time.") && v.sees("25,000 Cr")
+        let ship = v.s.galaxy.player
+        v.s.galaxy.buy(ship, profitable(v.s.galaxy, v.s.galaxy.sectors[0].stations[0]), 3)?
+        let spent = 25_000 - v.s.galaxy.credits
+        v.frames(40)
+        assert v.sees("Trade") && v.sees("-${grouped(spent)}") && v.sees("Bought 3 ")
+        assert v.click("24 hours") && v.sees("every hour")
+        // A double click leads to the ship that did it.
+        let row = Rect.new(0.0, 0.0, 0.0, 0.0)
+        for n in v.p.m.u.notes { if n.id == v.c.office.bookings.id { row = n.box } }
+        v.click_at(row.x + 40.0, row.middle().y, engine.MOUSE_LEFT)
+        v.click_at(row.x + 40.0, row.middle().y, engine.MOUSE_LEFT)
+        assert v.c.office.part == .Ships && v.c.office.ship == ship
+        v.tap(KEY_K)
+        assert !v.c.is_open()
+    }
+}
+
+test "a ship gets a pilot, an order and another name on the page of the company" {
+    let (font, shapes_file) = provide { std.sys.Host } { (measures()?, library()?) }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let v = Visit.new(font, docked_company(25_000), shapes_file, 1920.0, 1080.0)
+        assert v.open_company("Ships (2)") && v.click("Tin Cup")
+        assert v.sees("Without a pilot") && !v.sees("Add an order") && v.sees("No pilot")
+        let before = v.s.galaxy.credits
+        assert v.click_first("Hire: ")
+        let mule = v.ship("Tin Cup")
+        let slot = v.s.galaxy.slot(mule) ?? 0
+        assert v.s.galaxy.ships[slot].pilot != "" && v.s.galaxy.credits < before && !v.sees("No pilot") && v.sees("No orders")
+        assert v.click("Do this now") && v.orders("Tin Cup").len() == 1 && v.sees("Trade automatically")
+        // Its letters are written, not obeyed.
+        v.write_into(id("ship name"), "Kilo Mike")
+        v.tap(KEY_K)
+        assert v.c.is_open()
+        v.tap(ENTER)
+        assert v.s.galaxy.ships[slot].name == "Kilo Mike" && !v.p.m.u.typing && v.sees("The ship is called Kilo Mike now")
+        // An empty name is refused, and the old one comes back.
+        v.write_into(id("ship name"), " ")
+        v.tap(ENTER)
+        v.frames(2)
+        assert v.sees("A ship needs a name") && v.c.office.name == "Kilo Mike"
+        assert v.click("Dismiss") && v.sees("takes no more orders") && v.click("Cancel") && v.s.galaxy.ships[slot].pilot != ""
+        assert v.click("Dismiss")
+        let buttons: Vec<Rect> = []
+        for n in v.p.m.u.notes { if n.text == "Dismiss" { buttons.push(n.box) } }
+        let at = buttons[buttons.len() - 1].middle()
+        v.click_at(at.x, at.y, engine.MOUSE_LEFT)
+        assert v.s.galaxy.ships[slot].pilot == "" && v.s.galaxy.ships[slot].orders.is_empty()
+        assert v.click("Show on map") && v.c.tab() == .Some(.Map) && v.c.chart.atlas.thing == .Ship(mule)
+    }
+}
+
+test "the list of ships can be narrowed, and a ship that is lost is let go" {
+    let (font, shapes_file) = provide { std.sys.Host } { (measures()?, library()?) }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let v = Visit.new(font, flying_company()?, shapes_file, 1600.0, 900.0)
+        assert v.open_company("Ships (3)")
+        assert v.c.office.fleet.len() == 3
+        assert v.click("Which ships") && v.click("Miners")
+        v.frames(2)
+        assert v.c.office.fleet.len() == 1 && v.sees("Old Spade") && v.c.office.ship == v.ship("Old Spade")
+        v.s.galaxy.report_destroyed(v.ship("Old Spade"), .None)
+        v.frames(3)
+        assert v.c.office.fleet.len() == 0 && v.sees("None of your ships matches.") && v.c.office.ship == v.s.galaxy.player
+    }
+}
+
+test "own stations say what they lack, and their money can be moved" {
+    let (font, shapes_file) = provide { std.sys.Host } { (measures()?, library()?) }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let g = docked_company(500_000)
+        let works = own_works(mut g)
+        if g.stations[works].shelf(.Ore) is .Some(k) { g.stations[works].shelves[k].stock = 0.0 }
+        let v = Visit.new(font, g, shapes_file, 1920.0, 1080.0)
+        assert v.open_company("Stations (1)")
+        assert v.sees("Own Works") && v.sees("Short of Ore") && v.sees("None of your ships supplies it.")
+        assert v.click("Pay in") && v.s.galaxy.stations[works].credits == 250_000 && v.s.galaxy.credits == 400_000
+        v.write_into(id("sent"), "50 000")
+        assert v.click("Take out") && v.s.galaxy.credits == 450_000
+        v.write_into(id("sent"), "9999999")
+        assert v.click("Take out") && v.sees("Not enough credits") && v.s.galaxy.credits == 450_000
+        v.write_into(id("budget"), "300,000")
+        v.tap(ENTER)
+        assert v.s.galaxy.stations[works].budget == 300_000 && v.c.is_open() && v.sees("keeps up to 300,000 Cr")
+        // Its wares lead to what is known about them.
+        assert v.click("Refined Metals") && v.c.tab() == .Some(.Encyclopedia) && v.c.book.ware == .Metals
+    }
+}
+
+test "a new station is compared, placed and founded" {
+    let (font, shapes_file) = provide { std.sys.Host } { (measures()?, library()?) }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let v = Visit.new(font, docked_company(500_000), shapes_file, 1920.0, 1080.0)
+        assert v.open_company("Stations (0)") && v.sees("You own no station yet.") && v.click_first("Build a station")
+        assert v.c.office.part == .Build
+        // Beyond the means of the company.
+        assert v.click("Solar Plant") && v.sees("You need ${credits(sim.station_cost(.SolarPlant).total() - 500_000)} more.")
+        assert v.click("Choose a place on the map") && v.c.tab() == .Some(.Company)
+        assert v.click("Refinery") && v.sees("Sells Refined Metals") && v.sees("Needs Ore")
+        assert v.click("Choose a place on the map") && v.c.tab() == .Some(.Map) && v.c.chart.atlas.placing == .Some(.Refinery)
+        v.c.chart.atlas.show_sector(v.s.galaxy, 0)
+        v.c.chart.atlas.jump()
+        v.frames(2)
+        let n = v.s.galaxy.stations.len()
+        v.click_place(15_000.0, 15_000.0, engine.MOUSE_LEFT)
+        assert v.click("Build here") && v.s.galaxy.stations.len() == n + 1
+        assert v.s.galaxy.credits == 500_000 - sim.station_cost(.Refinery).total()
+        assert v.sees("Waiting for Hull Parts") && v.open_company("Stations (1)") && v.sees("Materials")
+    }
+}
+
+test "the place for a station may come first" {
+    let (font, shapes_file) = provide { std.sys.Host } { (measures()?, library()?) }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let v = Visit.new(font, flying_company()?, shapes_file, 1920.0, 1080.0)
+        v.open_map()
+        v.click_place(15_000.0, 15_000.0, engine.MOUSE_RIGHT)
+        assert v.choose("Build a station here")
+        v.frames(2)
+        assert v.c.office.part == .Build && v.sees("Place chosen in Cinder Reach")
+        assert v.click("Refinery") && v.click("Look at the place")
+        let n = v.s.galaxy.stations.len()
+        assert v.sees("Refinery in Cinder Reach") && v.click("Build here") && v.s.galaxy.stations.len() == n + 1
+        let at = v.s.galaxy.stations[n].position
+        assert core.distance(at, math.Vec3.new(15_000.0, 0.0, 15_000.0)) < 200.0 && v.c.office.site is .None
+    }
+}
+
+test "the encyclopedia leads from wares to stations, places and prices" {
+    let (font, shapes_file) = provide { std.sys.Host } { (measures()?, library()?) }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let v = Visit.new(font, docked_company(500_000), shapes_file, 1920.0, 1080.0)
+        v.c.open_tab(mut v.p.m, .Encyclopedia)
+        v.frames(2)
+        assert v.click("Refined Metals") && v.sees("Made by") && v.sees("Cheapest sellers")
+        assert v.click("Refinery") && v.c.book.chapter == .Stations && v.c.book.kind == .Refinery && v.sees("Known stations")
+        assert v.click("Ore") && v.c.book.ware == .Ore && v.sees("Asteroid field")
+        assert v.click("Prices on the map") && v.c.tab() == .Some(.Map) && v.c.chart.atlas.ware == key_of(.Ore)
+        v.c.look_up(.Stations, data.StationType.Refinery.tag())
+        v.c.open_tab(mut v.p.m, .Encyclopedia)
+        v.frames(2)
+        assert v.click("Build one") && v.c.office.part == .Build && v.c.office.kind == .Refinery
+        // Ships and who builds them.
+        v.c.open_tab(mut v.p.m, .Encyclopedia)
+        v.frames(2)
+        assert v.click("Ships") && v.click("Mule") && v.sees("Compare with your Marlin") && v.sees("The backbone of every company.")
+        let yard = v.c.book.places[0]
+        assert v.click(v.s.galaxy.stations[yard].name.clone()) && v.c.tab() == .Some(.Station) && v.c.station == yard && v.c.part == .Yard
+    }
+}
+
+test "charges are settled where the faction is described" {
+    let (font, shapes_file) = provide { std.sys.Host } { (measures()?, library()?) }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let g = docked_company(500_000)
+        g.change_reputation(.Halcyon, -0.9)
+        let v = Visit.new(font, g, shapes_file, 1920.0, 1080.0)
+        v.c.look_up(.Factions, data.Faction.Halcyon.tag())
+        v.c.open_tab(mut v.p.m, .Encyclopedia)
+        v.frames(2)
+        let cost = v.s.galaxy.fine_cost(.Halcyon)
+        assert cost > 0 && v.sees("hostile") && v.click_first("Settle for ")
+        assert v.s.galaxy.credits == 500_000 - cost && !v.sees("Settle for ") && v.sees("unfriendly")
+        assert v.click("Free Haulers") && v.c.book.faction == .FreeHaulers && v.sees("Sectors")
+    }
+}
+
+test "keys and gamepad get everywhere in the company, too" {
+    let (font, shapes_file) = provide { std.sys.Host } { (measures()?, library()?) }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let v = Visit.new(font, flying_company()?, shapes_file, 1920.0, 1080.0)
+        v.c.open_tab(mut v.p.m, .Map)
+        v.frames(3)
+        v.tap(KEY_K)
+        assert v.c.tab() == .Some(.Company)
+        // The list of bookings has the page keys for itself: the first key goes to its top, the next one leaves it.
+        v.tap(UP)
+        v.tap(UP)
+        v.tap(PAGE_DOWN)
+        assert v.c.office.part == .Ships
+        let first = v.c.office.ship
+        v.tap(DOWN)
+        assert v.c.office.ship != first
+        v.tap(ENTER)
+        assert v.c.tab() == .Some(.Map) && v.c.chart.atlas.thing == .Ship(v.c.office.ship)
+        // The right shoulder: company, missions, encyclopedia; there is no station to go to.
+        v.tap(.Pad(10))
+        assert v.c.tab() == .Some(.Company)
+        v.tap(.Pad(10))
+        v.tap(.Pad(10))
+        assert v.c.tab() == .Some(.Encyclopedia)
+        v.tap(.Pad(12))
+        let ware = v.c.book.ware
+        v.tap(.Pad(12))
+        assert v.c.book.ware != ware
+        v.tap(.Pad(1))
+        assert !v.c.is_open()
+    }
+}

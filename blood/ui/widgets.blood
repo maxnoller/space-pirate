@@ -275,7 +275,8 @@ pub fn Ui.amount(mut u: Ui, id: u64, box: Rect, mut value: i64, most: i64, name:
 
 /// A name on the left, what it is on the right.
 pub fn Ui.pair(mut u: Ui, box: Rect, name: str, value: str, color: engine.Color) {
-    u.label(Rect { w: box.w * 0.5, ..box }, name, 16.0, TEXT_DIM, .Left)
+    // A long name gets the room that a short value leaves.
+    u.label(Rect { w: std.f32.max(box.w * 0.5, box.w - u.width(value, 16.0) - 10.0), ..box }, name, 16.0, TEXT_DIM, .Left)
     let used = u.width(name, 16.0) + 10.0
     u.label(Rect { x: box.x + used, w: box.w - used, ..box }, value, 16.0, color, .Right)
 }
