@@ -59,7 +59,12 @@ else
 	ln -sfn libSDL3.so.0 "$root/lib/libSDL3.so"
 	# Blood's test runner drops LD_LIBRARY_PATH, so programs have to remember where the libraries
 	# are (the old kind of path, which also holds for what SDL itself needs).
-	printf '#!/bin/sh\nexec "%s" -L"%s" -Wl,--disable-new-dtags,-rpath,"%s" "$@"\n' "$clang" "$root/lib" "$root/lib" > "$work/sdl-clang"
+	# -v first is Blood asking for the version: with linker flags it would try to link.
+	cat > "$work/sdl-clang" <<EOF
+#!/bin/sh
+[ "\$1" = -v ] && exec "$clang" "\$@"
+exec "$clang" -L"$root/lib" -Wl,--disable-new-dtags,-rpath,"$root/lib" "\$@"
+EOF
 	chmod +x "$work/sdl-clang"
 	clang="$root/sdl-clang"
 	mv "$work/sdl-clang" "$clang"
