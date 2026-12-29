@@ -493,7 +493,7 @@ priv fn Screens.carry_out(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, e: Entry
 priv fn Screens.placing_bar(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, kind: data.StationType, view: Rect) {
     let site = c.chart.atlas.site
     let why = if site is .Some(p) { site_problem(g, kind, p) } else { "" }
-    let text = if site is .Some(p) { if why == "" { "${kind.name()} in ${g.sectors[p.sector].name}" } else { why } } else if u.on_pad { "Move the map and press A: ${kind.name()}" } else { "Click a place for the ${kind.name()}" }
+    let text = if site is .Some(p) { if why == "" { "${kind.name()} in ${g.sectors[p.sector].name}" } else { why } } else if u.on_pad { "${u.with_buttons("Move the map and press <A>")}: ${kind.name()}" } else { "Click a place for the ${kind.name()}" }
     let buttons: f32 = if site.is_some() { 230.0 } else { 100.0 }
     let w = std.f32.min(u.width(text, BODY) + buttons + 50.0, view.w - 20.0)
     let box = Rect.new(view.x + (view.w - w) * 0.5, view.bottom() - 66.0, w, 54.0)

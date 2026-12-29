@@ -123,6 +123,8 @@ priv fn read_binding(mut a: engine.Actions, name: str, value: str) -> bool {
         let .Some(source) = engine.Source.from_code(unquoted(parts[i])) else { return false }
         // The first two are for keyboard and mouse, the others for the gamepad.
         if source != .None && is_pad(source) != (i >= 2) { return false }
+        // Only a plain button opens the second layer.
+        if a.opener == .Some(id) && source != .None && !(source is .Pad(_)) { return false }
         slots[i] = source
     }
     a.list[id].slots = slots
@@ -130,7 +132,7 @@ priv fn read_binding(mut a: engine.Actions, name: str, value: str) -> bool {
     true
 }
 
-pub fn is_pad(s: engine.Source) -> bool { s is .Pad(_) || s is .Axis { .. } }
+pub fn is_pad(s: engine.Source) -> bool { s is .Pad(_) || s is .Second(_) || s is .Axis { .. } }
 
 /// The pause menu always has a key: without one there would be no way back to these settings.
 pub fn keep_a_way_out(mut a: engine.Actions) {

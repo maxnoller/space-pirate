@@ -30,7 +30,10 @@ priv fn clashes(a: engine.Actions, action: u64, slot: u64, to: engine.Source) ->
     let out: Vec<(u64, u64)> = []
     if to == .None { return out }
     for k in 0..a.list.len() {
-        for s in 0..engine.SLOTS { if (k != action || s != slot) && is_same(a.list[k].slots[s], to) { out.push((k, s)) } }
+        for s in 0..engine.SLOTS {
+            let other = a.list[k].slots[s]
+            if (k != action || s != slot) && other != .None && a.clash(action, to, k, other, is_same(other, to)) { out.push((k, s)) }
+        }
     }
     out
 }
@@ -51,7 +54,7 @@ fn Menus.look_up_keys(mut m: Menus) needs { engine.sdl.Sdl } {
         let words = lower("${m.actions.list[k].label} ${m.actions.list[k].group}")
         for s in 0..engine.SLOTS {
             let source = m.actions.list[k].slots[s]
-            let name = source.describe(m.keys.playstation)
+            let name = m.actions.describe(source, m.keys.playstation)
             if name != "" { words.push("\n${lower(name)}\n") }
             m.keys.names.push(name)
             m.keys.doubles.push(others(m.actions, k, s, source))
@@ -129,6 +132,8 @@ priv fn Menus.binding_row(mut m: Menus, action: u64, row: Rect, wide: f32) {
 
 priv fn Menus.binding_field(mut m: Menus, action: u64, slot: u64, box: Rect) -> bool {
     let one = slot_id(action, slot)
+    // A second layer is there for gamepads only.
+    if slot < 2 && m.actions.opener == .Some(action) { return false }
     let t = m.u.touch(one, box, true)
     let at = action * engine.SLOTS + slot
     let double = m.keys.doubles[at] != ""
@@ -138,7 +143,7 @@ priv fn Menus.binding_field(mut m: Menus, action: u64, slot: u64, box: Rect) -> 
         let bound = m.keys.names[at] != ""
         let warn = m.u.warn()
         m.u.panel(box, if lit { FILL_HOVER } else { FILL }, if double { faded(warn, 0.55) } else if lit { LINE_STRONG } else { LINE })
-        m.u.label(box.inset(8.0, 0.0), if bound { m.keys.names[at] } else { "–" }, 16.0, if double { warn } else if bound { TEXT } else { faded(TEXT_DIM, 0.55) }, .Middle)
+        m.u.long_label(box.inset(5.0, 0.0), if bound { m.keys.names[at] } else { "–" }, 16.0, if double { warn } else if bound { TEXT } else { faded(TEXT_DIM, 0.55) }, .Middle)
         m.u.focus_ring(t, box)
         if double { m.u.explain(one, box, t.over || t.focused && !m.u.by_pointer, "Also used by: ${m.keys.doubles[at]}") }
     }
@@ -151,8 +156,14 @@ priv fn Menus.binding_field(mut m: Menus, action: u64, slot: u64, box: Rect) -> 
 
 /// Waits for the player to press what the action shall be bound to.
 priv fn Menus.listen_for(mut m: Menus, action: u64, slot: u64) {
-    let how = if slot >= 2 { "Press a gamepad button, or push a stick or trigger." } else { "Press a key, a mouse button or turn the wheel. Esc cancels." }
+    let how = if m.actions.opener == .Some(action) { "Press the gamepad button that opens the second layer while it is held." } else if slot >= 2 { "Press a gamepad button, or push a stick or trigger.${m.layer_hint()}" } else { "Press a key, a mouse button or turn the wheel. Esc cancels." }
     m.ask(.Listen { action, slot }, Dialog { title: m.actions.list[action].label.clone(), text: "$how\n\nWaiting %d seconds.", buttons: [("Cancel", .Normal)], seconds: LISTEN_SECONDS })
+}
+
+priv fn Menus.layer_hint(m: Menus) -> str {
+    let .Some(id) = m.actions.opener else { return "" }
+    let button = m.both(id, 2)
+    if button == "" { "" } else { " Hold $button and press another button to use its second layer." }
 }
 
 /// Runs after the dialog was drawn: whatever was pressed anywhere but on its button is the answer.
@@ -165,6 +176,11 @@ fn Menus.listen(mut m: Menus, i: engine.Input) needs { engine.sdl.Sdl } {
     // Esc by its place or by its name.
     if i.typed(.Key(41)) || i.typed(.Label(27)) { m.question = .None; m.u.play(.Back); return }
     let used = i.just_used()
+    if m.actions.opener == .Some(action) {
+        // There is no layer behind the second one, and a trigger is never quite let go.
+        if i.pad_down() is .Some(n) { m.question = .None; m.propose(action, slot, .Pad(n)) }
+        return
+    }
     // The other device does not count.
     if used == .None || is_pad(used) != (slot >= 2) { return }
     m.question = .None
@@ -177,7 +193,7 @@ pub fn Menus.propose(mut m: Menus, action: u64, slot: u64, to: engine.Source) ne
     if names == "" { m.bind(action, slot, to, true); return }
     m.u.play(.Error)
     m.ask(.Conflict { action, slot, to }, Dialog {
-        title: "${to.describe(m.keys.playstation)} is already in use"
+        title: "${m.actions.describe(to, m.keys.playstation)} is already in use"
         text: "It is bound to: $names.\nReplace takes it away from there. Keep both lets one press do two things."
         buttons: [("Replace", .Primary), ("Keep both", .Normal), ("Cancel", .Normal)]
     })

@@ -38,8 +38,8 @@ pub struct Shell {
     focused: bool = true
     /// The list of keys lies over the flight.
     helps: bool = false
-    /// What the names of keys on the instruments were made for: with a gamepad, and with the help open.
-    named: Option<(bool, bool)> = .None
+    /// What the names of keys on the instruments were made for: with a gamepad, with one by Sony, and with the help open.
+    named: Option<(bool, bool, bool)> = .None
     /// A new game has not said yet where its help is.
     greets: bool = false
     /// Seconds until the gamepad trembles again while boosting.
@@ -224,20 +224,34 @@ pub fn Shell.help_over(mut s: Shell, mut r: engine.Renderer, i: engine.Input) ne
 /// The instruments name the player's own keys. Whoever has a gamepad in hand reads its buttons, but for what none of them
 /// does, the key.
 pub fn Shell.name_keys(mut s: Shell, mut f: Flight, i: engine.Input) needs { engine.sdl.Sdl } {
-    if s.named == .Some((i.on_pad, s.helps)) { return }
-    s.named = .Some((i.on_pad, s.helps))
+    f.hud.second_open = i.opened()
+    if s.named == .Some((i.on_pad, i.playstation, s.helps)) { return }
+    s.named = .Some((i.on_pad, i.playstation, s.helps))
     f.hud.dock_key = s.key_for(DOCK, i)
-    f.hud.enter_key = if i.on_pad { "A" } else { "ENTER" }
+    f.hud.enter_key = if i.on_pad { engine.pad_name(SOUTH_BUTTON, i.playstation).upper() } else { "ENTER" }
+    f.hud.second = s.second_layer(i.playstation)
     let help = s.key_for(TOGGLE_HELP, i)
-    f.hud.hint = if help == "" { "" } else if s.helps { "$help  CLOSE" } else { "$help  CONTROLS" }
+    let opener = s.key_for(SECOND_LAYER, i)
+    f.hud.hint = if s.helps && help != "" { "$help  CLOSE" } else if i.on_pad && opener != "" && f.hud.second.len() > 0 { "HOLD $opener  MORE CONTROLS" } else if help != "" { "$help  CONTROLS" } else { "" }
     if s.greets { s.greets = false; f.hud.say(f.hud.hint) }
+}
+
+/// What the buttons do while the one for the second layer is held: button and action, the D-pad first.
+priv fn Shell.second_layer(s: Shell, playstation: bool) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for n in [11u32, 12, 13, 14, 9, 10, 0, 1, 2, 3, 4, 6, 7, 8, 5, 15, 16, 17, 18, 19, 20] {
+        for a in s.menus.actions.list {
+            if a.slots[2] == .Second(n) || a.slots[3] == .Second(n) { out.push((engine.pad_name(n, playstation).upper(), a.label.upper())) }
+        }
+    }
+    out
 }
 
 /// In capitals; empty if nothing is bound.
 priv fn Shell.key_for(s: Shell, action: u64, i: engine.Input) -> str needs { engine.sdl.Sdl } {
     let slots = s.menus.actions.list[action].slots
     for from in if i.on_pad { [2u64, 3, 0, 1] } else { [0u64, 1, 2, 3] } {
-        let name = slots[from].describe(i.playstation)
+        let name = s.menus.actions.describe(slots[from], i.playstation)
         if name != "" { return name.upper() }
     }
     ""

@@ -219,7 +219,7 @@ fn Screens.order_part(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, mut rest: Re
         if t.focused && !u.by_pointer {
             if u.take(.Clear) { change = .Some((k, true)) }
             if t.clicked && k > 0 { change = .Some((k, false)) }
-            u.explain(one, row, true, if u.on_pad { "A  Do this earlier     X  Remove" } else { "Enter  Do this earlier     Del  Remove" })
+            u.explain(one, row, true, if u.on_pad { u.with_buttons("<A>  Do this earlier     <X>  Remove") } else { "Enter  Do this earlier     Del  Remove" })
         }
     }
     if change is .Some((k, remove)) {

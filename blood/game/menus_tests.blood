@@ -27,7 +27,10 @@ priv fn misplaced(m: ui.Menus) -> str {
 }
 
 priv fn look(mut m: ui.Menus, s: Screen, page: str, mut out: Vec<str>) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
-    let i = engine.Input {}
+    look_with(mut m, s, page, engine.Input {}, mut out)
+}
+
+priv fn look_with(mut m: ui.Menus, s: Screen, page: str, i: engine.Input, mut out: Vec<str>) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
     for _ in 0u32..2 { m.frame(i, s.w, s.h, 1.0) }
     let wrong = misplaced(m)
     if wrong != "" { out.push("$page at ${s.w.to_u32()}x${s.h.to_u32()}, ${m.u.percent.to_u32()} %: $wrong") }
@@ -58,6 +61,11 @@ test "every page fits every window at every interface scale" {
                 m.back()
                 m.push(.Settings)
                 for tab in ui.SETTING_PAGES { m.show_tab(tab); look(mut m, s, tab.label(), mut wrong) }
+                // These have the longest names of buttons.
+                for tab in [ui.SettingPage.Bindings, .Graphics] { m.show_tab(tab); look_with(mut m, s, "${tab.label()}, by Sony", engine.Input { on_pad: true, playstation: true }, mut wrong) }
+                m.push(.Controls)
+                look_with(mut m, s, "controls, by Sony", engine.Input { on_pad: true, playstation: true }, mut wrong)
+                m.back()
                 m.ask_leave(false)
                 look(mut m, s, "question", mut wrong)
                 m.close()
@@ -79,7 +87,7 @@ test "the help over the flight shows every action at once, in every window" {
                 let canvas = engine.Canvas {}
                 canvas.box(1.0, 2.0, 3.0, 4.0, HUD_MAIN, 0.0)
                 // It lies on top of the instruments.
-                m.help_over(mut canvas, engine.Input {}, s.w, s.h)
+                m.help_over(mut canvas, engine.Input { playstation: percent == 125.0 }, s.w, s.h)
                 assert m.u.percent == percent && canvas.data[0] == 1.0 && canvas.data.len() > 16 * 200
                 let bad = misplaced(m)
                 if bad != "" { wrong.push("${s.w.to_u32()}x${s.h.to_u32()}, ${percent.to_u32()} %: $bad") }
@@ -99,10 +107,32 @@ test "the default keys have names and no conflicts" {
                 let source = a.list[k].slots[s]
                 if source == .None { continue }
                 assert engine.Source.from_code(source.code()) == .Some(source)
-                assert !source.describe(false).starts_with("Key ")
+                assert !source.describe(false).starts_with("Key ") && a.describe(source, false) != "" && a.describe(source, true) != ""
                 assert a.conflicts(k, s, source).is_empty()
             }
         }
+    }
+}
+
+test "a gamepad reaches everything that is done in flight" {
+    let a = default_actions()
+    let missing = [x.name.clone() for x in a.list if x.slots[2] == .None]
+    // Saving is in the pause menu; the rest belongs to a desk.
+    assert missing == ["quick_save", "quick_load", "toggle_perf", "cycle_quality", "toggle_mouse_capture"]
+    for (button, action, usual) in [(11u32, TRAVEL_DRIVE, THRUST_UP), (12, DOCK, THRUST_DOWN), (13, OPEN_MAP, ZOOM_OUT), (14, AUTOPILOT, ZOOM_IN), (9, OPEN_MISSIONS, ROLL_LEFT),
+        (10, OPEN_COMPANY, ROLL_RIGHT), (4, CYCLE_AIM_ASSIST, CYCLE_TARGET), (6, TOGGLE_HELP, PAUSE_MENU)] {
+        let i = engine.Input {}
+        i.openers = a.openers()
+        i.feed(.Down { key: .Pad(button), label: .None, repeat: false })
+        let alone = [id for id in 0..a.list.len() if a.pressed(i, id)]
+        i.feed(.Up { key: .Pad(button) })
+        i.next_frame()
+        i.feed(.Down { key: .Pad(2), label: .None, repeat: false })
+        i.feed(.Down { key: .Pad(button), label: .None, repeat: false })
+        let with_x = [id for id in 0..a.list.len() if a.pressed(i, id)]
+        assert alone == [usual] && with_x == [action]
+        let h = held_keys(i, a, false)
+        assert h.translation == math.Vec3.ZERO && h.roll == 0.0
     }
 }
 

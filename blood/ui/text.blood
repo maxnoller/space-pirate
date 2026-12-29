@@ -54,14 +54,15 @@ pub fn Ui.label(mut u: Ui, box: Rect, text: view str, size: f32, color: engine.C
     u.note(.Text, text, Rect.new(box.x, y - size * 0.5, box.w, size), 0, true, true)
 }
 
-/// On one line, or smaller on two if that is too narrow for it.
-fn Ui.long_label(mut u: Ui, box: Rect, text: view str, color: engine.Color) {
+/// On one line, or smaller, or on two lines if even that is too long.
+fn Ui.long_label(mut u: Ui, box: Rect, text: view str, size: f32, color: engine.Color, align: Align) {
     if !u.is_seen(box) { return }
-    let (end, next) = if u.width(text, BODY) <= box.w + 0.6 { (text.len(), text.len()) } else { u.wrap(text, 0, SMALL, box.w) }
-    if next >= text.len() { u.label(box, text, BODY, color, .Left); return }
+    if u.width(text, size) <= box.w + 0.6 { u.label(box, text, size, color, align); return }
+    let (end, next) = u.wrap(text, 0, SMALL, box.w)
+    if next >= text.len() { u.label(box, text, SMALL, color, align); return }
     let upper = Rect.new(box.x, box.middle().y - SMALL - 1.0, box.w, SMALL)
-    u.label(upper, text[0..end], SMALL, color, .Left)
-    u.label(Rect { y: box.middle().y + 1.0, ..upper }, text[next..text.len()], SMALL, color, .Left)
+    u.label(upper, text[0..end], SMALL, color, align)
+    u.label(Rect { y: box.middle().y + 1.0, ..upper }, text[next..text.len()], SMALL, color, align)
 }
 
 /// The next line of a text wrapped to `w`: where it ends and where the one after it begins.

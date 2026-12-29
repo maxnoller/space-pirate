@@ -20,7 +20,18 @@ the way: fly to the station, dock, buy goods and sell them elsewhere. F1 shows a
   T                    next target           V   cockpit or from behind
   X                    stop                  Esc pause, F5 quick save, F9 quick load
 
-Everything can be changed under Settings > Key bindings. Gamepads work, too.
+GAMEPAD
+
+  Left stick           throttle, sideways    A   boost
+  Right stick          turn                  B   stop
+  RT, LT               guns, cannon          X   cockpit or from behind
+  LB, RB               roll                  Y   flight assist on or off
+  D-pad                up, down, zoom        Back next target, Start pause
+
+Hold X for more: with the D-pad up travel drive, down dock, left map, right autopilot, with LB missions, with RB company.
+While you hold it, a list at the lower right shows them.
+
+Everything can be changed under Settings > Key bindings.
 
 IF SOMETHING IS WRONG
 

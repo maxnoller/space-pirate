@@ -286,6 +286,65 @@ test "keys are found, bound, taken over and cleared" {
     }
 }
 
+test "a gamepad button is bound in the second layer, and the button that opens it can be another one" {
+    let font = provide { std.sys.Host } { measures()? }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let p = Player.new(font, 1920.0, 1080.0)
+        let (dock, aim, boost, layer) = (spot(p.m.actions, "dock"), spot(p.m.actions, "cycle_aim_assist"), spot(p.m.actions, "boost"), spot(p.m.actions, "second_layer"))
+        p.m.open_main()
+        p.m.push(.Settings)
+        p.m.show_tab(.Bindings)
+        p.frames(2)
+        // Hold X, press the D-pad: both together are the answer.
+        p.click("X + D-pad down")
+        p.i.feed(.Down { key: .Pad(2), label: .None, repeat: false })
+        p.frames(30)
+        assert p.m.question is .Some(_)
+        p.i.feed(.Down { key: .Pad(11), label: .None, repeat: false })
+        p.frames(1)
+        assert p.m.question is .None && p.m.actions.list[dock].slots[2] == .Second(11)
+        p.i.feed(.Up { key: .Pad(11) })
+        p.i.feed(.Up { key: .Pad(2) })
+        p.frames(2)
+        assert p.sees("X + D-pad up") && !p.sees("X + D-pad down")
+        // Taken over from there like any other.
+        p.m.propose(aim, 2, .Second(11))
+        p.frames(2)
+        assert p.sees("X + D-pad up is already in use") && p.sees("Dock / undock")
+        p.click("Replace")
+        assert p.m.actions.list[dock].slots[2] == .None && p.m.actions.list[aim].slots[2] == .Second(11)
+
+        // X alone.
+        p.m.search = "gamepad"
+        p.frames(1)
+        assert p.m.keys.doubles[layer * 4 + 2] == ""
+        p.click_on(slot_id(layer, 2))
+        p.tap(.Axis { axis: 4, positive: true })
+        assert p.m.question is .Some(_)
+        // Boost lasts as long as A is down: that does not go together.
+        p.tap(.Pad(0))
+        assert p.sees("A is already in use") && p.sees("Boost")
+        p.click("Cancel")
+        p.click_on(slot_id(layer, 2))
+        p.tap(.Pad(3))
+        assert p.m.question is .None && p.m.actions.openers()[0] == .Pad(3)
+        p.m.search = ""
+        p.frames(2)
+        // Everything in the layer is called by its new name.
+        assert p.sees("Y + D-pad up") && p.m.actions.list[boost].slots[2] == .Pad(0)
+        // Without a button there is no layer.
+        p.m.actions.list[layer].slots[2] = .None
+        p.m.keys.stale = true
+        p.frames(1)
+        assert !p.sees("D-pad up")
+        p.m.reset_bindings()
+        p.frames(2)
+        assert p.sees("X + D-pad down")
+        // Not for a keyboard.
+        assert !p.m.u.notes.any(|n: Note| -> bool { n.id == slot_id(layer, 0) || n.id == slot_id(layer, 1) })
+    }
+}
+
 test "Esc pauses and resumes, and leads back page by page" {
     let font = provide { std.sys.Host } { measures()? }
     provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {

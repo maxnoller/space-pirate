@@ -1,0 +1,83 @@
+# With nothing but a gamepad from the main menu to a berth and out again, through every button of the second layer.
+#     build/game --script game/scripts/gamepad.txt --data build/gamepad --size 1600 900
+# 0 A, 1 B, 2 X, 4 Back, 6 Start, 9 LB, 10 RB, 11 to 14 D-pad up, down, left, right. Leaves pictures in build/.
+
+# New game, past the cards, the difficulty and the names to "Start"
+0.5 pad 12
++0.2 pad 11
++0.3 pad 0
++0.6 pad 12
++0.2 pad 12
++0.2 pad 12
++0.2 pad 14
++0.2 pad 0
++0.5 until flight 60
++0.7 picture build/g1.jpg
+
+# A tap on X is the view, twice; held, it lists what the others do
++0.2 pad 2
++0.5 say
++0.2 pad 2
++0.5 say
++1 pad 2 1.0
++0.6 picture build/g2.jpg
+
+# Map, missions and company, each closed with B
++0.6 pad 2 0.5
++0.1 pad 13
++0 until Map 1
++0.8 picture build/g3.jpg
++0.1 pad 1
++0 until flight 1
++0.3 pad 2 0.5
++0.1 pad 9
++0 until Missions 1
++0.6 pad 1
++0 until flight 1
++0.3 pad 2 0.5
++0.1 pad 10
++0 until Company 1
++0.6 pad 1
++0 until flight 1
+
+# The help, and back
++0.3 pad 2 0.5
++0.1 pad 6
++0.6 picture build/g4.jpg
++0.1 pad 2 0.5
++0.1 pad 6
+
+# Travel drive (the station is in the way, and it says so), aim assist, autopilot
++0.5 pad 2 0.5
++0.1 pad 11
++0.4 say
++0.1 picture build/g5.jpg
++0.5 pad 2 0.5
++0.1 pad 4
++0.4 say
++0.2 pad 2 0.5
++0.1 pad 14
++0.4 say
+
+# Ask for a berth, and once more: the ship lands by itself
++2 pad 2 0.5
++0.1 pad 12
++0.5 say
++1.0 picture build/g6.jpg
++0.1 pad 2 0.5
++0.1 pad 12
++0 until docked 400
++0.5 picture build/g7.jpg
++0.1 pad 1
++0.5 picture build/g8.jpg
++0.1 pad 2 0.5
++0.1 pad 12
++0 until flight 10
++1 say
+
+# The gamepad pauses, too
++0.5 pad 6
++0.5 picture build/g9.jpg
++0.1 pad 1
++0 until flight 1
++0.2 quit

@@ -44,6 +44,9 @@ pub struct Hud {
     pub enter_key: str = "ENTER"
     /// The lower right corner: the key for the help.
     pub hint: str = ""
+    /// The second layer of the gamepad: buttons and what they do in it, and for how many seconds it has been open.
+    pub second: Vec<(str, str)> = []
+    pub second_open: Option<f64> = .None
     hit_killed: bool = false
     contacts: Contacts = Contacts {}
     panels: Panels = Panels {}
@@ -121,10 +124,29 @@ pub fn Hud.draw(mut h: Hud, mut c: engine.Canvas, r: engine.Renderer, s: session
     h.draw_panels(mut c, r, s, camera, flying, shown, dt)
     if flying { if s.world.find(s.player.ship) is .Some(i) { h.instruments(mut c, r, s, i, stick, camera, shown, dt) } }
     if h.perf.is_on { h.perf.draw(mut c, r) } else { h.text(mut c, r.font, w - 24.0 * ui, 36.0 * ui, "${h.fps.round().to_i32()} FPS", 17.0, HUD_LABEL, .Right) }
-    h.text(mut c, r.font, w - 24.0 * ui, height - 30.0 * ui, h.hint, 17.0, HUD_LABEL, .Right)
+    let more = if h.second_open is .Some(t) { std.f32.clamp((t.to_f32() - 0.18) / 0.12, 0.0, 1.0) } else { 0.0 }
+    if more > 0.0 && h.second.len() > 0 { h.second_layer(mut c, r.font, more) } else { h.text(mut c, r.font, w - 24.0 * ui, height - 30.0 * ui, h.hint, 17.0, HUD_LABEL, .Right) }
     if !shown.captured { h.text(mut c, r.font, w * 0.5, height * 0.3, "MOUSE RELEASED  -  CLICK TO FLY", 22.0, h.warn(), .Middle) }
     if h.message_left > 0.0 {
         h.text(mut c, r.font, w * 0.5, height * 0.2, h.message, 30.0, faded(HUD_MAIN, std.f32.min(h.message_left / 0.4, 1.0)), .Middle)
+    }
+}
+
+/// A list in the lower right corner, for as long as the button is held.
+priv fn Hud.second_layer(h: Hud, mut c: engine.Canvas, font: engine.Font, a: f32) {
+    let (ui, px) = (h.ui, h.letters(17.0))
+    let (names, labels) = (0.0f32, 0.0f32)
+    for (name, label) in h.second { names = std.f32.max(names, font.width(name, px)); labels = std.f32.max(labels, font.width(label, px)) }
+    let (edge, gap, line) = (14.0 * ui, 18.0 * ui, px * 1.5)
+    let (w, tall) = (edge * 2.0 + names + gap + labels, line * h.second.len().to_f32() + edge)
+    let (x, y) = (h.size.x - 24.0 * ui - w, h.size.y - 22.0 * ui - tall)
+    c.box(x, y, w, tall, engine.Color { r: 0.0, g: 0.02, b: 0.04, a: 0.78 * a }, 3.0 * ui)
+    c.box(x + w - 2.5 * ui, y, 2.5 * ui, tall, faded(HUD_MAIN, 0.8 * a), 0.0)
+    let at = y + edge * 0.5 + line * 0.5
+    for (name, label) in h.second {
+        h.text(mut c, font, x + edge, at, name, 17.0, faded(HUD_MAIN, a), .Left)
+        h.text(mut c, font, x + edge + names + gap, at, label, 17.0, engine.Color { r: 1.0, g: 1.0, b: 1.0, a: 0.95 * a }, .Left)
+        at += line
     }
 }
 

@@ -9,16 +9,18 @@ fn measures() -> engine.Font needs { std.sys.Fs } fails { std.sys.IoError, engin
 /// A few actions of each group; the game has its own list.
 fn some_actions() -> engine.Actions {
     let a = engine.Actions {}
-    let list: [(str, str, str, engine.Source, engine.Source); 14] = [
+    let list: [(str, str, str, engine.Source, engine.Source); 15] = [
         ("thrust_forward", "Throttle up", "Movement", .Key(26), .Axis { axis: 1, positive: false }), ("yaw_left", "Turn left", "Movement", .None, .Axis { axis: 2, positive: false }),
         ("boost", "Boost", "Drives and assistance", .Key(225), .Pad(0)), ("full_stop", "Full stop", "Drives and assistance", .Key(27), .Pad(1)),
-        ("toggle_flight_assist", "Flight assist on / off", "Drives and assistance", .Label(122), .Pad(3)), ("dock", "Dock / undock", "Drives and assistance", .Key(9), .None),
+        ("toggle_flight_assist", "Flight assist on / off", "Drives and assistance", .Label(122), .Pad(3)), ("dock", "Dock / undock", "Drives and assistance", .Key(9), .Second(12)),
         ("fire", "Fire guns", "Combat", .Mouse(engine.MOUSE_LEFT), .Axis { axis: 5, positive: true }), ("fire_secondary", "Charge cannon", "Combat", .Mouse(engine.MOUSE_RIGHT), .Axis { axis: 4, positive: true }),
         ("cycle_aim_assist", "Aim assist level", "Combat", .Key(10), .None), ("free_look", "Free look", "Camera", .Key(6), .Pad(8)),
         ("open_map", "Map", "Company", .Label(109), .Pad(15)), ("pause_menu", "Pause menu / back", "Game", .Label(27), .Pad(6)),
-        ("quick_save", "Quick save", "Game", .Label(0x4000003e), .None), ("quick_load", "Quick load", "Game", .Label(0x40000042), .None),
+        ("quick_save", "Quick save", "Game", .Label(0x4000003e), .None), ("quick_load", "Quick load", "Game", .Label(0x40000042), .None), ("second_layer", "Second layer (hold)", "Gamepad", .None, .Pad(2)),
     ]
     for (name, label, group, on_keys, on_pad) in list { a.list.push(engine.Action.new(name, label, group, [on_keys, .None, on_pad, .None], 0.2)) }
+    for name in ["boost", "fire", "thrust_forward"] { a.list[spot(a, name)].lasts = true }
+    a.opener = a.find("second_layer")
     a
 }
 
@@ -33,6 +35,8 @@ fn Player.new(move font: engine.Font, w: f32, h: f32) -> Player needs { std.sys.
 
 fn Player.frames(mut p: Player, n: u64) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
     for _ in 0..n {
+        p.i.openers = p.m.actions.openers()
+        p.i.time += 1.0 / 60.0
         p.m.frame(p.i, p.w, p.h, 1.0 / 60.0)
         p.i.next_frame()
     }
@@ -74,6 +78,10 @@ fn Player.box_of(p: Player, text: str) -> Rect { if p.m.widget(text) is .Some(n)
 fn Player.click(mut p: Player, text: str) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
     let at = p.box_of(text).middle()
     p.click_at(at.x, at.y)
+}
+
+fn Player.click_on(mut p: Player, id: u64) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
+    for n in p.m.u.notes { if n.id == id { let at = n.box.middle(); p.click_at(at.x, at.y); return } }
 }
 
 fn Player.write(mut p: Player, text: str) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {

@@ -70,6 +70,7 @@ pub struct Ui {
     /// The mouse was the last thing used: no focus frame, but reactions to where it points.
     pub by_pointer: bool = true
     pub on_pad: bool = false
+    pub playstation: bool = false
     /// The left button went down, went up, is down; the right button went down.
     pub press: bool = false
     pub release: bool = false
@@ -193,6 +194,7 @@ pub fn Ui.begin(mut u: Ui, i: engine.Input, width: f32, height: f32, dt: f32, ba
     u.down = false
     u.wheel = i.wheel
     u.on_pad = i.on_pad
+    u.playstation = i.playstation
     u.nav = .None
     u.edit = .None
     u.shift = false
@@ -235,6 +237,13 @@ pub fn Ui.begin(mut u: Ui, i: engine.Input, width: f32, height: f32, dt: f32, ba
         else if i.typed(.Label(97)) { .All } else if i.typed(.Label(99)) { .Copy } else if i.typed(.Label(118)) { .Paste } else if i.typed(.Label(120)) { .Cut } else { .None }
     u.typed = if control { "" } else { i.text.clone() }
     if u.nav != .None || u.on_pad && (u.turn != 0.0 || pushed_axis(i.axes[2]) != 0.0 || u.pulled[0] || u.pulled[1]) { u.by_pointer = false }
+}
+
+/// A text that names gamepad buttons, as they are called on the one in hand: "<B>  back", also <A>, <X>, <LB> and <RB>.
+pub fn Ui.with_buttons(u: Ui, text: str) -> str {
+    let out = text.clone()
+    for (mark, button) in [("<A>", 0u32), ("<B>", 1), ("<X>", 2), ("<LB>", 9), ("<RB>", 10)] { out = out.replace(mark, engine.pad_name(button, u.playstation)) }
+    out
 }
 
 priv fn pushed_axis(v: f32) -> f32 { if std.f32.abs(v) < 0.25 { 0.0 } else { v } }

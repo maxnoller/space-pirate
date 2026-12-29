@@ -87,6 +87,15 @@ whatever can be pointed at. There is nothing to rebuild: every picture draws wha
 Keys and gamepad work on what is under the cross in the middle. The menu shows only orders the ship can carry out. Esc ends the placing
 of a station first, then the search, then the page.
 
+### Gamepad
+
+The defaults are in `game/controls.blood`. X switches the view when tapped and opens the second layer when held: travel drive, dock, map and autopilot on the
+D-pad, missions and company on LB and RB, aim assist on Back, the help on Start. After 0.2 s the instruments list what is there (`Hud.second_layer`);
+the lower right corner says "HOLD X  MORE CONTROLS". On a page X means something else, so the second layer is closed there (`Screens.keys`).
+Every text that names a button gets it from `Actions.describe`, `engine.pad_name` or `Ui.with_buttons`, which know a gamepad by Sony.
+Without a button are quick save and quick load, the frame rate, the graphics preset and freeing the mouse; on the map, choosing several ships and queueing
+an order. `game/scripts/gamepad.txt` plays through all of it.
+
 **Help in flight** (F1) is not a page: the ship flies on, there is no pointer, so nothing in it can be clicked. `Menus.help_over` draws the list of
 keys on top of the instruments, as small as it takes to show all of it at once; `Shell.helps` says whether it is there. The lower right corner of the
 instruments names the key. `Shell.name_keys` renews such names when the player changes a key or takes up the gamepad.

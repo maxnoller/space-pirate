@@ -51,7 +51,7 @@ pub fn Ui.dropdown(mut u: Ui, id: u64, box: Rect, names: [str], mut index: u64, 
         let k = if enabled { 1.0 } else { 0.4 }
         let lit = t.over || u.popup.owner == id
         u.panel(box, dimmed(if lit { FILL_HOVER } else { FILL }, k), dimmed(if lit { LINE_STRONG } else { LINE }, k))
-        if index < names.len() { u.long_label(Rect { x: box.x + 14.0, w: box.w - 50.0, ..box }, names[index], dimmed(TEXT, k)) }
+        if index < names.len() { u.long_label(Rect { x: box.x + 14.0, w: box.w - 50.0, ..box }, names[index], BODY, dimmed(TEXT, k), .Left) }
         u.icon(.Down, math.Vec2.new(box.right() - 20.0, box.middle().y), 16.0, faded(TEXT, 0.8 * k))
         u.focus_ring(t, box)
     }

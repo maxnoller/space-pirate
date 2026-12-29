@@ -407,7 +407,12 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
     let watch = Watch { is_on: o.watch, start }
     // A script without a window has its own clock and draws only what it is asked for.
     let blind = o.script != "" && !o.show
+    // Nobody holds the controls: a menu or a page is open.
+    let aside = true
     loop {
+        // What went down here is nothing to do with what follows there.
+        if aside != (shell.menus.is_open() || shell.is_reading()) { aside = !aside; input.spend() }
+        input.openers = shell.menus.actions.openers()
         pacer.wait(if o.demo > 0.0 { 0 } else { shell.frame_limit() })
         window.poll(mut input)
         if input.quit { break }

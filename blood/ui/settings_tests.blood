@@ -110,6 +110,21 @@ test "bindings survive the file" {
     assert b.list[0].slots == a.list[0].slots
 }
 
+test "the second layer of the gamepad is in the file, and what cannot open it is not read" {
+    let a = some_actions()
+    let s = Settings.new()
+    let (dock, layer) = (spot(a, "dock"), spot(a, "second_layer"))
+    a.list[dock].slots[2] = .Second(11)
+    a.list[layer].slots[2] = .Pad(9)
+    let text = s.to_text(a)
+    assert text.contains("dock = [\"key:9\", \"\", \"second:11\", \"\"]") && text.contains("second_layer = [\"\", \"\", \"pad:9\", \"\"]")
+    let b = some_actions()
+    assert s.read_text(mut b, text) == 0 && b.list[dock].slots == a.list[dock].slots && b.openers() == [.Pad(9), .None]
+    for wrong in ["\"key:4\", \"\", \"\", \"\"", "\"\", \"\", \"axis:4:+\", \"\"", "\"\", \"\", \"second:3\", \"\""] {
+        assert s.read_text(mut b, "[bindings]\nsecond_layer = [$wrong]\n") == 1 && b.openers() == [.Pad(9), .None]
+    }
+}
+
 test "a preset sets the single options, and they decide its name" {
     let s = Settings.new()
     s.set(.Preset, 0.0)

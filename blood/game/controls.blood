@@ -37,12 +37,16 @@ pub const TOGGLE_HELP: u64 = 32
 pub const TOGGLE_PERF: u64 = 33
 pub const CYCLE_QUALITY: u64 = 34
 pub const TOGGLE_MOUSE_CAPTURE: u64 = 35
+/// While its gamepad button is held, the other buttons do what is bound to `Source.Second`.
+pub const SECOND_LAYER: u64 = 36
 
 // SDL's numbers for places on the keyboard and for what is printed on keys.
 priv fn key(n: u32) -> engine.Source { .Key(n) }
 priv fn letter(n: u32) -> engine.Source { .Label(n) }
 priv fn f_key(n: u32) -> engine.Source { .Label(0x40000039 + n) }
 priv fn pad(n: u32) -> engine.Source { .Pad(n) }
+/// With the button of the second layer.
+priv fn second(n: u32) -> engine.Source { .Second(n) }
 priv fn stick(axis: u32, positive: bool) -> engine.Source { .Axis { axis, positive } }
 
 priv fn add_action(mut a: engine.Actions, group: str, name: str, label: str, on_keys: engine.Source, on_pad: engine.Source) {
@@ -50,6 +54,10 @@ priv fn add_action(mut a: engine.Actions, group: str, name: str, label: str, on_
 }
 
 /// Every action with its default keys, in the order of the constants above, which is also the menus'.
+///
+/// A gamepad has too few buttons for all of them. X, which switches the view when it is tapped, opens a second layer while it is
+/// held, as in Elite and X4: there the left thumb finds on the D-pad what one needs between two flights, and the
+/// instruments list it meanwhile. Sticks and triggers do in it what they always do.
 pub fn default_actions() -> engine.Actions {
     let a = engine.Actions {}
     let none = engine.Source.None
@@ -68,37 +76,43 @@ pub fn default_actions() -> engine.Actions {
     add_action(mut a, g, "yaw_right", "Turn right", none, stick(2, true))
     let g = "Drives and assistance"
     add_action(mut a, g, "boost", "Boost", key(225), pad(0))
-    add_action(mut a, g, "travel_drive", "Travel drive", key(13), none)
-    add_action(mut a, g, "autopilot", "Autopilot", letter(112), none)
+    add_action(mut a, g, "travel_drive", "Travel drive", key(13), second(11))
+    add_action(mut a, g, "autopilot", "Autopilot", letter(112), second(14))
     add_action(mut a, g, "full_stop", "Full stop", key(27), pad(1))
     add_action(mut a, g, "toggle_flight_assist", "Flight assist on / off", letter(122), pad(3))
-    add_action(mut a, g, "dock", "Dock / undock", key(9), none)
+    add_action(mut a, g, "dock", "Dock / undock", key(9), second(12))
     let g = "Combat"
     add_action(mut a, g, "fire", "Fire guns", .Mouse(engine.MOUSE_LEFT), stick(5, true))
     add_action(mut a, g, "fire_secondary", "Charge cannon", .Mouse(engine.MOUSE_RIGHT), stick(4, true))
     add_action(mut a, g, "cycle_target", "Next target", key(23), pad(4))
-    add_action(mut a, g, "cycle_aim_assist", "Aim assist level", key(10), none)
+    add_action(mut a, g, "cycle_aim_assist", "Aim assist level", key(10), second(4))
     let g = "Camera"
     add_action(mut a, g, "toggle_camera", "Cockpit / chase view", key(25), pad(2))
     add_action(mut a, g, "free_look", "Free look", key(6), pad(8))
     add_action(mut a, g, "zoom_in", "Zoom in", .Mouse(engine.WHEEL_UP), pad(14))
     add_action(mut a, g, "zoom_out", "Zoom out", .Mouse(engine.WHEEL_DOWN), pad(13))
     let g = "Company"
-    add_action(mut a, g, "open_map", "Map", letter(109), pad(15))
-    add_action(mut a, g, "open_company", "Company", letter(107), none)
-    add_action(mut a, g, "open_missions", "Missions", letter(108), none)
+    add_action(mut a, g, "open_map", "Map", letter(109), second(13))
+    add_action(mut a, g, "open_company", "Company", letter(107), second(10))
+    add_action(mut a, g, "open_missions", "Missions", letter(108), second(9))
     let g = "Game"
     add_action(mut a, g, "pause_menu", "Pause menu / back", letter(27), pad(6))
     add_action(mut a, g, "quick_save", "Quick save", f_key(5), none)
     add_action(mut a, g, "quick_load", "Quick load", f_key(9), none)
-    add_action(mut a, g, "toggle_help", "Show controls", f_key(1), none)
+    add_action(mut a, g, "toggle_help", "Show controls", f_key(1), second(6))
     add_action(mut a, g, "toggle_perf", "Performance data", f_key(2), none)
     add_action(mut a, g, "cycle_quality", "Next graphics preset", f_key(3), none)
     add_action(mut a, g, "toggle_mouse_capture", "Free the mouse", none, none)
+    let g = "Gamepad"
+    add_action(mut a, g, "second_layer", "Second layer (hold)", none, pad(2))
+    a.opener = .Some(SECOND_LAYER)
+    // A touchpad is where many games have their map.
     for (id, slot, to) in [(BOOST, 3u64, pad(7)), (OPEN_MAP, 3u64, pad(20))] {
         a.list[id].slots[slot] = to
         a.list[id].defaults[slot] = to
     }
+    for id in THRUST_FORWARD..=BOOST { a.list[id].lasts = true }
+    for id in [FIRE, FIRE_SECONDARY, FREE_LOOK] { a.list[id].lasts = true }
     for id in [PITCH_UP, PITCH_DOWN, YAW_LEFT, YAW_RIGHT] { a.list[id].deadzone = 0.15 }
     for id in [FIRE, FIRE_SECONDARY] { a.list[id].deadzone = 0.3 }
     a

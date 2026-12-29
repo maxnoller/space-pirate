@@ -12,9 +12,9 @@ priv fn still(position: math.DVec3, rotation: math.Quat) -> Followed {
 
 test "action numbers match the names saved settings use" {
     let a = default_actions()
-    assert a.list.len() == 36
+    assert a.list.len() == 37
     for (id, name) in [(THRUST_FORWARD, "thrust_forward"), (YAW_RIGHT, "yaw_right"), (BOOST, "boost"), (DOCK, "dock"), (FIRE, "fire"), (CYCLE_AIM_ASSIST, "cycle_aim_assist"),
-        (TOGGLE_CAMERA, "toggle_camera"), (ZOOM_OUT, "zoom_out"), (OPEN_MISSIONS, "open_missions"), (PAUSE_MENU, "pause_menu"), (TOGGLE_MOUSE_CAPTURE, "toggle_mouse_capture")] {
+        (TOGGLE_CAMERA, "toggle_camera"), (ZOOM_OUT, "zoom_out"), (OPEN_MISSIONS, "open_missions"), (PAUSE_MENU, "pause_menu"), (TOGGLE_MOUSE_CAPTURE, "toggle_mouse_capture"), (SECOND_LAYER, "second_layer")] {
         assert a.find(name) == .Some(id)
     }
 }

@@ -27,7 +27,7 @@ fn Menus.settings_page(mut m: Menus) needs { engine.sdl.Sdl } {
     let all = foot.cut_right(m.u.button_width("Reset this page", 160.0), 12.0)
     let reset = m.u.button(all, "Reset this page", .Normal)
     let keys = m.tab == .Bindings
-    m.footer(foot, if m.u.on_pad { if keys { "LB / RB  change page      X  clear field      B  back" } else { "LB / RB  change page      X  default      B  back" } }
+    m.footer(foot, if m.u.on_pad { m.u.with_buttons(if keys { "<LB> / <RB>  change page      <X>  clear field      <B>  back" } else { "<LB> / <RB>  change page      <X>  default      <B>  back" }) }
         else if keys { "Page Up / Page Down  change page      Delete  clear field      Esc  back" } else { "Page Up / Page Down  change page      Delete  default      Esc  back" })
     if reset {
         if m.tab == .Bindings { m.ask(.ResetBindings, Dialog { title: "Reset all bindings?", text: "Every action returns to its default keys and buttons.", buttons: [("Reset", .Danger), ("Cancel", .Normal)] }) }
