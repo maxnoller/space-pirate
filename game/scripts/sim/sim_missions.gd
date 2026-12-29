@@ -253,7 +253,7 @@ static func _offer_courier(sim: GalaxySim, _player: ShipState, hops: Dictionary)
 		return
 	var distance: int = hops[station.sector_id]
 	_make(sim, &"courier", "Sealed documents for %s" % station.name,
-		"Carry sealed documents to %s in %s, %d jumps away. They take no cargo space." % [station.name, sim.sectors[station.sector_id].name, distance],
+		"Carry sealed documents to %s in %s, %s away. They take no cargo space." % [station.name, sim.sectors[station.sector_id].name, "1 jump" if distance == 1 else "%d jumps" % distance],
 		_round_reward(3500.0 + 2500.0 * distance), {station = station.id, sector = station.sector_id, faction = station.owner,
 		time_limit = 600.0 + 300.0 * distance, rep = 0.02})
 
@@ -348,7 +348,7 @@ static func on_docked(sim: GalaxySim, ship: ShipState, station: StationState) ->
 		if ship.id == sim.player_ship_id:
 			if m.type == &"courier" and m.station == station.id:
 				complete(sim, m)
-			elif m.type == &"story" and m.step == &"dock":
+			elif m.type == &"story" and m.step == &"dock" and m.station == station.id:
 				complete(sim, m)
 		if m.type == &"escort" and m.ship == ship.id and m.station == station.id:
 			if float(m.progress) >= float(m.get("total", 0.0)) * 0.4:

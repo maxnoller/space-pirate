@@ -8,6 +8,8 @@ extends Control
 
 const COLOR_MAIN := Color(0.55, 0.95, 1.0, 0.92)
 const COLOR_DIM := Color(0.55, 0.95, 1.0, 0.32)
+## Small text has to stay readable in front of a bright planet or nebula.
+const COLOR_LABEL := Color(0.55, 0.95, 1.0, 0.78)
 const COLOR_FAINT := Color(0.55, 0.95, 1.0, 0.14)
 # These three change with the colour vision setting, see use_signal_colors().
 static var COLOR_WARN := Color(1.0, 0.68, 0.22, 0.95)
@@ -16,7 +18,7 @@ static var COLOR_HOSTILE := Color(1.0, 0.36, 0.28, 0.95)
 const COLOR_NEUTRAL := Color(0.86, 0.88, 0.8, 0.92)
 const COLOR_PLASMA := Color(0.4, 1.0, 0.75, 0.95)
 const ASSIST_LABELS: Array[String] = ["ASSIST OFF", "ASSIST LOW", "ASSIST HIGH"]
-const COLOR_SHADOW := Color(0.0, 0.02, 0.04, 0.55)
+const COLOR_SHADOW := Color(0.0, 0.02, 0.04, 0.8)
 
 var ship: ShipController
 var flight_input: PlayerFlightInput
@@ -282,7 +284,7 @@ func _draw_target_text(ui: float, font: Font, outline: bool) -> void:
 	var color := relation_color(TargetTracker.relation_of(tracker.target))
 	if tracker.manual_lock:
 		_text(font, _target_screen + Vector2(0.0, 40.0 * ui), "LOCKED", int(13 * ui), color, HORIZONTAL_ALIGNMENT_CENTER, outline)
-	_text(font, _target_screen + Vector2(0.0, 23.0 * ui), _cached_range_str, int(15 * ui), color, HORIZONTAL_ALIGNMENT_CENTER, outline)
+	_text(font, _target_screen + Vector2(0.0, 23.0 * ui), _cached_range_str, int(17 * ui), color, HORIZONTAL_ALIGNMENT_CENTER, outline)
 
 
 func _draw_velocity_markers(cam: Camera3D, ui: float) -> void:
@@ -367,7 +369,7 @@ func _draw_speed_gauge_text(center: Vector2, ui: float, font: Font, outline: boo
 	var x := center.x - 330.0 * ui
 	var top := center.y + 30.0 * ui
 	var size_big := int(34 * ui)
-	var size_small := int(15 * ui)
+	var size_small := int(17 * ui)
 	var tx := x + bw + 22 * ui
 
 	var spd := roundi(Units.speed_value(ship.get_speed_interpolated()))
@@ -375,7 +377,7 @@ func _draw_speed_gauge_text(center: Vector2, ui: float, font: Font, outline: boo
 		_cached_speed = spd
 		_cached_speed_str = "%d" % spd
 	_text(font, Vector2(tx, top + 30 * ui), _cached_speed_str, size_big, COLOR_MAIN, HORIZONTAL_ALIGNMENT_LEFT, outline)
-	_text(font, Vector2(tx, top + 48 * ui), _speed_unit, size_small, COLOR_DIM, HORIZONTAL_ALIGNMENT_LEFT, outline)
+	_text(font, Vector2(tx, top + 48 * ui), _speed_unit, size_small, COLOR_LABEL, HORIZONTAL_ALIGNMENT_LEFT, outline)
 
 	var cmd_spd := roundi(Units.speed_value(ship.get_commanded_forward_speed()))
 	if cmd_spd != _cached_set or ship.flight_assist != _cached_set_fa:
@@ -388,7 +390,7 @@ func _draw_speed_gauge_text(center: Vector2, ui: float, font: Font, outline: boo
 	if thr != _cached_thr:
 		_cached_thr = thr
 		_cached_thr_str = "THR %d%%" % thr
-	_text(font, Vector2(tx, top + 100 * ui), _cached_thr_str, size_small, COLOR_DIM, HORIZONTAL_ALIGNMENT_LEFT, outline)
+	_text(font, Vector2(tx, top + 100 * ui), _cached_thr_str, size_small, COLOR_LABEL, HORIZONTAL_ALIGNMENT_LEFT, outline)
 
 
 func _draw_boost_gauge_geom(center: Vector2, ui: float) -> void:
@@ -409,13 +411,13 @@ func _draw_boost_gauge_text(center: Vector2, ui: float, font: Font, outline: boo
 	var top := center.y + 30.0 * ui
 	var frac := ship.get_boost_fraction()
 	var col := COLOR_WARN if ship.boost_locked or frac < 0.2 else COLOR_MAIN
-	var size_small := int(15 * ui)
+	var size_small := int(17 * ui)
 	_text(font, Vector2(x - 12 * ui, top + 30 * ui), "BOOST", size_small, col, HORIZONTAL_ALIGNMENT_RIGHT, outline)
 	var pct := roundi(frac * 100.0)
 	if pct != _cached_boost:
 		_cached_boost = pct
 		_cached_boost_str = "%d%%" % pct
-	_text(font, Vector2(x - 12 * ui, top + 50 * ui), _cached_boost_str, size_small, COLOR_DIM, HORIZONTAL_ALIGNMENT_RIGHT, outline)
+	_text(font, Vector2(x - 12 * ui, top + 50 * ui), _cached_boost_str, size_small, COLOR_LABEL, HORIZONTAL_ALIGNMENT_RIGHT, outline)
 	if ship.is_boosting:
 		_text(font, Vector2(x - 12 * ui, top + 76 * ui), "ACTIVE", size_small, COLOR_WARN, HORIZONTAL_ALIGNMENT_RIGHT, outline)
 
@@ -446,19 +448,19 @@ func _draw_heat_gauge_text(center: Vector2, ui: float, font: Font, outline: bool
 	if ship.weapon == null:
 		return
 	var pos := center + Vector2(382.0, 60.0) * ui
-	_text(font, pos, "HEAT", int(15 * ui), _heat_color(), HORIZONTAL_ALIGNMENT_LEFT, outline)
+	_text(font, pos, "HEAT", int(17 * ui), _heat_color(), HORIZONTAL_ALIGNMENT_LEFT, outline)
 	if ship.heavy_weapon != null:
 		var state := "PLASMA"
 		if ship.heavy_weapon.charge >= 1.0:
 			state = "PLASMA  FULL"
 		elif ship.heavy_weapon.get_rearm_fraction() < 1.0:
 			state = "PLASMA  WAIT"
-		_text(font, pos + Vector2(0.0, 50.0 * ui), state, int(15 * ui), COLOR_PLASMA, HORIZONTAL_ALIGNMENT_LEFT, outline)
+		_text(font, pos + Vector2(0.0, 50.0 * ui), state, int(17 * ui), COLOR_PLASMA, HORIZONTAL_ALIGNMENT_LEFT, outline)
 	if ship.weapon.aim_assist != null:
 		var level := ship.weapon.aim_assist.level
-		_text(font, pos + Vector2(0.0, 80.0 * ui), ASSIST_LABELS[level], int(15 * ui), COLOR_MAIN, HORIZONTAL_ALIGNMENT_LEFT, outline)
+		_text(font, pos + Vector2(0.0, 80.0 * ui), ASSIST_LABELS[level], int(17 * ui), COLOR_MAIN, HORIZONTAL_ALIGNMENT_LEFT, outline)
 	if ship.weapon.overheated:
-		_text(font, pos + Vector2(0.0, 20.0 * ui), "COOLING", int(15 * ui), COLOR_HOSTILE, HORIZONTAL_ALIGNMENT_LEFT, outline)
+		_text(font, pos + Vector2(0.0, 20.0 * ui), "COOLING", int(17 * ui), COLOR_HOSTILE, HORIZONTAL_ALIGNMENT_LEFT, outline)
 
 
 func _heat_color() -> Color:
@@ -491,13 +493,13 @@ func _build_status_items() -> void:
 			_push_status("DOCKING", COLOR_GOOD)
 	if camera_rig != null:
 		if camera_rig.mode == CameraRig.Mode.FIRST_PERSON:
-			_push_status("COCKPIT", COLOR_DIM)
+			_push_status("COCKPIT", COLOR_LABEL)
 		else:
 			var z10 := roundi(camera_rig.get_zoom() * 10.0)
 			if z10 != _cached_zoom_tenths:
 				_cached_zoom_tenths = z10
 				_cached_zoom_str = "CHASE %.1fx" % (z10 * 0.1)
-			_push_status(_cached_zoom_str, COLOR_DIM)
+			_push_status(_cached_zoom_str, COLOR_LABEL)
 		if camera_rig.is_free_looking():
 			_push_status("FREE LOOK", COLOR_MAIN)
 
@@ -510,8 +512,13 @@ func _push_status(label: String, col: Color) -> void:
 	_status_count += 1
 
 
+## The bottom of the screen; in the cockpit the instrument panel is there, so the top.
+func _status_y(vp: Vector2, ui: float) -> float:
+	return 60.0 * ui if camera_rig != null and camera_rig.mode == CameraRig.Mode.FIRST_PERSON else vp.y - 70.0 * ui
+
+
 func _draw_status_geom(vp: Vector2, ui: float) -> void:
-	var y := vp.y - 70.0 * ui
+	var y := _status_y(vp, ui)
 	var spacing := 150.0 * ui
 	var start_x := vp.x * 0.5 - spacing * (_status_count - 1) * 0.5
 	var bw := maxf(1.0 * ui, 1.0)
@@ -524,7 +531,7 @@ func _draw_status_geom(vp: Vector2, ui: float) -> void:
 
 
 func _draw_status_text(vp: Vector2, ui: float, font: Font, outline: bool) -> void:
-	var y := vp.y - 70.0 * ui
+	var y := _status_y(vp, ui)
 	var size := int(18 * ui)
 	var spacing := 150.0 * ui
 	var start_x := vp.x * 0.5 - spacing * (_status_count - 1) * 0.5
@@ -534,14 +541,14 @@ func _draw_status_text(vp: Vector2, ui: float, font: Font, outline: bool) -> voi
 
 
 func _draw_corner_text(vp: Vector2, ui: float, font: Font, outline: bool) -> void:
-	var size := int(15 * ui)
-	_text(font, Vector2(vp.x - 24 * ui, vp.y - 30 * ui), _help_hint, size, COLOR_DIM, HORIZONTAL_ALIGNMENT_RIGHT, outline)
+	var size := int(17 * ui)
+	_text(font, Vector2(vp.x - 24 * ui, vp.y - 30 * ui), _help_hint, size, COLOR_LABEL, HORIZONTAL_ALIGNMENT_RIGHT, outline)
 	if show_corner_fps:
 		var fps_i := roundi(_fps_smoothed)
 		if fps_i != _cached_fps:
 			_cached_fps = fps_i
 			_cached_fps_str = "%d FPS" % fps_i
-		_text(font, Vector2(vp.x - 24 * ui, 36 * ui), _cached_fps_str, size, COLOR_DIM, HORIZONTAL_ALIGNMENT_RIGHT, outline)
+		_text(font, Vector2(vp.x - 24 * ui, 36 * ui), _cached_fps_str, size, COLOR_LABEL, HORIZONTAL_ALIGNMENT_RIGHT, outline)
 	if flight_input != null and flight_input.enabled and not flight_input.scripted and not flight_input.is_mouse_captured():
 		_text(font, Vector2(vp.x * 0.5, vp.y * 0.3), "MOUSE RELEASED  -  CLICK TO FLY", int(22 * ui), COLOR_WARN, HORIZONTAL_ALIGNMENT_CENTER, outline)
 

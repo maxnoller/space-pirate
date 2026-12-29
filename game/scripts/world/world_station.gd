@@ -25,6 +25,8 @@ var radius := 200.0
 var docks: Array[Transform3D] = []
 ## Ports for medium and large ships; the others only take small ones.
 var large_docks: Array[bool] = []
+## What the sign at the port says.
+var dock_names := PackedStringArray()
 ## Ship id using each port, -1 = free.
 var occupants := PackedInt32Array()
 ## Signal lamps, drawn by EngineGlows.
@@ -74,12 +76,16 @@ func _ready() -> void:
 	for node in visual.find_children("Dock_*", "Node3D", true, false):
 		docks.append((node as Node3D).global_transform.orthonormalized())
 		large_docks.append(not node.name.begins_with("Dock_S"))
+		var parts := String(node.name).split("_")  # Dock_S_7 is signed 07, Dock_M_2 is signed M2
+		var number := parts[parts.size() - 1].to_int()
+		dock_names.append("%02d" % number if parts[1] == "S" else parts[1] + str(number))
 	for node in visual.find_children("Light_*", "Node3D", true, false):
 		beacons.append(node as Node3D)
 		beacon_colors.append(BEACON_COLORS.get((node.get_meta(&"extras", {}) as Dictionary).get("color"), Color.WHITE))
 	if docks.is_empty():
 		docks.append(global_transform * Transform3D(Basis.IDENTITY, Vector3(0, 0, -radius - 40.0)))
 		large_docks.append(true)
+		dock_names.append("1")
 	occupants.resize(docks.size())
 	occupants.fill(-1)
 	set_physics_process(not _spins.is_empty())

@@ -16,7 +16,9 @@ var _status: GridContainer
 var _picture: Image
 var _since_save := 0.0
 var _since_autosave := 0.0
-var _ever_saved := false
+var _ever_saved := Game.loaded_from > 0.0
+## Age of the save at the moment it was loaded.
+var _save_age := maxf(Time.get_unix_time_from_system() - Game.loaded_from, 0.0)
 var _mouse_was_captured := false
 
 
@@ -163,7 +165,7 @@ func _update_status() -> void:
 	_fact("Time played", SaveFiles.duration(sim.time))
 	if Game.profile.has("difficulty"):
 		_fact("Difficulty", NewGameOptions.find(NewGameOptions.DIFFICULTIES, Game.profile.difficulty).label)
-	_fact("Last save", SaveFiles.ago(_since_save) if _ever_saved else "not saved yet")
+	_fact("Last save", SaveFiles.ago(_since_save + _save_age) if _ever_saved else "not saved yet")
 
 
 func _fact(title: String, value: String) -> void:
@@ -261,6 +263,7 @@ func play_save(slot: String) -> String:
 func _after_save(error: String, message: String) -> void:
 	if error.is_empty():
 		_since_save = 0.0
+		_save_age = 0.0
 		_since_autosave = 0.0
 		_ever_saved = true
 		if not message.is_empty():

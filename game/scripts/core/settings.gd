@@ -651,6 +651,7 @@ static func _apply_window() -> void:
 			mode = Window.MODE_FULLSCREEN
 		&"exclusive":
 			mode = Window.MODE_EXCLUSIVE_FULLSCREEN
+	var was_fullscreen := window.mode != Window.MODE_WINDOWED
 	if screen != window.current_screen:
 		# A fullscreen window has to let go of its screen before it can move.
 		if window.mode != Window.MODE_WINDOWED:
@@ -667,6 +668,9 @@ static func _apply_window() -> void:
 	if window.size != size:
 		window.size = size
 		window.position = area.position + (area.size - size) / 2
+	if was_fullscreen:
+		# The window manager adds the title bar a moment later and takes its height off the picture.
+		window.get_tree().create_timer(0.3, true, false, true).timeout.connect(_apply_window)
 
 
 static func _parse_size(text: String) -> Vector2i:

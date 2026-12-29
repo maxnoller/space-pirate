@@ -29,6 +29,14 @@ func _initialize() -> void:
 		for ware: StringName in station.stock:
 			if station.stock[ware] < 0.0 or station.stock[ware] > station.capacity[ware] + 0.01:
 				_check(false, "stock of %s stays within limits" % ware)
+	var fresh := GalaxySim.new_game({seed = 5})
+	var clearance := func() -> bool: return fresh.missions.any(func(m: Dictionary) -> bool: return m.type == &"story" and m.step == &"dock" and m.state == &"active")
+	var local := fresh.stations_in_sector(fresh.player_ship().sector_id)
+	fresh.report_docked(fresh.player_ship_id, local[1].id)
+	_check(clearance.call(), "the first mission wants Lantern Station, not any other")
+	fresh.undock(fresh.player_ship_id)
+	fresh.report_docked(fresh.player_ship_id, local[0].id)
+	_check(local[0].name == "Lantern Station" and not clearance.call(), "and ends there")
 	var copy := GalaxySim.from_dict(bytes_to_var(var_to_bytes(sim.to_dict())))
 	_check(copy != null and copy.to_dict() == sim.to_dict(), "saving and loading changes nothing")
 

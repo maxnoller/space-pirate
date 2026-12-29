@@ -51,6 +51,7 @@ func refresh() -> void:
 		if _type != _built_for:
 			_fill_detail(sim)
 		var total: int = SimAdapter.station_cost(sim, _type).total
+		place_button.disabled = total > sim.credits
 		_why.text = "You need %s more." % UiTheme.credits(total - sim.credits) if total > sim.credits \
 			else "You choose the place next. A site near its suppliers saves long flights."
 

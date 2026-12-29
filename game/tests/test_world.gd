@@ -375,6 +375,11 @@ func _test_travel_drive() -> void:
 		"travelling at a station ends safely in front of it")
 	_session.toggle_travel()
 	_check(ship.travel_state == ShipController.Travel.OFF, "no travel drive with a station ahead")
+	await _run_for(12.0)
+	_check(ship.throttle == 0.0 and ship.get_speed() < 1.0 and ship.health.get_fraction() == 1.0, "left alone, the ship comes to rest there")
+	_session.camera_rig.reset_chase()
+	var hull := ship.model.compute_local_aabb()
+	_check(hull.size.length() < 40.0 and hull.get_center().length() < 10.0, "far from the centre of the sector the ship is still measured without its trail")
 
 
 func _test_player_docking() -> void:
@@ -384,6 +389,15 @@ func _test_player_docking() -> void:
 	_check(_session.dock_state == PlayerSession.Dock.GRANTED and _session.dock_station.station_id == _station(0).id, "docking is granted in range")
 	_session.press_dock()
 	_check(_session.autopilot != null, "asking again starts the automatic docking")
+	ship.request_full_stop()
+	await _run_for(0.1)
+	_check(_session.autopilot == null and _session.nav.is_empty(), "a full stop ends it, and the port is no destination any more")
+	ship.linear_velocity = -ship.global_basis.z * 150.0
+	_session.press_dock()
+	await _run_for(0.5)
+	_check(_session.autopilot != null and not ship.full_stop_active, "it can start while the ship still brakes")
+	var signs := _session.dock_station.dock_names
+	_check(signs.size() == _session.dock_station.docks.size() and signs[0].length() == 2, "ports are called what their sign says")
 	var t := await _run_until(func() -> bool: return _sim.player_ship().is_docked(), 120.0)
 	print("    auto dock took %.0f s, hull %.0f%%" % [t, ship.health.get_fraction() * 100.0])
 	_check(t > 0.0 and _session.dock_state == PlayerSession.Dock.DOCKED and ship.health.get_fraction() == 1.0, "the ship docks by itself")

@@ -8,10 +8,13 @@ const SAVE_DIR := "user://saves"
 static var sim: GalaxySim
 ## What the player chose for this game: {difficulty, scenario}. Kept in the save header.
 static var profile: Dictionary = {}
+## When the save this game was loaded from was written; 0 for a new game.
+static var loaded_from := 0.0
 
 
 static func new_game(options: Dictionary = {}) -> void:
 	sim = GalaxySim.new_game(options)
+	loaded_from = 0.0
 	profile = {difficulty = options.get("difficulty", &"standard"), scenario = options.get("scenario", &"pilot")}
 
 
@@ -46,6 +49,7 @@ static func load_game(slot: String) -> String:
 		return "This save is damaged or from another version"
 	sim = loaded
 	profile = header.get("profile", {}) if header is Dictionary else {}
+	loaded_from = header.get("unix_time", 0.0) if header is Dictionary else 0.0
 	return ""
 
 
