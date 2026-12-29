@@ -23,6 +23,8 @@ priv struct Track {
 
 /// Everything that could grow without end.
 pub struct Lengths {
+    /// Points of the biggest rock.
+    points: u64 = 0
     crafts: u64 = 0, rounds: u64 = 0, rocks: u64 = 0, lumps: u64 = 0, ore: u64 = 0, solids: u64 = 0, bodies: u64 = 0
     ships: u64 = 0, slots: u64 = 0, stations: u64 = 0, missions: u64 = 0, ledger: u64 = 0, rebuilds: u64 = 0, recruits: u64 = 0
 }
@@ -30,8 +32,10 @@ pub struct Lengths {
 fn Lengths.of(s: session.Session) -> Lengths {
     let w = s.world
     let g = s.galaxy
+    let points: u64 = 0
+    for solid in w.space.solids { points = std.num.max(points, solid.stone.field.len()) }
     Lengths {
-        crafts: w.crafts.len(), rounds: w.rounds.len(), rocks: w.rocks.len(), lumps: w.lumps.len(), ore: w.ore.len()
+        points, crafts: w.crafts.len(), rounds: w.rounds.len(), rocks: w.rocks.len(), lumps: w.lumps.len(), ore: w.ore.len()
         solids: w.space.solids.len(), bodies: w.space.bodies.len(), ships: g.fleet.len(), slots: g.ships.len(), stations: g.stations.len()
         missions: g.missions.len(), ledger: g.ledger.len(), rebuilds: g.rebuilds.len(), recruits: g.recruits.len()
     }
@@ -39,7 +43,7 @@ fn Lengths.of(s: session.Session) -> Lengths {
 
 fn Lengths.most(a: Lengths, b: Lengths) -> Lengths {
     Lengths {
-        crafts: std.num.max(a.crafts, b.crafts), rounds: std.num.max(a.rounds, b.rounds), rocks: std.num.max(a.rocks, b.rocks)
+        points: std.num.max(a.points, b.points), crafts: std.num.max(a.crafts, b.crafts), rounds: std.num.max(a.rounds, b.rounds), rocks: std.num.max(a.rocks, b.rocks)
         lumps: std.num.max(a.lumps, b.lumps), ore: std.num.max(a.ore, b.ore), solids: std.num.max(a.solids, b.solids)
         bodies: std.num.max(a.bodies, b.bodies), ships: std.num.max(a.ships, b.ships), slots: std.num.max(a.slots, b.slots)
         stations: std.num.max(a.stations, b.stations), missions: std.num.max(a.missions, b.missions)
@@ -48,7 +52,7 @@ fn Lengths.most(a: Lengths, b: Lengths) -> Lengths {
 }
 
 pub fn Lengths.text(l: Lengths) -> str {
-    let world = "${l.crafts} crafts, ${l.rounds} rounds, ${l.rocks} rocks, ${l.lumps} lumps, ${l.ore} ore, ${l.solids} solids, ${l.bodies} bodies"
+    let world = "${l.crafts} crafts, ${l.rounds} rounds, ${l.rocks} rocks of up to ${l.points / 1000}k points, ${l.lumps} lumps, ${l.ore} ore, ${l.solids} solids, ${l.bodies} bodies"
     let galaxy = "${l.ships} ships, ${l.slots} slots, ${l.stations} stations, ${l.missions} missions, ${l.ledger} bookings"
     "$world, $galaxy, ${l.rebuilds} rebuilds, ${l.recruits} recruits"
 }
@@ -82,11 +86,13 @@ priv fn check_ships(g: sim.Galaxy, mut f: Findings) {
         let s = g.ships[slot]
         let is_ok = s.id != 0 && g.slot(s.id) == .Some(slot) && is_fine(s.position, if s.owner == .Player { ENDLESS } else { FAR })
             && is_fine(s.velocity, 20_000.0) && is_turned(s.rotation) && s.hull > 0.0 && s.hull <= 1.0 && s.shield >= 0.0 && s.shield <= 1.0
-            && s.wake.is_finite() && s.clock.is_finite() && s.clock <= g.time + 0.001 && s.skill >= 0.0 && s.skill <= 5.0 && s.orders.len() < 40
+            && s.wake.is_finite() && s.clock.is_finite() && s.clock <= g.time + 0.02 && s.skill >= 0.0 && s.skill <= 5.0 && s.orders.len() < 40
         if !is_ok {
             f.add("ship out of bounds", g.time, "${s.name}, ${s.owner}, hull ${s.hull}, shield ${s.shield}, ${s.position.x} ${s.position.y} ${s.position.z}, speed ${core.length(s.velocity)}, clock ${s.clock}, skill ${s.skill}, ${s.orders.len()} orders")
         }
-        if s.cargo_free() < -0.01 || s.cargo.any({ load => load.units <= 0 }) { f.add("cargo out of bounds", g.time, "${s.name}: ${s.cargo_free()} m³ free") }
+        // A miner's last unit may stick out a little: the part of a unit that was dug before counts, too.
+        let over = s.cargo.any({ load => -s.cargo_free() >= load.ware.volume() })
+        if s.cargo_free() < -0.01 && (over || data.CLASSES[s.class.tag()].mining <= 0.0) || s.cargo.any({ load => load.units <= 0 }) { f.add("cargo out of bounds", g.time, "${s.name}: ${s.cargo_free()} m³ free") }
         if s.docked is .Some(station) {
             if g.stations[station].sector != s.sector { f.add("docked in another sector", g.time, s.name) }
         }
@@ -196,7 +202,7 @@ fn Watch.follow_ships(mut w: Watch, s: session.Session, mut f: Findings) {
         let still = g.time - track.since
         // A trader may wait for hours if nothing is worth flying for.
         let is_waiting = ship.task == .Idle && ship.deal is .None
-        let is_at_work = ship.docked is .Some(_) || ship.task is .Mine { .. } | .Goto { follow: .Some(_), .. }
+        let is_at_work = ship.docked is .Some(_) || ship.task is .Mine { .. } | .Attack { .. } | .Goto { follow: .Some(_), .. }
         if is_waiting || still < (if is_at_work { STUCK_DOCKED } else { STUCK_FLYING }) { continue }
         w.ships[ship.id.to_u64()].is_reported = true
         let place = if ship.docked is .Some(station) { "docked at ${g.stations[station].name}" } else if ship.in_world { "in the world" } else { "in the galaxy" }

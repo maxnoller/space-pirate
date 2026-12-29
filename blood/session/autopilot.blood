@@ -217,6 +217,8 @@ priv fn run_autopilot(mut s: Session, i: u64, has_hands: bool, dt: f64) {
             if own_craft(s) is .Some(at) {
                 s.world.crafts[at].command = flight.Command {}
                 s.world.crafts[at].ship.throttle = 0.0
+                // Without flight assist the ship would drift on.
+                if !s.world.crafts[at].ship.flight_assist { stop_dead(mut s, at) }
             }
             s.galaxy.report_task_done(s.player.ship)
             order_own_ship(mut s, [])

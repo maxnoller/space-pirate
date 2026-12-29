@@ -68,6 +68,8 @@ pub struct Ship {
     /// Far ships think only every n-th step and coast between. At least 1.
     pub tick_divisor: u32 = 1
     pub flight_assist: bool = true
+    /// An autopilot flies it. It needs flight assist, and has it whatever the player's switch says.
+    pub guided: bool = false
     /// -1..=1; positive up to `max_speed_forward`, negative to `max_speed_reverse`.
     pub throttle: f64 = 0.0
     pub full_stop: bool = false
@@ -305,7 +307,7 @@ priv fn Ship.thrust(mut ship: Ship, command: Command, step: f64) -> Next {
     let limits = ship.limits
 
     ship.update_boost(command.boost, dt)
-    let assisted = ship.flight_assist || ship.full_stop || !coasts
+    let assisted = ship.flight_assist || ship.guided || ship.full_stop || !coasts
 
     if ship.is_travelling() {
         if ship.race(basis.z_axis.neg(), dt) { next.travel = .Some(.Off) }

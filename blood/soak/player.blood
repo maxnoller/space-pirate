@@ -95,7 +95,19 @@ pub fn Player.describe(p: Player, s: session.Session) -> str {
     let place = s.player.position
     let where = "sector ${s.sector}, ${place.x.round()} ${place.y.round()} ${place.z.round()}"
     let pilot = if s.player.autopilot is .Some(_) { "autopilot" } else { "hands" }
-    "${p.goal.name()} since ${(s.galaxy.time - p.since).round()} s, $where, ${docking_name(s.player.docking)}, $pilot"
+    let craft = if own(s) is .Some(i) {
+        let c = s.world.crafts[i]
+        "${c.class.name()} at ${c.ship.speed().round()} m/s, travel ${c.ship.travel}, hit ${c.health.since_hit.min(9999.0).round()} s ago, hull ${c.health.hull_share()}"
+    } else { "no ship" }
+    let goal = if p.goal is .Land { station, .. } {
+        let at = s.galaxy.stations[station]
+        let ports = if s.world.find_station(station) is .Some(k) {
+            let taken = ["${port.guest ?? 0}" for port in s.world.stations[k].ports]
+            "ports for ${std.text.join(taken, " ")}"
+        } else { "not here" }
+        " at ${at.name} in sector ${at.sector}, ${core.distance(at.position, place).round()} m away, $ports"
+    } else { "" }
+    "${p.goal.name()}$goal since ${(s.galaxy.time - p.since).round()} s, $where, ${docking_name(s.player.docking)}, $pilot, $craft"
 }
 
 priv fn docking_name(d: session.Docking) -> str {
@@ -192,12 +204,19 @@ fn Player.ride(mut p: Player, mut s: session.Session, move to: session.Destinati
     }
     if p.wait > 0.0 { return .Hands(if p.is_careless { p.whim } else { session.Hands {} }) }
     p.whim = session.Hands {}
-    if s.player.autopilot is .None && s.is_flying() {
+    if (s.player.autopilot is .None || !leads_to(s, to)) && s.is_flying() {
         s.set_destination(.Some(to))
         s.toggle_autopilot()
         p.wait = 1.0
     }
     .Hands(session.Hands {})
+}
+
+/// Whether the autopilot flies there, and not to the goal before this one.
+priv fn leads_to(s: session.Session, to: session.Destination) -> bool {
+    let .Some(now) = s.player.destination else { return false }
+    if to.station is .None && to.ship is .None { return now.place == to.place }
+    now.station == to.station && now.ship == to.ship
 }
 
 fn Player.land(mut p: Player, mut s: session.Session, station: u64, by_hand: bool) -> Turn {

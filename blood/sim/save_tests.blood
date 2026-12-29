@@ -37,6 +37,16 @@ test "a loaded ship is not in the 3D world any more" {
     assert copy.events.is_empty()
 }
 
+test "a galaxy that lost its newest ship is the same after loading" {
+    let g = busy_galaxy()?
+    g.events = []
+    let id = g.add_ship(.Skiff, Place { sector: 0, position: core.vec3(900.0, 0.0, 0.0) }, .RedWake, "")
+    g.report_destroyed(id, .None)
+    g.events = []
+    let copy = load_game(g.save())?
+    assert g.difference(copy) == ""
+}
+
 test "what cannot be loaded says why" {
     let g = Galaxy.new(NewGame {})
     let text = std.text.from_utf8_lossy(g.save())

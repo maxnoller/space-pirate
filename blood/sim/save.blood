@@ -33,3 +33,30 @@ pub fn load_game(bytes: [u8]) -> Galaxy fails { Unreadable } {
     }
     g
 }
+
+/// The first thing that is not the same in two galaxies, for tests: `==` only says that there is one. Empty if
+/// there is none.
+pub fn Galaxy.difference(a: Galaxy, b: Galaxy) -> str {
+    if a == b { return "" }
+    if a.time != b.time { return "time ${a.time} and ${b.time}" }
+    if a.credits != b.credits { return "credits ${a.credits} and ${b.credits}" }
+    if a.fleet != b.fleet || a.free != b.free { return "fleet of ${a.fleet.len()} and ${b.fleet.len()}" }
+    for slot in a.fleet { if a.ships[slot] != b.ships[slot] { return "${a.ships[slot].name} and ${b.ships[slot].name}" } }
+    for slot in a.free { if a.ships[slot] != b.ships[slot] { return "the empty place $slot of ${a.ships[slot].name}" } }
+    for i in 0..a.stations.len() { if a.stations[i] != b.stations[i] { return a.stations[i].name.clone() } }
+    if a.missions != b.missions { return "missions" }
+    if a.sectors != b.sectors { return "sectors" }
+    if a.factions != b.factions { return "factions" }
+    if a.enemies != b.enemies { return "enemies" }
+    if a.rebuilds != b.rebuilds { return "rebuilds" }
+    if a.recruits != b.recruits { return "recruits" }
+    if a.ledger != b.ledger || a.buckets != b.buckets || a.stats != b.stats { return "books" }
+    if a.prices != b.prices { return "prices" }
+    if a.events != b.events { return "events" }
+    if a.searches != b.searches { return "searches" }
+    if a.due != b.due { return "jobs" }
+    if a.tables.routes != b.tables.routes { return "routes" }
+    if a.tables.sellers != b.tables.sellers || a.tables.buyers != b.tables.buyers { return "markets" }
+    if a.tables.slots != b.tables.slots { return "list of slots" }
+    "something else"
+}

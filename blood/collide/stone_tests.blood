@@ -38,7 +38,8 @@ priv fn Space.add_ship(mut s: Space, position: math.Vec3, velocity: math.Vec3) -
 /// How deep the deepest point of `a` is in `b`.
 priv fn Space.depth(s: Space, a: u32, b: u32) -> f32 {
     let deepest: f32 = 0.0
-    for contact in s.feel(s.bodies[a], s.bodies[b]) { deepest = deepest.max(contact.depth) }
+    let room: f32 = 0.0
+    for contact in s.feel(s.bodies[a], s.bodies[b], mut room) { deepest = deepest.max(contact.depth) }
     deepest
 }
 

@@ -138,6 +138,21 @@ priv fn random_side(mut rng: core.Rng, axis: math.Vec3) -> math.Vec3 {
     core.rotated(side, core.normalized(axis), (rng.randf_coarse() * std.f64.PI * 2.0).to_f32())
 }
 
+/// Beyond this distance from the middle of a sector there is nothing any more, metres.
+priv const EDGE: f64 = 40_000.0
+
+/// Turns a way that leads out of the sector back along its edge.
+priv fn stay_inside(position: math.Vec3, way: math.Vec3) -> math.Vec3 {
+    let far = core.length(position).to_f64()
+    if far < EDGE { return way }
+    let out = core.divide(position, far.to_f32())
+    let outward = way.dot(out)
+    if outward < -0.3 { return way }
+    let along = way.sub(out.scale(outward))
+    let side = if core.length(along).to_f64() > 0.05 { core.normalized(along) } else { core.normalized(out.cross(if out.y.abs() < 0.9 { math.Vec3.Y } else { math.Vec3.X })) }
+    core.normalized(side.sub(out.scale(0.5)))
+}
+
 /// Runs for the nearest station, or just away.
 priv fn flee(mut p: Pilot, mut w: world.World, i: u64) {
     let .Some(k) = enemy_of(p, w) else {
@@ -158,6 +173,7 @@ priv fn flee(mut p: Pilot, mut w: world.World, i: u64) {
             }
         }
     }
+    way = stay_inside(position, way)
     // Weave a little, slowly: these ships are heavy.
     let wave = p.time * 0.7 + p.phase.to_f64()
     let sway = basis.x_axis.scale(wave.sin().to_f32()).add(basis.y_axis.scale((wave * 0.8).cos().to_f32()))

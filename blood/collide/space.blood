@@ -9,6 +9,8 @@ pub struct Space {
     priv spheres: Spheres = Spheres {}
     priv free: Vec<u32> = []
     priv free_solids: Vec<u32> = []
+    /// Of pairs that were near each other in the last step, and did not touch.
+    gaps: Vec<Gap> = []
     /// Room to work in.
     priv corners: Vec<math.Vec3> = []
 }
@@ -77,6 +79,7 @@ pub fn Space.drop_solid(mut s: Space, solid: u32) {
 
 /// Gives the body's number.
 pub fn Space.add(mut s: Space, move body: Body) -> u32 {
+    s.gaps.clear()
     let i = if s.free.try_pop() is .Some(old) {
         s.bodies[old] = body
         old
@@ -97,6 +100,7 @@ pub fn Space.remove(mut s: Space, body: u32) {
 
 /// Removes every body; the solids stay.
 pub fn Space.clear(mut s: Space) {
+    s.gaps.clear()
     s.bodies.clear()
     s.spheres = Spheres {}
     s.free.clear()

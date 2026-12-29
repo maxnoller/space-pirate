@@ -299,6 +299,10 @@ priv fn take_ship(mut g: Galaxy, ship: u64) -> Ship {
     let gone = Ship { id: 0, name: "", class: .Skiff, owner: .Player, sector: 0, position: math.Vec3.ZERO, clock: 0.0 }
     let taken = std.mem.replace(mut g.ships[ship], move gone)
     g.tables.slots[taken.id.to_u64()] = NO_SLOT
+    // As short as the list that a loaded game makes.
+    let used = g.tables.slots.len()
+    while used > 0 && g.tables.slots[used - 1] == NO_SLOT { used -= 1 }
+    g.tables.slots.truncate(used)
     g.free.push(ship)
     g.sectors[taken.sector].ships.retain { slot => slot != ship }
     if g.fleet.find_index({ slot => slot == ship }) is .Some(place) {
