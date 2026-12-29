@@ -16,7 +16,7 @@ void main() {
 	vec4 s = textureLod(surface_map, equirect(normalize(local)), 0.0);
 	float gloss = mix(0.7, 0.2, smoothstep(0.35, 0.92, s.a));
 	float ndl = dot(n, sun_dir.xyz);
-	vec3 col = sun_color.rgb * (s.rgb * max(ndl, 0.0) + PI * specular(n, v, sun_dir.xyz, s.a, vec3(0.08 * gloss)));
+	vec3 col = sun_color.rgb * (s.rgb * max(ndl, 0.0) + PI * specular(n, v, sun_dir.xyz, s.a, vec3(0.16 * gloss * gloss)));
 	col += s.rgb * mix(ambient.rgb, sky_light(n, 1.0), ambient.w);
 	float fres = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 2.5);
 	col += params.rgb * fres * smoothstep(-0.25, 0.4, ndl) * 0.5;

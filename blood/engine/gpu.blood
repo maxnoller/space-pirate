@@ -22,10 +22,11 @@ namespace engine
 pub struct PipelineDesc {
     pub vertex: str
     pub fragment: str
-    /// Vertex stage: textures, storage buffers. Fragment stage: textures, uniform blocks.
+    /// Vertex stage: textures, storage buffers. Fragment stage: textures, storage buffers, uniform blocks.
     pub vertex_samplers: u32 = 0
     pub vertex_buffers: u32 = 0
     pub fragment_samplers: u32 = 0
+    pub fragment_buffers: u32 = 0
     pub fragment_uniforms: u32 = 1
     pub formats: Vec<u32>
     pub blend: Blend = .Off
@@ -139,7 +140,7 @@ priv fn Gpu.shader(g: Gpu, folder: str, name: str, stage: u32, samplers: u32, bu
 
 pub fn Gpu.pipeline(g: Gpu, folder: str, d: PipelineDesc) -> u64 needs { sdl.Sdl, std.sys.Fs } fails { GpuError, std.sys.IoError } {
     let vertex = g.shader(folder, d.vertex, 0, d.vertex_samplers, d.vertex_buffers, if d.vertex == "screen.vert" { 0 } else { 1 })?
-    let fragment = g.shader(folder, d.fragment, 1, d.fragment_samplers, 0, d.fragment_uniforms)?
+    let fragment = g.shader(folder, d.fragment, 1, d.fragment_samplers, d.fragment_buffers, d.fragment_uniforms)?
     let colors: Vec<sdl.ColorDescription> = []
     for format in d.formats {
         let skip = d.first_only && colors.len() > 0
