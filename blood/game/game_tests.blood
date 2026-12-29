@@ -201,3 +201,12 @@ test "rocks that shrink away do so towards their middle" {
     }
     assert object_of(body, 0.5, 0.0).scale == 2.0
 }
+
+test "letters of the instruments stay readable, and meaning is never red against green for those who cannot see it" {
+    let h = Hud.new()
+    h.ui = 0.5
+    assert h.letters(13.0) == 11.0 && h.letters(40.0) == 20.0
+    assert h.good().g == HUD_GOOD.g && h.bad().r == HUD_HOSTILE.r
+    h.contacts.vision = .Deuteranopia
+    assert h.good().b > 0.9 && h.bad().b < 0.2 && h.shield().r > h.good().r + 0.3
+}

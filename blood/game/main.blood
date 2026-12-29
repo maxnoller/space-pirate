@@ -423,7 +423,7 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
                 watch.mark("menu")
                 if o.mute { sounds.set_master(0.0) }
                 sounds.send(line)
-                if shell.quits || perform(acts, r, shell, f)? { break }
+                if shell.quits || perform(acts, r, window, shell, f)? { break }
                 continue
             }
             if !input.focused { window.capture(false) }
@@ -461,7 +461,7 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
         if o.demo == 0.0 {
             shell.fly(mut f, r, mut window, input, parcels, receipts, passed)
             watch.mark("menu keys and saving")
-            if perform(acts, r, shell, f)? { break }
+            if perform(acts, r, window, shell, f)? { break }
         }
     }
     watch.report()

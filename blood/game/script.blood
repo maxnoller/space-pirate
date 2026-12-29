@@ -44,14 +44,15 @@ pub fn Script.read(text: str) -> Script fails { std.Malformed } {
 }
 
 /// Carries out the rest once the frame is drawn; true: the program ends.
-pub fn perform(acts: [Act], r: engine.Renderer, s: Shell, f: Flight) -> bool needs { engine.sdl.Sdl, std.sys.Fs, std.sys.Stdio } fails { engine.GpuError, std.sys.IoError, image.Error } {
+pub fn perform(acts: [Act], r: engine.Renderer, window: engine.Window, s: Shell, f: Flight) -> bool needs { engine.sdl.Sdl, std.sys.Fs, std.sys.Stdio } fails { engine.GpuError, std.sys.IoError, image.Error } {
     for act in acts {
         match act {
-            .Picture(path) => std.sys.Fs.write(path, image.jpeg_encode(r.picture()?, 90)?)?
+            // What a window showed is gone: then it is the scene without the flat drawing.
+            .Picture(path) => std.sys.Fs.write(path, image.jpeg_encode(if window.handle == 0 { r.picture()? } else { r.snapshot(r.width(), r.height())? }, 90)?)?
             .Say => {
                 let g = f.session.galaxy
                 let facts = ui.facts(g)
-                std.sys.Stdio.eprintln("${s.page()}; flying ${s.flying}; seed ${g.seed}, ${facts.pilot} in ${facts.ship}, ${facts.sector}, ${facts.credits} Cr, speed ${f.seen.velocity.length().round().to_i32()} m/s, camera ${f.camera.mode}, hud \"${f.hud.message}\"")
+                std.sys.Stdio.eprintln("${s.page()}; flying ${s.flying}; seed ${g.seed}, ${facts.pilot} in ${facts.ship}, ${facts.sector}, ${facts.credits} Cr, speed ${f.seen.velocity.length().round().to_i32()} m/s, camera ${f.camera.mode}, hud \"${f.hud.message}\", mouse ${if window.captured { "captured" } else { "free" }}, ${window.pads.len()} gamepads")
             }
             .Quit => return true
         }

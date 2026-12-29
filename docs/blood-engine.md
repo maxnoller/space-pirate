@@ -67,6 +67,7 @@ sound files.
   own frame: `mule/Turret_1`, `trade_hub/Spin_1`; so are `marlin/Cargo` and `marlin/Cockpit`.
 - Per frame, after `Renderer.begin`: `glow`, `streak`, `jet`, `dust`, `ray`, `portal`, `burn`, and `lamp`: at most
   8 point lights, the first ones win. Colours are light and may be brighter than 1.
+- `order_snapshot`, `is_there_yet`, `take_snapshot`: a small picture of the last frame without waiting for the card; saved games use it.
 - `set_sky(environment, turn)` gives a sector its sun and its view of the galaxy.
 - `Canvas.cover` is the screen's cover for jumps and new ships.
 
@@ -83,7 +84,8 @@ sound files.
 | `shell` | what lies around the flight: menus, loading, saving, settings and who they reach; see `docs/blood-ui.md` |
 | `chimes` | sounds of the interface, music of the main menu |
 | `album`, `backdrop` | pictures of all menus (`--album DIR`); what flies behind the main menu |
-| `script` | the whole program played from a list of events, `--script FILE` |
+| `script` | the whole program played from a list of events, `--script FILE`; with `--show` in a window and in real time |
+| `watch` | `--watch`: loading times, picture and work times per page, what a long picture was busy with, memory every minute |
 | `demo` | scripted scenes for pictures: `--scene range --demo 2 OUT.png` |
 | `rocks` | rocks, lumps, ore, chips and dust |
 | `perf` | the performance display (F2, or `--perf`) |
