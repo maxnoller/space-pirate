@@ -435,6 +435,16 @@ test "in flight another thread writes, and the receipt speaks" {
         p.m.delivered(std.mem.take(mut p.m.outbox)[0].deliver())
         assert p.m.underway == 0 && p.m.told == ["GAME SAVED"] && p.m.saved_at == .Some(g.time)
         assert p.m.load_game(QUICK) is .Some(_)
+        // Automatic saves take turns while the ones before are still on their way; nobody looks into the folder for that.
+        for _ in 0u32..4 { p.m.autosave(g, .None); std.sys.Clock.Test.advance(std.time.seconds(5)) }
+        let parcels = std.mem.take(mut p.m.outbox)
+        assert std.text.join([x.slot.clone() for x in parcels], " ") == "autosave_1 autosave_2 autosave_3 autosave_1"
+        assert std.text.join([e.slot.clone() for e in p.m.saves.list], " ") == "autosave_1 autosave_3 autosave_2 quicksave"
+        // What arrives is the game as it was, even if it goes on meanwhile.
+        let then = g.time
+        g.advance(10.0)
+        for x in parcels { p.m.delivered(x.deliver()) }
+        assert if p.m.load_game("autosave_2") is .Some(old) { old.time == then } else { false }
         // From a page the game is written at once.
         p.m.open_pause(g)
         p.m.save_game(g, .None, "save_1", "By hand")

@@ -46,8 +46,9 @@ scrolled, the open list, the dragged slider.
 - it calls `menus.frame` while `is_open`, and `loading_frame` while `is_loading`;
 - it takes `menus.wishes` (start, load, save, resume, leave, quit, play a sample) and `menus.told` (lines for the pilot);
 - it applies `settings.changed` and clears it;
-- it sends `menus.outbox` to a thread that calls `Parcel.deliver`, and hands the receipts to `delivered`. Packing a game takes 1 to 2 ms, but
-  writing waits for the disk: 10 to 600 ms on the test server. Before a menu opens or a game is loaded it waits for what is
+- it sends `menus.outbox` to a thread that calls `Parcel.deliver`, and hands the receipts to `delivered`. A parcel is a copy of
+  the galaxy, which costs 0.12 ms; turning it into text (1.7 ms) and waiting for the disk (10 to 600 ms on the test server) is left to `deliver`.
+  Nor does an automatic save look into the folder: the list is read when a menu opens, and `Saves.note` keeps it right in between. Before a menu opens or a game is loaded it waits for what is
   underway.
 
 ## The pages of the game
