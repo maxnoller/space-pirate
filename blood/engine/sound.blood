@@ -108,6 +108,8 @@ pub enum SoundCommand {
     Listen { at: math.DVec3, rotation: math.Quat }
     Bus { bus: Bus, volume: f32 }
     Master(f32)
+    /// By its name in `sound_outputs`; empty: the one the system prefers.
+    Output(str)
 }
 
 priv struct Playing {
@@ -162,6 +164,8 @@ pub fn Mixer.handle(mut m: Mixer, move command: SoundCommand) {
         .Listen { at, rotation } => { m.ear = at; m.facing = rotation.conjugate() }
         .Bus { bus, volume } => m.buses[bus.index()] = volume
         .Master(volume) => m.master = volume
+        // `run_sound` sees to it.
+        .Output(_) => {}
     }
 }
 
@@ -296,6 +300,10 @@ priv fn slider(percent: f32) -> f32 { if percent < 0.5 { 0.0 } else { std.f32.po
 pub fn Sounds.set_bus(mut s: Sounds, bus: Bus, percent: f32) { s.pending.push(.Bus { bus, volume: slider(percent) }) }
 pub fn Sounds.set_master(mut s: Sounds, percent: f32) { s.pending.push(.Master(slider(percent))) }
 
+/// Where everything is heard: a name from `sound_outputs`, or nothing for the system's choice, which also stands in
+/// while the device is not there. To be said again when `Window.outputs_changed`.
+pub fn Sounds.set_output(mut s: Sounds, name: str) { s.pending.push(.Output(name.clone())) }
+
 pub fn Sounds.send(mut s: Sounds, line: std.sync.Channel<Vec<SoundCommand>>) {
     if s.pending.len() == 0 { return }
     let batch = std.mem.replace(mut s.pending, [])
@@ -314,31 +322,104 @@ priv fn take_all(line: std.sync.Channel<Vec<SoundCommand>>) -> (Vec<SoundCommand
     }
 }
 
+/// The devices sound can go to, with names for people, in the order of their names. Two of the same kind are told apart by a number.
+/// Empty until `run_sound` has begun.
+pub fn sound_outputs() -> Vec<str> needs { sdl.Sdl } { [name.clone() for (_, name) in listed_outputs()] }
+
+fn listed_outputs() -> Vec<(u32, str)> needs { sdl.Sdl } {
+    let count = 0i32
+    let list = sdl.Sdl.audio_outputs(mut count)
+    let ids = taken_ids(list, count)
+    ids.sort()
+    named_apart([(id, if sdl.Sdl.audio_name(id) is .Some(n) { n.to_str() ?? "?" } else { "?" }) for id in ids])
+}
+
+/// `found` in the order in which the devices came.
+fn named_apart(found: Vec<(u32, str)>) -> Vec<(u32, str)> {
+    let out: Vec<(u32, str)> = []
+    for (id, raw) in found {
+        let name = raw.replace("\n", " ").trim()
+        let same: u64 = 1
+        for (_, before) in found[0..out.len()] { if before == raw { same += 1 } }
+        out.push((id, if same > 1 { "$name ($same)" } else { name }))
+    }
+    out.sort_by_key(|o: (u32, str)| -> str { o.1.lower() })
+    out
+}
+
+/// Which device to open: the one with this name, or the system's choice.
+fn output_named(outputs: Vec<(u32, str)>, name: str) -> u32 {
+    if name != "" { for (id, n) in outputs { if n == name { return id } } }
+    sdl.DEFAULT_PLAYBACK
+}
+
+/// The device that plays; 0: none, then time passes in silence.
+struct Speaker {
+    stream: u64 = 0
+    device: u32 = 0
+    /// There was no device at all when it was looked at last.
+    deserted: bool = false
+}
+
+/// What has to be opened so that `name` is heard, if anything. SDL moves a stream of the system's choice along by itself
+/// when that changes, but not when the last device went and another one comes.
+fn Speaker.missing(mut s: Speaker, outputs: Vec<(u32, str)>, name: str) -> Option<u32> {
+    let device = output_named(outputs, name)
+    let stays = s.stream != 0 && s.device == device && !(s.deserted && outputs.len() > 0)
+    s.deserted = outputs.is_empty()
+    if stays { .None } else { .Some(device) }
+}
+
+fn Speaker.go(mut s: Speaker, name: str) needs { sdl.Sdl } {
+    let .Some(device) = s.missing(listed_outputs(), name) else { return }
+    s.close()
+    let spec = sdl.AudioSpec { format: sdl.AUDIO_F32, channels: 2, rate: RATE.to_i32() }
+    s.stream = sdl.Sdl.open_audio(device, spec, 0, 0)
+    // One that is there and does not open is as good as gone.
+    if s.stream == 0 && device != sdl.DEFAULT_PLAYBACK { s.stream = sdl.Sdl.open_audio(sdl.DEFAULT_PLAYBACK, spec, 0, 0) }
+    s.device = device
+    if s.stream != 0 { let _ = sdl.Sdl.resume_audio(s.stream) }
+}
+
+fn Speaker.close(mut s: Speaker) needs { sdl.Sdl } {
+    if s.stream != 0 { sdl.Sdl.close_audio(s.stream) }
+    s.stream = 0
+}
+
 /// Mixes and plays until the channel is closed. Without a device time passes all the same, in silence;
 /// `audible` false does not even look for one: for tests and pictures without a window.
 pub fn run_sound(line: std.sync.Channel<Vec<SoundCommand>>, audible: bool) needs { sdl.Sdl } {
     let m = Mixer {}
     let _ = sdl.Sdl.set_hint(c"SDL_AUDIO_DEVICE_SAMPLE_FRAMES", c"512")
     let _ = sdl.Sdl.set_hint(c"SDL_AUDIO_DEVICE_STREAM_ROLE", c"game")
-    let stream = if audible && sdl.Sdl.init(sdl.INIT_AUDIO) { sdl.Sdl.open_audio(sdl.DEFAULT_PLAYBACK, sdl.AudioSpec { format: sdl.AUDIO_F32, channels: 2, rate: RATE.to_i32() }, 0, 0) } else { 0 }
-    if stream != 0 { let _ = sdl.Sdl.resume_audio(stream) }
+    let hears = audible && sdl.Sdl.init(sdl.INIT_AUDIO)
+    let speaker = Speaker {}
+    if hears { speaker.go("") }
     // Late mixing is heard at once, so go before other work.
     let _ = sdl.Sdl.thread_priority(3)
     let out: Vec<f32> = Vec.filled(512, 0.0f32)
-    let done: u64 = 0
-    let start = now()
+    // In silence: mixed up to here, by the clock.
+    let until = now()
+    let block = BLOCK * 1000000000 / RATE.to_u64()
     let open = true
     while open {
         let news = take_all(line)
         open = news.1
-        for command in move news.0 { m.handle(move command) }
-        // 1,536 frames ahead: three of the device's bites.
-        while stream != 0 && sdl.Sdl.queued_audio(stream) < 1536 * 8 || stream == 0 && done * 1000000000 < (now() - start) * RATE.to_u64() {
-            m.mix(mut out)
-            done = done + BLOCK
-            if stream != 0 && !sdl.Sdl.put_audio(stream, out, 2048) { break }
+        for command in move news.0 { if command is .Output(name) { if hears { speaker.go(name) } } else { m.handle(move command) } }
+        let time = now()
+        if speaker.stream != 0 {
+            // 1,536 frames ahead: three of the device's bites.
+            while sdl.Sdl.queued_audio(speaker.stream) < 1536 * 8 {
+                m.mix(mut out)
+                if !sdl.Sdl.put_audio(speaker.stream, out, 2048) { break }
+            }
+            until = time
+        } else {
+            // After a long sleep of the computer nobody wants to hear what was missed.
+            if time > until + 1000000000 { until = time }
+            while until < time { m.mix(mut out); until += block }
         }
         sdl.Sdl.delay(3)
     }
-    if stream != 0 { sdl.Sdl.close_audio(stream) }
+    speaker.close()
 }

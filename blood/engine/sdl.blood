@@ -30,6 +30,9 @@ pub const EVENT_PAD_UP: u32 = 0x652
 pub const EVENT_PAD_ADDED: u32 = 0x653
 pub const EVENT_PAD_REMOVED: u32 = 0x654
 
+pub const EVENT_AUDIO_ADDED: u32 = 0x1100
+pub const EVENT_AUDIO_REMOVED: u32 = 0x1101
+
 pub const MESSAGE_ERROR: u32 = 0x10
 /// Four bytes, red first.
 pub const RGBA32: u32 = 0x16762004
@@ -335,6 +338,9 @@ pub shareable extern service Sdl {
     fn pad_kind(pad: u64) -> u32 = "SDL_GetGamepadType"
     fn rumble(pad: u64, low: u16, high: u16, milliseconds: u32) -> bool = "SDL_RumbleGamepad"
 
+    /// An array of `count` ids, to be freed.
+    fn audio_outputs(mut count: i32) -> u64 = "SDL_GetAudioPlaybackDevices"
+    fn audio_name(device: u32) -> Option<std.ffi.CStr> = "SDL_GetAudioDeviceName"
     fn open_audio(device: u32, spec: AudioSpec, no_callback: u64, no_data: u64) -> u64 = "SDL_OpenAudioDeviceStream"
     fn resume_audio(stream: u64) -> bool = "SDL_ResumeAudioStreamDevice"
     fn close_audio(stream: u64) = "SDL_DestroyAudioStream"

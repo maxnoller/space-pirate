@@ -44,11 +44,16 @@ textures (distance is therefore a second colour target that gets resolved).
 | `window` | size, borderless, exclusive, monitor, vsync / mailbox / immediate, capturing the mouse, rumble, list of monitors, clipboard | `apply` changes only what differs; a present mode the driver lacks becomes vsync, and `settings` says so |
 | `input` | keys by place or by letter, mouse, gamepad; actions with four slots each, by number and by name | fed with plain events, so tests press keys without a window; `text` is what was typed, for menus |
 | `pacing` | `Steps`: 60 simulation steps a second and the fraction to draw at; `Pacer`: frame limit | after a hitch the simulation slows down rather than doing more than 8 steps at once |
-| `sound` | WAV, buses, 3D positions, volume and pitch while playing | mixed on its own thread; the game only sends lists of commands; silent without a device |
+| `sound` | WAV, buses, 3D positions, volume and pitch while playing | mixed on its own thread; the game only sends lists of commands; silent without a device; `sound_outputs`, `Sounds.set_output` choose one by name |
 | `loader` | packs and sounds on two or more threads | returns a number at once; nothing is drawn or heard for it until the file is there |
 
 Without a window everything works the same: `Gpu.open(0, ...)`, `Window.none()`, `run_sound(line, false)`,
 then `Renderer.picture()`. In `game` that is `--demo SECONDS OUT.png`: a scripted flight, always the same.
+
+**Sound devices** come and go. `Window.poll` sets `outputs_changed`; the owner then asks for the list and says once more which device it
+wants. The sound thread moves only if it has to: a chosen device that is gone gives way to the system's choice until it is back. SDL
+itself follows when the system's choice changes. With PulseAudio, SDL 3.4.22 crashes when the *last* device goes and none takes its place
+(`ServerInfoCallback` compares with a name that is not there); PulseAudio and PipeWire normally put in an empty one.
 
 `Renderer.set_quality` changes everything about the picture while the game runs; `Quality.scale` is the size of the 3D picture relative
 to the screen, while the flat drawing always has the full size. `Renderer.snapshot` is the last scene in small, without the

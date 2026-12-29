@@ -158,3 +158,56 @@ test "without a device the sound thread runs silently until the end" {
         line.release()
     }
 }
+
+test "outputs of the same name are told apart, and the list has an order" {
+    let all = named_apart([(2, "Headset"), (3, "HDMI\n"), (5, "headset"), (9, "Headset")])
+    let names = [n.clone() for (_, n) in all]
+    assert names == ["HDMI", "Headset", "headset", "Headset (2)"]
+    assert output_named(all, "Headset (2)") == 9 && output_named(all, "Headset") == 2
+    assert output_named(all, "Speakers") == sdl.DEFAULT_PLAYBACK && output_named(all, "") == sdl.DEFAULT_PLAYBACK
+}
+
+test "a device that vanishes gives way to the default one until it returns" {
+    let (speakers, headset): ((u32, str), (u32, str)) = ((2, "Speakers"), (3, "Headset"))
+    let s = Speaker {}
+    // What `go` does, without a device.
+    let steps: Vec<(Vec<(u32, str)>, str, Option<u32>)> = [
+        ([speakers.clone(), headset.clone()], "", .Some(sdl.DEFAULT_PLAYBACK)), ([speakers.clone(), headset.clone()], "", .None)
+        ([speakers.clone(), headset.clone()], "Headset", .Some(3)), ([speakers.clone(), headset.clone()], "Headset", .None)
+        // Another one comes: nothing changes.
+        ([speakers.clone(), headset.clone(), (4, "HDMI")], "Headset", .None)
+        ([speakers.clone()], "Headset", .Some(sdl.DEFAULT_PLAYBACK)), ([speakers.clone()], "Headset", .None)
+        // Plugged in again it has a new number.
+        ([speakers.clone(), (7, "Headset")], "Headset", .Some(7))
+        ([], "Headset", .Some(sdl.DEFAULT_PLAYBACK)), ([], "Headset", .None), ([(8, "Speakers")], "Headset", .Some(sdl.DEFAULT_PLAYBACK))
+        ([(8, "Speakers"), (9, "Headset")], "Headset", .Some(9))
+    ]
+    for n in 0..steps.len() {
+        let wanted = s.missing(steps[n].0, steps[n].1)
+        assert (n, wanted) == (n, steps[n].2)
+        if wanted is .Some(device) { s.device = device; s.stream = 1 }
+    }
+}
+
+test "the sound goes from one device to another" {
+    provide { sdl.Sdl } {
+        let _ = sdl.Sdl.set_hint(c"SDL_AUDIO_DRIVER", c"dummy")
+        assert sound_outputs().is_empty()
+        assert sdl.Sdl.init(sdl.INIT_AUDIO)
+        let names = sound_outputs()
+        assert names.len() == 1
+        let s = Speaker {}
+        s.go("")
+        let first = s.stream
+        assert first != 0 && s.device == sdl.DEFAULT_PLAYBACK
+        s.go("Not there")
+        assert s.stream == first
+        s.go(names[0])
+        assert s.stream != 0 && s.device != sdl.DEFAULT_PLAYBACK
+        s.go("")
+        assert s.stream != 0 && s.device == sdl.DEFAULT_PLAYBACK
+        s.close()
+        sdl.Sdl.quit()
+        let _ = sdl.Sdl.set_hint(c"SDL_AUDIO_DRIVER", c"")
+    }
+}

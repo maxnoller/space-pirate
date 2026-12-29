@@ -135,6 +135,13 @@ test "SDL's events arrive as input" {
         assert i.axes[1] == -1.0
         w.poll(mut i)
         assert i.pressed.len() == 0 && i.motion.x == 0.0
+        // A headset is pulled out.
+        assert !w.outputs_changed
+        let e = sdl.Event { words: [0; 32] }
+        e.words[0] = sdl.EVENT_AUDIO_REMOVED; e.words[4] = 5
+        assert sdl.Sdl.push_event(e)
+        w.poll(mut i)
+        assert w.outputs_changed
         assert Source.describe(.Mouse(MOUSE_LEFT), false) == "Left mouse" && Source.describe(.Pad(0), true) == "Cross"
         assert Source.describe(.Label(0x1b), false) == "Esc"
         sdl.Sdl.quit()

@@ -20,6 +20,8 @@ pub struct Window {
     pub handle: u64
     pub settings: WindowSettings
     pub captured: bool = false
+    /// A device for sound came or went; stays true until the owner has looked at `sound_outputs`.
+    pub outputs_changed: bool = false
     typing: bool = false
     pads: Vec<(u32, u64)> = []
 }
@@ -50,6 +52,11 @@ pub fn monitors() -> Vec<Monitor> needs { sdl.Sdl } {
 priv fn monitor_ids() -> Vec<u32> needs { sdl.Sdl } {
     let count = 0i32
     let list = sdl.Sdl.displays(mut count)
+    taken_ids(list, count)
+}
+
+/// Copies an array of ids and frees it.
+fn taken_ids(list: u64, count: i32) -> Vec<u32> needs { sdl.Sdl } {
     if list == 0 { return [] }
     let ids: Vec<u32> = Vec.filled(count.to_u64(), 0u32)
     let _ = sdl.Sdl.copy_ids(mut ids, list, count.to_u64() * 4)
@@ -152,7 +159,8 @@ pub fn Window.poll(mut w: Window, mut input: Input) needs { sdl.Sdl } {
             // Whatever it held is let go.
             for a in 0u32..6 { input.feed(.Axis { axis: a, value: 0.0 }) }
             for b in 0u32..32 { input.feed(.Up { key: .Pad(b) }) }
-        } else if kind == sdl.EVENT_TEXT_INPUT {
+        } else if kind == sdl.EVENT_AUDIO_ADDED || kind == sdl.EVENT_AUDIO_REMOVED { w.outputs_changed = true }
+        else if kind == sdl.EVENT_TEXT_INPUT {
             let at = e.words[6].to_u64() | (e.words[7].to_u64() << 32)
             if at != 0 { input.text.push(taken_text(at)) }
         } else if translate(e) is .Some(event) {
