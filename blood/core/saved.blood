@@ -1,0 +1,165 @@
+/// What goes into save files. `@derive(core.Saved)` makes a type part of them, the way `std.Json` works:
+/// a struct becomes an object with a key per field, an enum's variant its name. A key that a file does
+/// not have yet gets the field's default, one the game no longer knows is skipped.
+///
+/// It is a trait of our own because `std.Json` has no place for the vectors of the `math` package: only
+/// `std` or `math` could write that. The deriver is the one of `std.Json`.
+namespace core
+
+@deriver(std.meta.derive_json, attrs: std.json.Attrs, uses: [std.json.lex, std.json.skip_ws, std.json.skip_value_at, std.json.check_depth_at, std.json.raw_value_at, std.json.put, std.json.put_raw_or_null, std.Default, std.Option, std.Map.len])
+pub trait Saved {
+    /// Writes from `at` on and moves it. What does not fit into `out` only counts.
+    fn to_json(x: Self, mut out: [u8], mut at: u64)
+    fn from_json(bytes: [u8], mut at: u64) -> Self from {} fails { std.json.Bad }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self from {} fails { std.json.Bad }
+    fn absent() -> Self from {} fails { std.json.Bad }
+}
+
+pub fn save<T: Saved>(x: T) -> Vec<u8> {
+    let need: u64 = 0
+    let none: Vec<u8> = []
+    Saved.to_json(x, mut none, mut need)
+    let bytes = Vec.filled(need, 0u8)
+    let at: u64 = 0
+    Saved.to_json(x, mut bytes, mut at)
+    bytes
+}
+
+pub fn load<T: Saved>(bytes: [u8]) -> T fails { std.json.Bad } {
+    let at: u64 = 0
+    Saved.from_json(bytes, mut at)?
+}
+
+impl<T: Saved> Saved for Vec<T> {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "[")
+        for i in 0..x.len() {
+            if i > 0 { std.json.put(mut out, mut at, ",") }
+            Saved.to_json(x[i], mut out, mut at)
+        }
+        std.json.put(mut out, mut at, "]")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { Saved.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        let found = std.json.lex(bytes, mut at)
+        if found != .OpenList || depth >= std.json.MAX_DEPTH { fail std.json.Bad { at: start, expected: "a list", found } }
+        let items: Vec<T> = []
+        let after = at
+        if std.json.lex(bytes, mut after) == .CloseList { at = after; return items }
+        while true {
+            items.push(Saved.from_json_at(bytes, mut at, depth + 1)?)
+            let next = std.json.lex(bytes, mut at)
+            if next == .CloseList { break }
+            if next != .Comma { fail std.json.Bad { at, expected: "`,` or `]`", found: next } }
+        }
+        items
+    }
+    fn absent() -> Self fails { std.json.Bad } { [] }
+}
+
+impl<T: Saved> Saved for Option<T> {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Some(value) => Saved.to_json(value, mut out, mut at)
+            .None => std.json.put(mut out, mut at, "null")
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { Saved.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let after = at
+        if std.json.lex(bytes, mut after) == .Null { at = after; return .None }
+        .Some(Saved.from_json_at(bytes, mut at, depth)?)
+    }
+    fn absent() -> Self fails { std.json.Bad } { .None }
+}
+
+// The rest is as `std.Json` has it.
+
+impl Saved for bool {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json(bytes, mut at)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Self fails { std.json.Bad } { std.Json.from_json(bytes, mut at)? }
+    fn absent() -> Self fails { std.json.Bad } { false }
+}
+
+impl Saved for u32 {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json(bytes, mut at)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Self fails { std.json.Bad } { std.Json.from_json(bytes, mut at)? }
+    fn absent() -> Self fails { std.json.Bad } { 0 }
+}
+
+impl Saved for u64 {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json(bytes, mut at)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Self fails { std.json.Bad } { std.Json.from_json(bytes, mut at)? }
+    fn absent() -> Self fails { std.json.Bad } { 0 }
+}
+
+impl Saved for i32 {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json(bytes, mut at)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Self fails { std.json.Bad } { std.Json.from_json(bytes, mut at)? }
+    fn absent() -> Self fails { std.json.Bad } { 0 }
+}
+
+impl Saved for i64 {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json(bytes, mut at)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Self fails { std.json.Bad } { std.Json.from_json(bytes, mut at)? }
+    fn absent() -> Self fails { std.json.Bad } { 0 }
+}
+
+impl Saved for f64 {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json(bytes, mut at)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Self fails { std.json.Bad } { std.Json.from_json(bytes, mut at)? }
+    fn absent() -> Self fails { std.json.Bad } { 0.0 }
+}
+
+impl Saved for str {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json(bytes, mut at)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Self fails { std.json.Bad } { std.Json.from_json(bytes, mut at)? }
+    fn absent() -> Self fails { std.json.Bad } { "" }
+}
+
+/// Written as `[x, y, z]`.
+impl Saved for math.Vec3 {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { put_numbers(mut out, mut at, [x.x, x.y, x.z]) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        let n = get_numbers(bytes, mut at, 3)?
+        math.Vec3 { x: n[0], y: n[1], z: n[2] }
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Self fails { std.json.Bad } { Saved.from_json(bytes, mut at)? }
+    fn absent() -> Self fails { std.json.Bad } { math.Vec3.ZERO }
+}
+
+/// Written as `[x, y, z, w]`.
+impl Saved for math.Quat {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { put_numbers(mut out, mut at, [x.x, x.y, x.z, x.w]) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        let n = get_numbers(bytes, mut at, 4)?
+        math.Quat { x: n[0], y: n[1], z: n[2], w: n[3] }
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Self fails { std.json.Bad } { Saved.from_json(bytes, mut at)? }
+    fn absent() -> Self fails { std.json.Bad } { math.Quat.IDENTITY }
+}
+
+priv fn put_numbers(mut out: [u8], mut at: u64, numbers: Vec<f32>) { std.Json.to_json(numbers, mut out, mut at) }
+
+priv fn get_numbers(bytes: [u8], mut at: u64, count: u64) -> Vec<f32> fails { std.json.Bad } {
+    let start = at
+    let numbers: Vec<f32> = std.Json.from_json(bytes, mut at)?
+    if numbers.len() != count { fail std.json.Bad { at: start, expected: "$count numbers", found: .OpenList } }
+    numbers
+}
+
+/// The derived code reads the punctuation with this.
+impl Saved for std.json.Token {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json(bytes, mut at)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, depth)? }
+    fn absent() -> Self fails { std.json.Bad } { std.Json.absent()? }
+}

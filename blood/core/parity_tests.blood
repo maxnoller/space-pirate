@@ -46,7 +46,7 @@ priv fn check_vectors(mut r: parity.Reader) needs { std.sys.Stdio } {
     let matrices = parity.Tally.new("rotation")
     let turns = parity.Tally.new("rotated, up to 5 km from the axis")
     let slerps = parity.Tally.new("slerp")
-    let quats = parity.Tally.new("basis_of")
+    let quats = parity.Tally.new("basis_of, look_rotation")
     for _ in 0..r.cases {
         let a = r.vec3()
         let b = r.vec3()
@@ -75,6 +75,10 @@ priv fn check_vectors(mut r: parity.Reader) needs { std.sys.Stdio } {
         let z = r.f32()
         let w = r.f32()
         quats.mat3(basis_of(math.Quat { x, y, z, w }), r.mat3())
+        for up in [math.Vec3.Y, math.Vec3.X] {
+            let q = look_rotation(axis, up)
+            for part in [q.x, q.y, q.z, q.w] { quats.f32(part, r.f32()) }
+        }
     }
     plain.check_exact()
     ortho.check_exact()
@@ -90,8 +94,9 @@ priv fn check_scalars(mut r: parity.Reader) needs { std.sys.Stdio } {
     let logs = parity.Tally.new("log")
     let pows = parity.Tally.new("pow")
     let angles = parity.Tally.new("atan2")
-    let simple = parity.Tally.new("sqrt, move_toward, snapped, sign, lerpf")
-    for _ in 0..r.cases {
+    let simple = parity.Tally.new("sqrt, move_toward, snapped, sign, lerpf, roundi")
+    let hashes = parity.Tally.new("hash_ints")
+    for i in 0..r.cases {
         let x = r.f64()
         let y = r.f64()
         sines.f64(x.sin(), r.f64())
@@ -105,8 +110,14 @@ priv fn check_scalars(mut r: parity.Reader) needs { std.sys.Stdio } {
         simple.f64(snapped(x, 0.1), r.f64())
         simple.f64(sign(x), r.f64())
         simple.f64(lerpf(x, y, 0.3), r.f64())
+        simple.i64(roundi(x), r.i64())
+        simple.i64(roundi((y * 2.0).round() * 0.5), r.i64())
+        let whole = r.i64()
+        hashes.i64(hash_ints([whole, i.to_i64(), -1]).to_i64(), r.i64())
+        hashes.i64(hash_ints([i.to_i64(), whole]).to_i64(), r.i64())
     }
     simple.check_exact()
+    hashes.check_exact()
     sines.check_within(1.2e-16)
     exps.check_share(2.3e-16)
     logs.check_share(2.3e-16)

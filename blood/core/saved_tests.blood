@@ -1,0 +1,32 @@
+namespace core
+
+@derive(Copy, Eq, core.Saved)
+pub enum Step { Wait, Go { to: math.Vec3, limit: Option<f64> }, Take(u32) }
+
+@derive(Eq, core.Saved)
+pub struct Trip { pub name: str, pub steps: Vec<Step>, pub turn: math.Quat, pub cost: i64 = -3 }
+
+test "what was saved loads as the same value" {
+    let trip = Trip {
+        name: "a \"b\" ü"
+        steps: [.Wait, .Go { to: vec3(0.1, -0.0, 1.0e20), limit: .Some(0.1) }, .Go { to: math.Vec3.ZERO, limit: .None }, .Take(7)]
+        turn: math.Quat { x: 0.1, y: 0.2, z: 0.3, w: 0.4 }
+        cost: std.i64.MIN
+    }
+    let back: Trip = load(save(trip))?
+    assert back == trip
+}
+
+test "a missing key gets the default and an unknown one is skipped" {
+    let trip: Trip = load(r#"{"name":"x","new":[1],"steps":[],"turn":[0,0,0,1]}"#)?
+    assert trip.cost == -3
+}
+
+test "a broken file is refused" {
+    let texts = ["", "{", "{\"name\":\"x\"", "{\"name\":\"x\",\"steps\":[\"Wait\"\"Wait\"],\"turn\":[0,0,0,1]}", "{\"name\":\"x\",\"steps\":[],\"turn\":[0,0,1]}"]
+    for text in texts {
+        let refused = false
+        let _ = load<Trip>(text) catch { std.json.Bad { .. } => { refused = true; continue } }
+        assert refused
+    }
+}

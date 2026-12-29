@@ -82,3 +82,30 @@ pub fn Rng.shuffle<T: std.Copy>(mut rng: Rng, mut items: [T]) {
         items[j] = last
     }
 }
+
+/// GDScript's `hash([a, b, ...])` for whole numbers: a random choice that everybody who knows the numbers
+/// can repeat.
+@overflow(wrap)
+pub fn hash_ints(numbers: [i64]) -> u32 {
+    let h = murmur(ARRAY_TYPE, 0x7F07_C65)
+    for n in numbers {
+        let v = n.to_u64()
+        v = ~v + (v << 18)
+        v = (v ^ (v >> 31)) * 21
+        v ^= v >> 11
+        v += v << 6
+        h = murmur((v ^ (v >> 22)).to_u32(), h)
+    }
+    h = (h ^ (h >> 16)) * 0x85eb_ca6b
+    h = (h ^ (h >> 13)) * 0xc2b2_ae35
+    h ^ (h >> 16)
+}
+
+/// Godot's number for the type `Array`.
+priv const ARRAY_TYPE: u32 = 28
+
+@overflow(wrap)
+priv fn murmur(x: u32, seed: u32) -> u32 {
+    let h = seed ^ ((x * 0xcc9e_2d51).rotate_left(15) * 0x1b87_3593)
+    h.rotate_left(13) * 5 + 0xe654_6b64
+}

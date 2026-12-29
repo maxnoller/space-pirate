@@ -77,6 +77,12 @@ func _vectors() -> void:
 		put_f32(q.z)
 		put_f32(q.w)
 		put_basis(Basis(q))
+		for up: Vector3 in [Vector3.UP, Vector3.RIGHT]:
+			var looking := Basis.looking_at(axis, up).get_rotation_quaternion()
+			put_f32(looking.x)
+			put_f32(looking.y)
+			put_f32(looking.z)
+			put_f32(looking.w)
 
 
 func _scalars() -> void:
@@ -96,3 +102,9 @@ func _scalars() -> void:
 		put_f64(snappedf(x, 0.1))
 		put_f64(signf(x))
 		put_f64(lerpf(x, y, 0.3))
+		put_i64(roundi(x))
+		put_i64(roundi(roundf(y * 2.0) * 0.5))
+		var whole := rng.randi() - rng.randi()
+		put_i64(whole)
+		put_i64(hash([whole, i, -1]))
+		put_i64(hash([i, whole]))
