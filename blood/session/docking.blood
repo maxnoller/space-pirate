@@ -50,13 +50,13 @@ pub fn Session.berth(s: Session) -> Option<math.Vec3> {
 priv fn ask_for_port(mut s: Session) {
     let .Some(i) = own_craft(s) else { return }
     let .Some(k) = s.station_for_docking(i) else {
-        notice(mut s, "NO STATION WITHIN 5.0 KM")
+        s.news.push(.NoStation { within: REQUEST_RANGE })
         return
     }
     let station = s.world.stations[k].id
     let owner = s.galaxy.stations[station].owner
     if s.galaxy.is_hostile(.Player, owner) {
-        notice(mut s, "DOCKING DENIED: ${owner.name().upper()} IS HOSTILE")
+        notice(mut s, "DOCKING DENIED: ${owner.does("is", "are").upper()} HOSTILE")
         return
     }
     let .Some(port) = s.world.request_port(k, i) else {
