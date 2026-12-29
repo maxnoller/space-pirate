@@ -20,6 +20,8 @@ const GROUP := &"asteroid_field"
 ## Main thread time per frame (µs) for swapping in meshes and collision; a step started just before
 ## the limit may overrun it a little.
 const FRAME_BUDGET_USEC := 220
+## Least time for steps when the updates alone use up the budget.
+const MIN_STEP_USEC := 100
 const LOADING_BUDGET_USEC := 5000
 ## Limit on loose bodies: pieces of split rocks plus fragments.
 const MAX_LIVE := 60
@@ -90,6 +92,7 @@ var _rocks: Array[AsteroidBody] = []
 var _pieces: Array[AsteroidBody] = []
 var _active: Array[AsteroidBody] = []
 var _next_active := 0
+var _vent_taken := false
 var _fragments: Array[AsteroidFragment] = []
 var _free_fragments: Array[AsteroidFragment] = []
 var _effect_queue: Array[Callable] = []
@@ -425,6 +428,7 @@ func _make_far_material() -> StandardMaterial3D:
 
 func _process(delta: float) -> void:
 	var start := Time.get_ticks_usec()
+	_vent_taken = false
 	if not _loaded:
 		# Up to half of the frame time, so slow machines do not need more frames than fast ones.
 		_update_loading(clampi((start - _last_process) / 2, LOADING_BUDGET_USEC, 150_000))
@@ -437,17 +441,27 @@ func _process(delta: float) -> void:
 			_active.remove_at(i)
 		i = mini(i, _active.size()) - 1
 	_update_far()
-	# Worker results, one small step at a time and taking turns between rocks.
+	# Worker results, one small step at a time and taking turns between rocks. What can be seen goes
+	# first; the exact collision of new pieces waits until nothing else is left to do.
+	# Steps always get a share of the frame, however long the updates took; otherwise many rocks
+	# breaking up at once would hold each other up forever.
 	var idle := 0
-	while Time.get_ticks_usec() - start < FRAME_BUDGET_USEC:
-		if not _effect_queue.is_empty():
+	var urgent := true
+	var deadline := maxi(start + FRAME_BUDGET_USEC, Time.get_ticks_usec() + MIN_STEP_USEC)
+	var effect_turn := false
+	while Time.get_ticks_usec() < deadline:
+		effect_turn = not effect_turn
+		if not _effect_queue.is_empty() and (effect_turn or idle >= _active.size()):
 			(_effect_queue.pop_front() as Callable).call()
 			continue
-		if _active.is_empty() or idle >= _active.size():
-			break
+		if idle >= _active.size():
+			if not urgent or _active.is_empty():
+				break
+			urgent = false
+			idle = 0
 		_next_active = (_next_active + 1) % _active.size()
 		var body := _active[_next_active]
-		if body.has_steps():
+		if body.has_steps(urgent):
 			body.run_step()
 			idle = 0
 		else:
@@ -472,6 +486,14 @@ func _physics_process(delta: float) -> void:
 func wake(body: AsteroidBody) -> void:
 	if body not in _active:
 		_active.append(body)
+
+
+## True once per frame: only one breaking rock at a time looks for a place to blow dust from.
+func take_vent() -> bool:
+	if _vent_taken:
+		return false
+	_vent_taken = true
+	return true
 
 
 func note_dig(usec: int) -> void:

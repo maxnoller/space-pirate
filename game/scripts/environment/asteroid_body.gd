@@ -418,8 +418,8 @@ func update(delta: float) -> bool:
 	return busy or has_steps()
 
 
-func has_steps() -> bool:
-	return not _steps.is_empty() or _hull_owner >= 0
+func has_steps(urgent := false) -> bool:
+	return not _steps.is_empty() or (not urgent and state == State.WHOLE and _hull_owner >= 0)
 
 
 ## Runs one small piece of main thread work.
@@ -607,7 +607,7 @@ func _begin_split() -> void:
 func _update_split(delta: float) -> void:
 	# Dust pressed out of the opening cracks while the pieces are being cut.
 	_vent_wait -= delta
-	if _vent_wait <= 0.0:
+	if _vent_wait <= 0.0 and field.take_vent():
 		_vent_wait = 0.05
 		var dir := CombatEffects._random_unit()
 		var t := volume.raycast(volume.centroid + dir * 2.4, -dir, 3.5)
