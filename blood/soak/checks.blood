@@ -5,6 +5,8 @@ namespace soak
 pub struct Watch {
     /// By `Ship.id`.
     ships: Vec<Track> = []
+    /// Rocks inside of each other.
+    jams: Vec<Jam> = []
     /// The longest lists so far.
     pub most: Lengths = Lengths {}
 }
@@ -20,6 +22,10 @@ priv struct Track {
     since: f64 = 0.0
     is_reported: bool = false
 }
+
+/// Two rocks in the same place, by `Rock.id`.
+@derive(Copy)
+priv struct Jam { a: u32, b: u32, since: f64 }
 
 /// Everything that could grow without end.
 pub struct Lengths {
@@ -65,6 +71,7 @@ pub fn Watch.look(mut w: Watch, s: session.Session, mut f: Findings) {
     check_rest(s.galaxy, mut f)
     check_world(s, mut f)
     w.follow_ships(s, mut f)
+    w.follow_rocks(s, mut f)
 }
 
 priv fn is_fine(v: math.Vec3, limit: f32) -> bool { v.x.is_finite() && v.y.is_finite() && v.z.is_finite() && core.length(v) < limit }
@@ -216,6 +223,34 @@ fn Watch.follow_ships(mut w: Watch, s: session.Session, mut f: Findings) {
         f.add("stuck", g.time, "for ${(still / 60.0).round()} min: ${ship.name}, ${ship.owner}, $place of ${g.sectors[ship.sector].name}, ${g.ship_status(ship.id)}, $order, ${deal_text(g, ship)}, searching ${ship.plan.searching}, wakes in ${ship.wake - g.time}")
     }
 }
+
+/// Seconds that rocks have to come out of each other.
+priv const JAMMED: f64 = 20.0
+
+fn Watch.follow_rocks(mut w: Watch, s: session.Session, mut f: Findings) {
+    let now = s.galaxy.time
+    let rocks = s.world.rocks
+    let jams: Vec<Jam> = []
+    for i in 0..rocks.len() {
+        if !rocks[i].is_piece() { continue }
+        for k in 0..i {
+            if !rocks[k].is_piece() { continue }
+            let apart = core.distance(s.world.space.bodies[rocks[i].body].middle(), s.world.space.bodies[rocks[k].body].middle())
+            if apart.to_f64() > rocks[i].radius.min(rocks[k].radius) * 0.5 { continue }
+            let (a, b) = (rocks[i].id, rocks[k].id)
+            let since = if w.jams.find_index({ j => j.a == a && j.b == b }) is .Some(j) { w.jams[j].since } else { now }
+            if now - since > JAMMED {
+                f.add("rocks inside of each other", now, "$a and $b, radius ${rocks[i].radius} and ${rocks[k].radius}, $apart m apart")
+                since = std.f64.INFINITY
+            }
+            jams.push(Jam { a, b, since })
+        }
+    }
+    w.jams = jams
+}
+
+/// It broke off another one, and is still there.
+priv fn world.Rock.is_piece(r: world.Rock) -> bool { r.kind is .None && r.mood != .Leaving }
 
 priv fn deal_text(g: sim.Galaxy, ship: sim.Ship) -> str {
     let .Some(d) = ship.deal else { return "no deal" }

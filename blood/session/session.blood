@@ -119,12 +119,11 @@ priv fn heed(mut s: Session) {
         s.heard += 1
         match event {
             .ShipDestroyed { ship } => vanish(mut s, ship)
-            .StationBuilt { station } => { if s.galaxy.stations[station].sector == s.sector { show_station(mut s, station) } }
             .ShipUndocked { ship } => {
                 if ship == s.player.ship { if s.player.docking is .Docked { station, port } { launch(mut s, station, port) } }
             }
             .OrdersChanged { ship } => { if ship == s.player.ship { follow_orders(mut s) } }
-            .Message { .. } | .CreditsChanged { .. } => {}
+            .StationBuilt { .. } | .Message { .. } | .CreditsChanged { .. } => {}
         }
     }
 }

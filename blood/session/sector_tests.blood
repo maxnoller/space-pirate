@@ -187,6 +187,24 @@ test "a ship finds the way out from between the arms of a station" {
     }
 }
 
+test "a station that is founded while the player is there can be flown to at once" {
+    provide { std.sys.Host } {
+        let s = open(3000.0, 0.0, 3000.0)?
+        s.galaxy.credits = 10_000_000
+        s.galaxy.sectors[0].known = true
+        let site = s.galaxy.build_station(.SolarPlant, sim.Place { sector: 0, position: core.vec3(8000.0, 0.0, 4000.0) })?
+        let here = s.galaxy.build_station(.SolarPlant, sim.Place { sector: 0, position: core.vec3(3100.0, 0.0, 3000.0) })?
+        run_for(mut s, 0.5)
+        assert s.world.find_station(site) is .Some(_)
+        // Not on top of the player's ship.
+        assert s.world.find_station(here) is .None
+        s.galaxy.set_orders(s.player.ship, [.Dock { station: site }])?
+        assert run_until(mut s, 120.0, { now => now.player.docking is .Docked { .. } }) is .Some(_)
+        assert dock_of(s, s.player.ship) == .Some(site) && s.world.find_station(here) is .Some(_)
+        assert s.world.stations.len() == 5
+    }
+}
+
 test "a freighter leaves through the gate" {
     provide { std.sys.Host } {
         let s = open(10_500.0, 0.0, 1500.0)?
