@@ -1,0 +1,11 @@
+namespace vec
+
+test "add and sub undo each other" {
+    let a = Vec3.new(1.0, -2.0, 3.5)
+    let b = Vec3.new(0.5, 4.0, -8.0)
+    assert a.add(b).sub(b) == a
+}
+
+test "length of a 3-4-12 vector" {
+    assert Vec3.new(3.0, 4.0, 12.0).length() == 13.0
+}

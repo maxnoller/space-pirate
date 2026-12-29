@@ -1,0 +1,7 @@
+namespace app
+
+test "a weaker engine takes longer" {
+    let strong = flight.Limits { positive: vec.Vec3.new(20.0, 20.0, 15.0), negative: vec.Vec3.new(20.0, 18.0, 40.0) }
+    let weak = flight.Limits { negative: vec.Vec3.new(20.0, 18.0, 20.0), ..strong }
+    assert time_to_speed(220.0, weak) > time_to_speed(220.0, strong)
+}

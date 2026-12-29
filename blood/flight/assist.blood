@@ -1,0 +1,20 @@
+namespace flight
+
+/// The most a ship can accelerate along each axis, in m/s², towards + and towards -.
+@derive(Copy)
+pub struct Limits {
+    pub positive: vec.Vec3
+    pub negative: vec.Vec3
+}
+
+/// Thruster acceleration that drives `current` velocity to `target`: proportional with time constant
+/// `response`, cut off per axis at the thrust there is. Large errors go at full thrust, the last bit
+/// fades out without overshoot.
+pub fn assist_accel(current: vec.Vec3, target: vec.Vec3, response: f32, limits: Limits, dt: f32) -> vec.Vec3 {
+    let want = target.sub(current).div(response.max(dt))
+    vec.Vec3 {
+        x: want.x.clamp(-limits.negative.x, limits.positive.x)
+        y: want.y.clamp(-limits.negative.y, limits.positive.y)
+        z: want.z.clamp(-limits.negative.z, limits.positive.z)
+    }
+}
