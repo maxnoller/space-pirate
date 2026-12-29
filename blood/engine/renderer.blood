@@ -7,8 +7,6 @@ namespace engine
 priv const HDR: u32 = sdl.R16G16B16A16_FLOAT
 priv const BLOOM: u32 = sdl.R11G11B10_UFLOAT
 priv const BLOOM_LEVELS: u64 = 7
-/// How much each bloom level adds, from half size down (the first version's glow levels).
-priv const BLOOM_WEIGHTS: [f32; 7] = [0.0, 0.4, 0.9, 1.0, 0.7, 0.4, 0.2]
 /// As in `frame.glsl`.
 priv const MOST_LAMPS: u64 = 8
 priv const DATA_SPACE: u32 = 4 * 1024 * 1024
@@ -16,6 +14,7 @@ priv const DATA_SPACE: u32 = 4 * 1024 * 1024
 priv const FOR_END: u64 = 262144
 
 @derive(Copy) pub struct Quality {
+    /// 0: no shadows.
     pub shadow_size: u32 = 2048
     /// 4 = four samples per pixel at edges, 1 = off.
     pub samples: u32 = 4
@@ -23,10 +22,14 @@ priv const FOR_END: u64 = 262144
     pub planet_width: u32 = 4096
     /// Largest error of a level of detail, in pixels.
     pub lod_pixels: f32 = 0.7
+    /// The same for rocks.
+    pub rock_pixels: f32 = 0.7
     /// Texture filtering at shallow angles: 1 off, up to 16.
     pub anisotropy: f32 = 8.0
     /// Size of the 3D picture as a share of the screen's; the flat drawing is always sharp.
     pub scale: f32 = 1.0
+    /// How strongly an enlarged picture (`scale` below 1) is sharpened, 0 to 1.
+    pub sharpness: f32 = 0.8
 }
 
 /// One thing to draw. `params` go to the shader as they are: ships: x = engine glow; rocks: metres per
@@ -90,10 +93,14 @@ pub struct RockLook {
 priv struct Pipelines {
     solid: u64, solid_two: u64, rock: u64, planet: u64, shadow: u64, sky: u64, star: u64
     glass: u64, air: u64, plume: u64, trail: u64, effect: u64, down: u64, up: u64, finish: u64, ui: u64
+    /// `finish` for a picture that is enlarged and sharpened then.
+    tone: u64, upscale: u64, sharpen: u64
 }
 
 /// `width` and `height` of the 3D picture; `full_width` and `full_height` of the screen.
-priv struct Targets { width: u32, height: u32, full_width: u32, full_height: u32, color: u64, depth: u64, distance: u64, distance_flat: u64, hdr: u64, bloom: Vec<u64>, output: u64 }
+priv struct Targets { width: u32, height: u32, full_width: u32, full_height: u32, color: u64, depth: u64, distance: u64, distance_flat: u64, hdr: u64, bloom: Vec<u64>, output: u64
+    /// Only for a picture that is enlarged: as the screen shows it, in its own size and in the screen's. Else 0.
+    tone: u64, wide: u64 }
 
 /// Processor time of the last frame in nanoseconds, by section; `card` = from handing it over until the
 /// card had finished, if waited for; `waited` = time that passed until there was a picture to draw into.
@@ -123,6 +130,8 @@ pub struct Renderer {
     /// Brightness of the picture and strength of the light around bright things: the player's settings.
     pub exposure: f32 = 1.0
     pub bloom: f32 = 0.7
+    /// How much each step of that light adds, from half size down (the first version's glow levels).
+    pub bloom_steps: [f32; 7] = [0.0, 0.4, 0.9, 1.0, 0.7, 0.4, 0.2]
     pub view: View
     env: Environment
     /// How the galaxy is turned around this sector.
@@ -191,6 +200,9 @@ priv fn make_pipelines(g: Gpu, folder: str, samples: u32, output: u32) -> Pipeli
         down: g.pipeline(folder, screen)?,
         up: g.pipeline(folder, PipelineDesc { fragment: "up.frag", blend: .Add, ..screen.clone() })?,
         finish: g.pipeline(folder, PipelineDesc { fragment: "finish.frag", fragment_samplers: 2, formats: [output], ..screen.clone() })?,
+        tone: g.pipeline(folder, PipelineDesc { fragment: "finish.frag", fragment_samplers: 2, formats: [HDR], ..screen.clone() })?,
+        upscale: g.pipeline(folder, PipelineDesc { fragment: "upscale.frag", fragment_uniforms: 0, formats: [HDR], ..screen.clone() })?,
+        sharpen: g.pipeline(folder, PipelineDesc { fragment: "sharpen.frag", formats: [output], ..screen.clone() })?,
         ui: g.pipeline(folder, PipelineDesc { vertex: "ui.vert", fragment: "ui.frag", vertex_buffers: 2, fragment_samplers: 1, fragment_uniforms: 0, formats: [output], blend: .Alpha, strip: true })?,
     }
 }
@@ -205,6 +217,7 @@ priv fn make_targets(g: Gpu, full_width: u32, full_height: u32, quality: Quality
         bloom.push(g.texture(TextureDesc { format: BLOOM, width: std.num.max(width >> (i + 1), 1), height: std.num.max(height >> (i + 1), 1), usage: sdl.USE_SAMPLER | sdl.USE_COLOR })?)
     }
     let many = samples > 0
+    let grows = width < full_width || height < full_height
     let distance_flat = g.texture(TextureDesc { format: sdl.R32_FLOAT, width, height, usage: sdl.USE_SAMPLER | sdl.USE_COLOR })?
     let hdr = g.texture(TextureDesc { format: HDR, width, height, usage: sdl.USE_SAMPLER | sdl.USE_COLOR })?
     Targets {
@@ -213,6 +226,8 @@ priv fn make_targets(g: Gpu, full_width: u32, full_height: u32, quality: Quality
         distance: if many { g.texture(TextureDesc { format: sdl.R32_FLOAT, width, height, usage: sdl.USE_COLOR, samples })? } else { distance_flat },
         depth: g.texture(TextureDesc { format: sdl.D32_FLOAT, width, height, usage: sdl.USE_DEPTH, samples })?,
         output: g.texture(TextureDesc { format: sdl.R8G8B8A8_UNORM, width: full_width, height: full_height, usage: sdl.USE_COLOR | sdl.USE_SAMPLER })?,
+        tone: if grows { g.texture(TextureDesc { format: HDR, width, height, usage: sdl.USE_COLOR | sdl.USE_SAMPLER })? } else { 0 },
+        wide: if grows { g.texture(TextureDesc { format: HDR, width: full_width, height: full_height, usage: sdl.USE_COLOR | sdl.USE_SAMPLER })? } else { 0 },
     }
 }
 
@@ -220,11 +235,13 @@ priv fn make_targets(g: Gpu, full_width: u32, full_height: u32, quality: Quality
 priv fn sample_count(q: Quality) -> u32 { if q.samples >= 4 { 2 } else { 0 } }
 
 priv fn make_shadow_map(g: Gpu, size: u32) -> u64 needs { sdl.Sdl } fails { GpuError } {
+    // Without shadows the shaders still want one to look at.
+    let size = std.num.max(size, 16)
     g.texture(TextureDesc { format: sdl.D32_FLOAT, width: size, height: size, usage: sdl.USE_SAMPLER | sdl.USE_DEPTH, layers: 4 })?
 }
 
 priv fn Pipelines.release(p: Pipelines, g: Gpu) needs { sdl.Sdl } {
-    for x in [p.solid, p.solid_two, p.rock, p.planet, p.shadow, p.sky, p.star, p.glass, p.air, p.plume, p.trail, p.effect, p.down, p.up, p.finish, p.ui] { sdl.Sdl.release_pipeline(g.device, x) }
+    for x in [p.solid, p.solid_two, p.rock, p.planet, p.shadow, p.sky, p.star, p.glass, p.air, p.plume, p.trail, p.effect, p.down, p.up, p.finish, p.tone, p.upscale, p.sharpen, p.ui] { sdl.Sdl.release_pipeline(g.device, x) }
 }
 
 priv fn release_targets(g: Gpu, t: Targets) needs { sdl.Sdl } {
@@ -232,6 +249,10 @@ priv fn release_targets(g: Gpu, t: Targets) needs { sdl.Sdl } {
     if t.color != t.hdr {
         sdl.Sdl.release_texture(g.device, t.color)
         sdl.Sdl.release_texture(g.device, t.distance)
+    }
+    if t.wide != 0 {
+        sdl.Sdl.release_texture(g.device, t.tone)
+        sdl.Sdl.release_texture(g.device, t.wide)
     }
     for x in [t.distance_flat, t.hdr, t.depth, t.output] { sdl.Sdl.release_texture(g.device, x) }
 }
@@ -401,8 +422,8 @@ pub fn Renderer.set_quality(mut r: Renderer, wanted: Quality) needs { sdl.Sdl, s
         sdl.Sdl.release_texture(g.device, r.shadow_map)
         r.shadow_map = map
     }
-    if q.anisotropy != old.anisotropy {
-        let one = g.material_sampler(q.anisotropy)?
+    if q.anisotropy != old.anisotropy || q.scale != old.scale {
+        let one = g.material_sampler(q.anisotropy, q.scale)?
         sdl.Sdl.release_sampler(g.device, g.material)
         r.gpu.material = one
     }
@@ -510,11 +531,12 @@ pub fn Renderer.draw(mut r: Renderer, model: u64, look: Look, objects: [Object])
     let radius = r.models[model].radius
     let middle = r.models[model].middle
     if r.models[model].parts.is_empty() { return }
+    let allowed = if look == .Rock { r.quality.rock_pixels } else { r.quality.lod_pixels }
     // How many go to each (view, level of detail).
     let counts: [u32; 20] = [0; 20]
     r.placed.clear()
     for o in objects {
-        let q = place(r.view, o, error, middle, radius, r.quality.lod_pixels)
+        let q = place(r.view, o, error, middle, radius, allowed)
         if q.mask == 0 { continue }
         for view in 0..5 {
             if (q.mask >> view.to_u32()) & 1 != 0 { counts[view * 4 + q.lod.to_u64()] = counts[view * 4 + q.lod.to_u64()] + 1 }
@@ -643,8 +665,10 @@ priv fn write_frame(mut r: Renderer, rock_first: u32) -> u64 {
     r.frame.clear()
     v.push_projection(mut r.frame)
     for i in 0..4 { v.push_cascade(i, true, mut r.frame) }
-    for x in r.env.shadow_ends { r.frame.push(x) }
-    for c in v.cascades { r.frame.push(c.radius * 2.0 / r.quality.shadow_size.to_f32()) }
+    // Shadows end where they begin: there are none.
+    let shadows = r.quality.shadow_size > 0
+    for x in r.env.shadow_ends { r.frame.push(if shadows { x } else { 0.0 }) }
+    for c in v.cascades { r.frame.push(if shadows { c.radius * 2.0 / r.quality.shadow_size.to_f32() } else { 0.0 }) }
     vec4(mut r.frame, v.right.scale(v.tan_x), 0.0)
     vec4(mut r.frame, v.up.scale(v.tan_y), 0.0)
     vec4(mut r.frame, v.forward, 0.0)
@@ -815,6 +839,7 @@ pub fn Renderer.end(mut r: Renderer, wait: bool) needs { sdl.Sdl } fails { GpuEr
     // Shadows, one map per cascade.
     let matrix: Vec<f32> = Vec.with_capacity(16)
     for c in 0..4 {
+        if r.quality.shadow_size == 0 { break }
         let pass = sdl.Sdl.begin_depth_pass(commands, 0, 0, sdl.DepthTarget {
             texture: r.shadow_map, clear: 1.0, load: sdl.CLEAR, store: sdl.STORE, stencil_load: sdl.DISCARD, stencil_store: sdl.DROP, cycle: c == 0, clear_stencil: 0, level: 0, layer: c.to_u8() })
         sdl.Sdl.bind_pipeline(pass, r.pipes.shadow)
@@ -913,30 +938,47 @@ pub fn Renderer.end(mut r: Renderer, wait: bool) needs { sdl.Sdl } fails { GpuEr
     }
     sdl.Sdl.end_pass(pass)
 
-    // Bloom: down in halves, then back up, adding each level's share.
+    // Bloom: down in halves, then back up, adding each level's share. Steps that add nothing are left out.
+    let levels = r.bloom_levels()
+    let bloom = if levels > 0 { r.bloom } else { 0.0 }
     let source = r.targets.hdr
-    for i in 0..BLOOM_LEVELS {
+    for i in 0..levels {
         let down = i.to_u32()
         fill(g, commands, r.pipes.down, r.targets.bloom[i], 0, [sdl.TextureBinding { texture: source, sampler: g.linear }],
             [1.0 / std.num.max(r.targets.width >> down, 1).to_f32(), 1.0 / std.num.max(r.targets.height >> down, 1).to_f32(), if i == 0 { 1.0 } else { 0.0 }, 0.0])
         source = r.targets.bloom[i]
     }
-    for k in 0..(BLOOM_LEVELS - 1) {
-        let to = BLOOM_LEVELS - 2 - k
+    for k in 1..levels {
+        let to = levels - 1 - k
         let out = color_target(r.targets.bloom[to], sdl.LOAD, sdl.STORE)
         let pass = sdl.Sdl.begin_color_pass(commands, [out], 1, 0)
         sdl.Sdl.bind_pipeline(pass, r.pipes.up)
         sdl.Sdl.bind_fragment_samplers(pass, 0, [sdl.TextureBinding { texture: r.targets.bloom[to + 1], sampler: g.linear }], 1)
         let from = (to + 2).to_u32()
-        sdl.Sdl.push_fragment(commands, 0, [1.0 / std.num.max(r.targets.width >> from, 1).to_f32(), 1.0 / std.num.max(r.targets.height >> from, 1).to_f32(), BLOOM_WEIGHTS[to + 1], 0.0], 16)
+        sdl.Sdl.push_fragment(commands, 0, [1.0 / std.num.max(r.targets.width >> from, 1).to_f32(), 1.0 / std.num.max(r.targets.height >> from, 1).to_f32(), r.bloom_steps[to + 1], 0.0], 16)
         sdl.Sdl.draw(pass, 3, 1, 0, 0)
         sdl.Sdl.end_pass(pass)
     }
 
+    // As the screen shows it; a smaller picture is enlarged and sharpened then.
+    let grows = r.targets.wide != 0
+    let light = [sdl.TextureBinding { texture: r.targets.hdr, sampler: g.linear }, sdl.TextureBinding { texture: r.targets.bloom[0], sampler: g.linear }]
+    if grows {
+        fill(g, commands, r.pipes.tone, r.targets.tone, 0, light, [bloom, r.exposure, r.time, 1.0])
+        fill(g, commands, r.pipes.upscale, r.targets.wide, 0, [sdl.TextureBinding { texture: r.targets.tone, sampler: g.nearest }], [])
+    }
     let pass = sdl.Sdl.begin_color_pass(commands, [color_target(target, sdl.DISCARD, sdl.STORE)], 1, 0)
-    sdl.Sdl.bind_pipeline(pass, r.pipes.finish)
-    sdl.Sdl.bind_fragment_samplers(pass, 0, [sdl.TextureBinding { texture: r.targets.hdr, sampler: g.linear }, sdl.TextureBinding { texture: r.targets.bloom[0], sampler: g.linear }], 2)
-    sdl.Sdl.push_fragment(commands, 0, [r.bloom, r.exposure, r.time, 0.0], 16)
+    if grows {
+        // Half of the slider halves it, as in the first version.
+        let strength = if r.quality.sharpness > 0.0 { std.f32.exp2(2.0 * std.f32.min(r.quality.sharpness, 1.0) - 2.0) } else { 0.0 }
+        sdl.Sdl.bind_pipeline(pass, r.pipes.sharpen)
+        sdl.Sdl.bind_fragment_samplers(pass, 0, [sdl.TextureBinding { texture: r.targets.wide, sampler: g.nearest }], 1)
+        sdl.Sdl.push_fragment(commands, 0, [strength, 0.0, r.time, 0.0], 16)
+    } else {
+        sdl.Sdl.bind_pipeline(pass, r.pipes.finish)
+        sdl.Sdl.bind_fragment_samplers(pass, 0, light, 2)
+        sdl.Sdl.push_fragment(commands, 0, [bloom, r.exposure, r.time, 0.0], 16)
+    }
     sdl.Sdl.draw(pass, 3, 1, 0, 0)
     if r.canvas.data.len() > 0 {
         // The flat drawing counts in pixels of the screen, not of the 3D picture.
@@ -961,6 +1003,13 @@ pub fn Renderer.end(mut r: Renderer, wait: bool) needs { sdl.Sdl } fails { GpuEr
     r.timing = Timing { waited, lists: t1 - t0, acquire: t2 - t1, upload: t3 - t2, record: t4 - t3, submit: thread_time() - t4, card: if wait { now() - begun } else { 0 } }
 }
 
+/// How many of the ever smaller pictures the bloom needs.
+priv fn Renderer.bloom_levels(r: Renderer) -> u64 {
+    let n: u64 = 0
+    if r.bloom > 0.0 { for i in 0..BLOOM_LEVELS { if r.bloom_steps[i] > 0.0 { n = i + 1 } } }
+    n
+}
+
 /// The last picture drawn without a window.
 pub fn Renderer.picture(r: Renderer) -> image.Image needs { sdl.Sdl } fails { GpuError } {
     let commands = checked(sdl.Sdl.acquire_commands(r.gpu.device), "commands")?
@@ -982,7 +1031,7 @@ pub fn Renderer.order_snapshot(r: Renderer, width: u32, height: u32) -> Snapshot
     defer sdl.Sdl.release_texture(g.device, small)
     let commands = checked(sdl.Sdl.acquire_commands(g.device), "commands")?
     fill(g, commands, r.pipes.finish, small, 0, [sdl.TextureBinding { texture: r.targets.hdr, sampler: g.linear }, sdl.TextureBinding { texture: r.targets.bloom[0], sampler: g.linear }],
-        [r.bloom, 1.0, r.time, 0.0])
+        [if r.bloom_levels() > 0 { r.bloom } else { 0.0 }, 1.0, r.time, 0.0])
     order(g, commands, small, width, height)?
 }
 

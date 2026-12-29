@@ -79,7 +79,7 @@ pub fn Shell.frame_limit(s: Shell) -> u32 { if s.window is .Some(w) { w.frame_li
 pub fn Shell.frame(mut s: Shell, mut f: Flight, mut scene: Scene, mut rocks: Rocks, mut n: Noises, mut r: engine.Renderer, mut window: engine.Window, mut sounds: engine.Sounds,
     i: engine.Input, l: engine.Loader, dt: f32) -> bool needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { engine.GpuError } {
     if s.focused != i.focused { s.focused = i.focused; s.menus.settings.set_volumes(mut sounds, s.focused) }
-    s.follow_settings(mut f, mut r, mut window, mut sounds)
+    s.follow_settings(mut f, mut rocks, mut r, mut window, mut sounds)
     let loading = s.menus.is_loading()
     if !loading && !s.menus.is_open() {
         s.chimes.update(mut sounds, std.mem.take(mut s.menus.u.sounds), false, n.hum, dt)
@@ -291,7 +291,7 @@ priv const SOUTH_BUTTON: u32 = 0
 priv fn Shell.say(mut s: Shell, mut f: Flight, text: str) { if s.is_reading() { s.screens.tell(text, true) } else { f.hud.say(text.upper()) } }
 
 /// Hands what changed in the settings to everybody who uses them.
-priv fn Shell.follow_settings(mut s: Shell, mut f: Flight, mut r: engine.Renderer, mut window: engine.Window, mut sounds: engine.Sounds) needs { engine.sdl.Sdl, std.sys.Fs, std.sys.Stdio } {
+priv fn Shell.follow_settings(mut s: Shell, mut f: Flight, mut rocks: Rocks, mut r: engine.Renderer, mut window: engine.Window, mut sounds: engine.Sounds) needs { engine.sdl.Sdl, std.sys.Fs, std.sys.Stdio } {
     if window.outputs_changed {
         window.outputs_changed = false
         s.menus.settings.outputs_are(engine.sound_outputs())
@@ -300,7 +300,8 @@ priv fn Shell.follow_settings(mut s: Shell, mut f: Flight, mut r: engine.Rendere
     if s.menus.settings.changed.is_empty() && !s.menus.settings.bindings_changed { return }
     if s.menus.settings.changed.contains(.Output) { sounds.set_output(s.menus.settings.output()) }
     r.exposure = s.menus.settings.exposure()
-    r.bloom = s.menus.settings.bloom()
+    r.bloom_steps = s.menus.settings.bloom()
+    rocks.far = s.menus.settings.asteroid_distance()
     r.set_quality(s.menus.settings.quality()) catch {
         engine.GpuError { what } => std.sys.Stdio.eprintln("the picture's quality stays as it was: $what")
         std.sys.IoError { .. } => std.sys.Stdio.eprintln("the picture's quality stays as it was: a shader is missing")
@@ -318,6 +319,9 @@ priv fn Shell.follow_settings(mut s: Shell, mut f: Flight, mut r: engine.Rendere
     s.menus.settings.changed.clear()
     s.menus.settings.bindings_changed = false
 }
+
+/// The name of the chosen quality.
+pub fn Shell.preset(s: Shell) -> str { s.menus.settings.text(.Preset, s.menus.settings.get(.Preset), s.menus.machine) }
 
 /// Why the game cannot be saved right now, or nothing.
 priv fn Flight.save_trouble(f: Flight) -> str {
@@ -356,7 +360,7 @@ pub fn Shell.fly(mut s: Shell, mut f: Flight, r: engine.Renderer, mut window: en
     if reading || s.is_reading() { s.send(parcels); return }
     if s.pressed(i, CYCLE_QUALITY) {
         s.menus.settings.set(.Preset, ((s.menus.settings.pick(.Preset) + 1) % 3).to_f64())
-        f.hud.say("GRAPHICS: ${s.menus.settings.text(.Preset, s.menus.settings.get(.Preset), s.menus.machine).upper()}")
+        f.hud.say("GRAPHICS: ${s.preset().upper()}")
     }
     if s.pressed(i, TOGGLE_MOUSE_CAPTURE) { window.capture(!window.captured) }
     s.tremble(mut f, window, i, passed)

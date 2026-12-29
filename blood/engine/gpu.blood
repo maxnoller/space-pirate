@@ -50,9 +50,9 @@ pub fn checked(handle: u64, what: str) -> u64 needs { sdl.Sdl } fails { GpuError
     handle
 }
 
-priv fn sampler(device: u64, filter: u32, wrap: u32, anisotropy: f32, compare: bool, wrap_v: u32) -> u64 needs { sdl.Sdl } fails { GpuError } {
+priv fn sampler(device: u64, filter: u32, wrap: u32, anisotropy: f32, compare: bool, wrap_v: u32, lod_bias: f32 = 0.0) -> u64 needs { sdl.Sdl } fails { GpuError } {
     checked(sdl.Sdl.create_sampler(device, sdl.SamplerInfo {
-        min_filter: filter, mag_filter: filter, mip_mode: filter, wrap_u: wrap, wrap_v, wrap_w: wrap, lod_bias: 0.0,
+        min_filter: filter, mag_filter: filter, mip_mode: filter, wrap_u: wrap, wrap_v, wrap_w: wrap, lod_bias,
         anisotropy, compare: if compare { sdl.LESS_OR_EQUAL } else { 0 }, min_lod: 0.0, max_lod: 32.0,
         use_anisotropy: anisotropy > 1.0, use_compare: compare, pad: [0, 0], props: 0,
     }), "sampler")?
@@ -71,7 +71,8 @@ pub fn Gpu.open(window: u64, debug: bool, anisotropy: f32) -> Gpu needs { sdl.Sd
 }
 
 /// Textures of things seen at a shallow angle are read this many times.
-fn Gpu.material_sampler(g: Gpu, anisotropy: f32) -> u64 needs { sdl.Sdl } fails { GpuError } { sampler(g.device, 1, 0, anisotropy, false, 0)? }
+/// A picture that is enlarged afterwards (`scale` below 1) gets the detail of its final size.
+fn Gpu.material_sampler(g: Gpu, anisotropy: f32, scale: f32) -> u64 needs { sdl.Sdl } fails { GpuError } { sampler(g.device, 1, 0, anisotropy, false, 0, std.f32.min(std.f32.log2(scale), 0.0))? }
 
 pub fn Gpu.name(g: Gpu) -> str needs { sdl.Sdl } {
     let props = sdl.Sdl.device_properties(g.device)

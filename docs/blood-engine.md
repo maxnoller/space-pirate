@@ -61,14 +61,20 @@ itself follows when the system's choice changes. With PulseAudio, SDL 3.4.22 cra
 (`ServerInfoCallback` compares with a name that is not there); PulseAudio and PipeWire normally put in an empty one.
 
 `Renderer.set_quality` changes everything about the picture while the game runs; `Quality.scale` is the size of the 3D picture relative
-to the screen, while the flat drawing always has the full size. `Renderer.snapshot` is the last scene in small, without the
-instruments, for saved games.
+to the screen, while the flat drawing always has the full size. Below 1 the finished picture is enlarged along its edges (`upscale.frag`) and
+then sharpened as far as the contrast allows (`sharpen.frag`, `Quality.sharpness`); both follow FidelityFX Super Resolution 1.0,
+whose licence is in `shaders/fsr.txt`, and textures get the detail of the full size. `shadow_size` 0 leaves the shadow maps out,
+`rock_pixels` is the level of detail of rocks alone, and `Renderer.bloom_steps` says how far the bloom spreads.
+`Renderer.snapshot` is the last scene in small, without the instruments, for saved games.
 
 The flat drawing (`Canvas`) knows boxes, outlines, lines, arcs, triangles, text, gradients, soft shadows and pictures
 (`Renderer.add_picture`), and can be cut to a rectangle (`clip`). `dim` fades everything drawn so far.
 
-Not there yet: adaptive vsync (SDL's GPU interface has none), a better filter for render scales below 100 %, compressed
-sound files.
+Not there yet: adaptive vsync (SDL's GPU interface has none), compressed sound files.
+
+The performance display shows no time of the graphics card: SDL's GPU interface has no timestamps, and the time until a fence is
+signalled also counts waiting in the queue and for the screen. "waiting" is how long the main thread stood still for the card or the
+screen; without vsync and with little WORK, FRAME is about the card's time. `--gpu` in `acceptance` measures single pictures.
 
 ## Models, effects, sky
 

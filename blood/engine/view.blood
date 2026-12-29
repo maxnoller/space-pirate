@@ -69,9 +69,10 @@ pub fn View.new(camera: Camera, env: Environment, width: u32, height: u32, shado
         let to = env.shadow_ends[i]
         // The smallest sphere around the slice of the view keeps its size while the camera turns.
         let middle = std.f32.min((from + to) * 0.5 * (1.0 + spread), to)
-        let radius = std.f32.ceil(std.f32.sqrt((to - middle) * (to - middle) + to * to * spread) * 1.02)
+        // Without shadows nothing can throw one: every caster is too small for it.
+        let radius = if shadow_size == 0 { 1.0e30f32 } else { std.f32.ceil(std.f32.sqrt((to - middle) * (to - middle) + to * to * spread) * 1.02) }
         // Whole texel steps in the world stop the edges from crawling.
-        let texel = (radius * 2.0 / shadow_size.to_f32()).to_f64()
+        let texel = (radius * 2.0 / std.num.max(shadow_size, 1).to_f32()).to_f64()
         let world = camera.position.add(math.DVec3.from_f32(forward.scale(middle)))
         let along = world.dot(math.DVec3.from_f32(light_right))
         let above = world.dot(math.DVec3.from_f32(light_up))

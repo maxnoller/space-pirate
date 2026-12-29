@@ -135,7 +135,7 @@ test "changes apply at once, Delete restores the default" {
         p.click("Graphics")
         let box = p.box_of("Shadows")
         p.click_at(box.x + 10.0, box.middle().y)
-        assert p.m.settings.pick(.Shadows) == 1 && p.m.settings.pick(.Preset) == 3
+        assert p.m.settings.pick(.Shadows) == 2 && p.m.settings.pick(.Preset) == 3
         assert p.m.settings.changed == [.Shadows, .Preset]
         assert p.sees("Sharpness of the shadows")
         p.tap(DELETE)
