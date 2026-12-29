@@ -25,9 +25,37 @@ priv fn load_sector(mut s: Session, sector: u64) {
     for gate in s.galaxy.sectors[sector].gates { s.world.add_gate(gate.to, gate.position) }
     for station in s.galaxy.sectors[sector].stations { show_station(mut s, station) }
     if s.is_home() { for orbit in world.RANGE { s.world.add_drone(world.Orbit { center: orbit.center.add(TRAINING_SPOT), ..orbit }) } }
+    build_belt(mut s)
     look_around(mut s)
     fill_docks(mut s)
     s.news.push(.SectorEntered(sector))
+}
+
+/// Rocks around the sector's first field.
+priv fn build_belt(mut s: Session) {
+    let sector = s.galaxy.sectors[s.sector]
+    if sector.fields.is_empty() { return }
+    let field = sector.fields[0]
+    let clear: Vec<world.Zone> = [world.Zone { center: math.Vec3.ZERO, radius: 180.0 }, world.Zone { center: TRAINING_SPOT, radius: 220.0 }]
+    for station in s.world.stations { clear.push(world.Zone { center: station.position, radius: station.radius + 450.0 }) }
+    for gate in s.world.gates { clear.push(world.Zone { center: gate.pose.position, radius: 1500.0 }) }
+    // Gas and wrecks are not found in rock.
+    let wares = [f.ware for f in sector.fields if f.ware == .Ore || f.ware == .Ice || f.ware == .Silicates]
+    let plan = if s.is_home() {
+        world.BeltPlan { low: core.vec3(-900.0, -300.0, -1900.0), high: core.vec3(1300.0, 300.0, -100.0), center: field.position, clear, wares }
+    } else {
+        let half = core.vec3(1300.0, 350.0, 1300.0)
+        world.BeltPlan {
+            seed: 1000 + sector.look.seed * 13
+            low: field.position.sub(half)
+            high: field.position.add(half)
+            count: 90
+            center: field.position
+            radii: core.vec3(field.radius * 1.5, 900.0, field.radius)
+            clear, wares
+        }
+    }
+    s.world.add_belt(plan)
 }
 
 priv fn show_station(mut s: Session, station: u64) {
@@ -40,6 +68,7 @@ priv fn show_station(mut s: Session, station: u64) {
 /// The sector's part of a step.
 priv fn run_sector(mut s: Session, dt: f64) {
     if s.steps % LOOK_STEPS == 0 { look_around(mut s) }
+    if own_craft(s) is .Some(i) { s.world.approach(s.world.crafts[i].ship.position, s.world.crafts[i].ahead()) }
     // Backwards: a pilot may dock or jump away during its own update.
     let k = s.crew.len()
     while k > 0 {
