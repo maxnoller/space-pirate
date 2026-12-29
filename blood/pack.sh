@@ -27,7 +27,8 @@ tools=build/pack-tools
 mkdir -p "$tools"
 ln -sfn "$(realpath "$sdl")" "$tools/libSDL3.so"
 compiler=$BLOOD_CC
-case $compiler in */sdl-clang) compiler=${compiler%/sdl-clang}/clang-19/bin/clang ;; esac
+# Not the one that remembers where toolchain.sh put its SDL, but the one behind it.
+case $compiler in */sdl-clang) compiler=$(sed -n 's/^exec "\([^"]*\)".*/\1/p' "$compiler") ;; esac
 cat > "$tools/clang" <<EOF
 #!/bin/sh
 [ "\$1" = -v ] && exec "$compiler" "\$@"

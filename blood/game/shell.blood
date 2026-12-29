@@ -291,7 +291,7 @@ priv const SOUTH_BUTTON: u32 = 0
 priv fn Shell.say(mut s: Shell, mut f: Flight, text: str) { if s.is_reading() { s.screens.tell(text, true) } else { f.hud.say(text.upper()) } }
 
 /// Hands what changed in the settings to everybody who uses them.
-priv fn Shell.follow_settings(mut s: Shell, mut f: Flight, mut rocks: Rocks, mut r: engine.Renderer, mut window: engine.Window, mut sounds: engine.Sounds) needs { engine.sdl.Sdl, std.sys.Fs, std.sys.Stdio } {
+pub fn Shell.follow_settings(mut s: Shell, mut f: Flight, mut rocks: Rocks, mut r: engine.Renderer, mut window: engine.Window, mut sounds: engine.Sounds) needs { engine.sdl.Sdl, std.sys.Fs, std.sys.Stdio } {
     if window.outputs_changed {
         window.outputs_changed = false
         s.menus.settings.outputs_are(engine.sound_outputs())

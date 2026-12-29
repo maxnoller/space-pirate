@@ -74,7 +74,11 @@ Not there yet: adaptive vsync (SDL's GPU interface has none), compressed sound f
 
 The performance display shows no time of the graphics card: SDL's GPU interface has no timestamps, and the time until a fence is
 signalled also counts waiting in the queue and for the screen. "waiting" is how long the main thread stood still for the card or the
-screen; without vsync and with little WORK, FRAME is about the card's time. `--gpu` in `acceptance` measures single pictures.
+screen; without vsync and with little WORK, FRAME is about the card's time. Without a window nothing else is waited for:
+`--gpu` in `acceptance` and `game --demo 6 out.png --every --watch --scene stations [--set graphics/shadows=off]` give the card's time per picture.
+
+Measuring on a GNOME desktop without a screen (`gnome-shell --headless --virtual-monitor`): while its overview is open or nothing on it
+moves it stops drawing, and every program that waits for vertical sync stands still, `vkcube` too. Close the overview and keep something moving.
 
 ## Models, effects, sky
 

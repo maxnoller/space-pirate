@@ -18,7 +18,14 @@ if [ ! -x "$root/$version/blood" ]; then
 	mv "$work/blood" "$root/$version"
 fi
 
-clang="$root/clang-19/bin/clang"
+# The newest Clang of the system, if it is new enough.
+clang=
+for name in clang $(seq -f 'clang-%.0f' 30 -1 16); do
+	found=$(command -v "$name") || continue
+	major=$("$found" -dumpversion | cut -d. -f1)
+	if [ "$major" -ge 16 ]; then clang=$found; break; fi
+done
+[ -n "$clang" ] || clang="$root/clang-19/bin/clang"
 if [ ! -x "$clang" ]; then
 	mkdir "$work/debs" "$work/clang"
 	(cd "$work/debs" && apt-get download clang-19 libclang-cpp19 libllvm19 libclang-common-19-dev \

@@ -431,6 +431,8 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
             ready = true
             std.sys.Stdio.eprintln("ready to fly after ${(time - start) / 1000000} ms")
         }
+        // A demo has no menus to do it, but `--set` counts there too.
+        if o.demo > 0.0 { shell.follow_settings(mut f, mut rocks, mut r, mut window, mut sounds) }
         // A demo does not start before everything is there.
         if o.demo > 0.0 && !ready { engine.sdl.Sdl.delay(2); continue }
         // Behind a menu or the loading screen the helpers go on.
@@ -484,7 +486,7 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
         sounds.listen(r.view.camera.position, r.view.camera.rotation)
         sounds.send(line)
         watch.mark("sounds")
-        if o.demo == 0.0 && shell.draws || over || o.every { r.end(o.demo > 0.0)? }
+        if o.demo == 0.0 && shell.draws || over || o.every { r.end(o.demo > 0.0)?; watch.card(r.timing.card) }
         watch.mark("handing over")
         if over { break }
         if o.demo == 0.0 {

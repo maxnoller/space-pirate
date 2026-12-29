@@ -17,6 +17,8 @@ pub struct Watch {
     /// Milliseconds: from picture to picture, and of work on the main thread.
     frames: Vec<f32> = []
     work: Vec<f32> = []
+    /// What the card took, from handing over to being done; only known without a window, where nothing else waits.
+    cards: Vec<f32> = []
     /// What the work of this picture was.
     parts: Vec<(str, f32)> = []
     /// The longest that each part ever took in this phase.
@@ -77,9 +79,23 @@ pub fn Watch.report(mut w: Watch) needs { std.sys.Fs, std.sys.Stdio } {
     let list = ""
     for (part, took) in w.most { list = "$list  $part ${digits(took)}" }
     std.sys.Stdio.eprintln("${w.phase}: ${w.frames.len()} pictures, average ${ms(average)}, 99% ${digits(rare)}, longest ${digits(most)}; work ${ms(work)}, 99% ${digits(rare_work)}, most ${digits(most_work)}; memory ${memory()} MB\n  most of each part:$list")
+    if w.cards.len() > 1 {
+        let (average, rare, most, _) = spread_of(w.cards)
+        std.sys.Stdio.eprintln("  graphics card: average ${ms(average)}, half below ${digits(middle_of(w.cards))}, 99% ${digits(rare)}, longest ${digits(most)}")
+        w.cards.clear()
+    }
     w.frames.clear()
     w.work.clear()
 }
+
+priv fn middle_of(times: [f32]) -> f32 {
+    let sorted: Vec<f32> = [t for t in times]
+    sorted.sort_by_key(|t: f32| -> u32 { (t * 1000.0).to_u32() })
+    sorted[sorted.len() / 2]
+}
+
+/// `nanoseconds`: `Renderer.timing.card`, 0 if it was not waited for.
+pub fn Watch.card(mut w: Watch, nanoseconds: u64) { if w.is_on && nanoseconds > 0 { w.cards.push(nanoseconds.to_f32() / 1.0e6) } }
 
 /// What the program has in the main memory.
 priv fn memory() -> u64 needs { std.sys.Fs } {
