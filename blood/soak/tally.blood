@@ -27,7 +27,7 @@ pub fn Tally.text(t: Tally) -> str {
 }
 
 /// Things that should not be. Of every kind the first ones are kept.
-pub struct Findings { tally: Tally = Tally {}, lines: Vec<str> = [] }
+pub struct Findings { tally: Tally = Tally {}, lines: Vec<str> = [], sentences: u64 = 0 }
 
 priv const KEPT: i64 = 6
 
