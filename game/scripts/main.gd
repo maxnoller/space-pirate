@@ -1,7 +1,7 @@
 extends Node3D
-## Game entry point: registers input, applies graphics/vsync settings, warms up shaders
-## and baked textures behind a loading curtain, and starts capture mode if requested
-## (`-- --capture=<dir>`).
+## The game scene: connects settings, combat and HUD, warms up shaders and baked textures behind
+## the loading screen, and starts capture mode if requested (`-- --capture=<dir>`). Normally the
+## main menu has filled Game.sim before; started directly, it begins a default game.
 
 @onready var space_env: SpaceEnvironment = $SpaceEnvironment
 @onready var station: SpaceStation = $Station
@@ -16,6 +16,7 @@ extends Node3D
 @onready var drone_range: DroneRange = $DroneRange
 @onready var target_tracker: TargetTracker = $TargetTracker
 @onready var combat_audio: CombatAudio = $CombatAudio
+@onready var pause_menu: PauseMenu = $PauseMenu
 
 var graphics_settings := GraphicsSettings.new()
 var warmup: ShaderWarmup
@@ -24,15 +25,16 @@ var _capture_dir := ""
 
 
 func _enter_tree() -> void:
-	GameInput.register_defaults()
+	Settings.start(get_tree())
+	GameInput.release_latches()
+	if Game.sim == null:
+		Game.new_game()
 	if "--placeholder-ship" in OS.get_cmdline_user_args():
 		($PlayerShip/Model as ShipModel).force_placeholder = true
 
 
 func _ready() -> void:
-	GraphicsSettings.apply_vsync_from_args()
-	var initial_q := GraphicsSettings.quality_from_args(GraphicsSettings.Quality.HIGH)
-	graphics_settings.apply(initial_q, get_viewport(), space_env, asteroids, space_dust)
+	_bind_settings()
 	hud.perf.graphics_settings = graphics_settings
 	_setup_combat()
 
@@ -56,6 +58,22 @@ func _ready() -> void:
 	warmup = _create_warmup()
 	warmup.finished.connect(_on_warmup_finished, CONNECT_ONE_SHOT)
 	warmup.start()
+
+
+func _bind_settings() -> void:
+	var binder := SettingsBinder.new()
+	binder.name = "SettingsBinder"
+	binder.graphics_settings = graphics_settings
+	binder.space_env = space_env
+	binder.asteroids = asteroids
+	binder.dust = space_dust
+	binder.ship = ship
+	binder.camera_rig = camera_rig
+	binder.flight_input = flight_input
+	binder.hud = hud
+	binder.aim_assist = aim_assist
+	add_child(binder)
+	binder.apply_start_choices()
 
 
 func _setup_combat() -> void:
@@ -96,18 +114,20 @@ func _create_warmup() -> ShaderWarmup:
 
 func _on_warmup_finished() -> void:
 	flight_input.set_mouse_captured(true)
+	pause_menu.enabled = true
 	hud.perf.reset_history()
-	hud.overlay.toast("F1 CONTROLS  ·  F2 PERF  ·  F3 QUALITY")
+	hud.overlay.toast("%s  CONTROLS" % GameInput.action_text(GameInput.TOGGLE_HELP).to_upper())
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not _capture_dir.is_empty():
 		return
 	if event.is_action_pressed(GameInput.CYCLE_QUALITY):
-		graphics_settings.cycle(get_viewport(), space_env, asteroids, space_dust)
+		Settings.set_value(&"graphics/preset", GraphicsSettings.next_preset(Settings.get_value(&"graphics/preset")))
 		hud.overlay.toast("QUALITY: " + graphics_settings.get_quality_name())
 	elif event.is_action_pressed(GameInput.CYCLE_AIM_ASSIST):
 		aim_assist.cycle()
+		Settings.set_value(&"gameplay/aim_assist", StringName(AimAssist.level_name(aim_assist.level).to_lower()))
 		hud.overlay.toast("AIM ASSIST: " + AimAssist.level_name(aim_assist.level).to_upper())
 	elif event.is_action_pressed(GameInput.CYCLE_TARGET):
 		target_tracker.cycle_target()

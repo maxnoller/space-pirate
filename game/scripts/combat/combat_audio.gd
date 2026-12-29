@@ -33,7 +33,7 @@ var _ship: ShipController
 
 
 func _ready() -> void:
-	_ensure_bus()
+	AudioBuses.ensure()
 	_gun = _player(_random_set("wing_gun", 6, 1.03), -7.0, 8)
 	_gun_tail = _player(_wav("wing_gun_tail"), -8.0, 2)
 	_plasma = _player(_random_set("plasma_fire", 2, 1.02), -2.5, 2)
@@ -159,16 +159,3 @@ static func _random_set(sound: String, count: int, pitch: float) -> AudioStreamR
 	for i in count:
 		set_.add_stream(-1, _wav("%s_%d" % [sound, i + 1]))
 	return set_
-
-
-## SFX bus, plus a limiter on Master so many simultaneous sounds never clip.
-static func _ensure_bus() -> void:
-	if AudioServer.get_bus_index(BUS) >= 0:
-		return
-	AudioServer.add_bus()
-	var index := AudioServer.bus_count - 1
-	AudioServer.set_bus_name(index, BUS)
-	AudioServer.set_bus_send(index, &"Master")
-	var limiter := AudioEffectHardLimiter.new()
-	limiter.ceiling_db = -0.5
-	AudioServer.add_bus_effect(0, limiter)
