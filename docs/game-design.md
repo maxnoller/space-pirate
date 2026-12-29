@@ -76,7 +76,7 @@ Types: `deliver` and `supply` (sell `goal` units of `ware` at `station`), `couri
 - Company stations: `station_cost(type)` gives fee, materials, deposit and the working capital to transfer once they run. They pay for themselves in
   roughly 5 to 12 hours, sooner with own miners and freighters. What exceeds `budget` is sent home every minute.
 - Pirates hunt in packs around the gates of weakly policed sectors, run from warships and rest at their den. They leave a new player alone
-  for 20 minutes. About 10 to 20 of 414 ships are lost per hour.
+  for 20 minutes. About 25 to 35 of 414 ships are lost and replaced per hour.
 - `price_history(ware)`: average price every five minutes, 24 hours at most, saved.
 - `Sorrow's Span` is the border sector (`core = false`): `control` falls while enemy fleets are stronger there and at 0 it changes hands.
 - Death: the insurance takes 10 % of the ship's price for a new one of the same class, or hands out a free Skiff and up to 2,000 Cr.
