@@ -37,7 +37,9 @@ priv fn compare_sessions(old: session.Session, new: session.Session, mut f: Find
     let is = if docked_at(new) is .Some(station) { station.to_i64() } else { -1i64 }
     if was != is && !(old.player.docking is .Capture { .. }) { f.add("loaded at another station", now, "$was and $is") }
     let far = core.distance(old.player.position, new.player.position)
-    if far > 200.0 { f.add("loaded somewhere else", now, "$far m away") }
+    // A loaded game does not begin among the arms of a station.
+    let is_inside = old.world.stations.any({ x => core.distance(x.position, old.player.position).to_f64() < x.radius * 0.8 })
+    if far > 200.0 && !is_inside { f.add("loaded somewhere else", now, "$far m away") }
     if own(new) is .None { f.add("loaded without a ship", now, "") }
 }
 
