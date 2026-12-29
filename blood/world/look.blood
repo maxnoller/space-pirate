@@ -1,0 +1,87 @@
+/// What pilots see and ask before they move.
+namespace world
+
+/// Free space around a station that the travel drive needs.
+pub const TRAVEL_MARGIN: f64 = 700.0
+
+/// What stands in the way.
+@derive(Copy, Eq, Show)
+pub enum Obstacle { Station(u64), Gate(u64), Something }
+
+/// The first thing on the way from `from` to `to`, other than the ship itself.
+pub fn World.ray(w: World, craft: Craft, from: math.Vec3, to: math.Vec3) -> Option<collide.Hit> {
+    w.space.ray(from, to, .Some(craft.body), .Passes)
+}
+
+/// The place of a ship that will come dangerously close within `seconds`.
+pub fn World.threat(w: World, i: u64, seconds: f64) -> Option<u64> {
+    let craft = w.crafts[i]
+    let worst: Option<u64> = .None
+    let soonest = seconds
+    for k in 0..w.crafts.len() {
+        let other = w.crafts[k]
+        if k == i || other.ship.piloted || !other.is_target() { continue }
+        let away = other.ship.position.sub(craft.ship.position)
+        if away.length_sq() > 640_000.0 { continue }
+        let closing = other.ship.velocity.sub(craft.ship.velocity)
+        let time = (-away.dot(closing).to_f64() / closing.length_sq().to_f64().max(1.0)).clamp(0.0, seconds)
+        if time < soonest && core.length(away.add(closing.scale(time.to_f32()))).to_f64() < craft.half + other.half + 18.0 {
+            soonest = time
+            worst = .Some(k)
+        }
+    }
+    worst
+}
+
+/// Straight to the goal, or a point beside the station that is in the way.
+pub fn World.way_point(w: World, from: math.Vec3, to: math.Vec3, half: f64) -> math.Vec3 {
+    let way = to
+    let nearest = std.f64.INFINITY
+    for station in w.stations {
+        if around(station.position, station.radius + half + 60.0, from, to, nearest) is .Some(point) { way = point }
+        if !same(way, to) { nearest = nearest.min(core.distance(from, station.position).to_f64()) }
+    }
+    way
+}
+
+priv fn same(a: math.Vec3, b: math.Vec3) -> bool { a.x == b.x && a.y == b.y && a.z == b.z }
+
+/// The point to fly to first, if a ball of radius `clear` around `center` is in the way.
+priv fn around(center: math.Vec3, clear: f64, from: math.Vec3, to: math.Vec3, nearest: f64) -> Option<math.Vec3> {
+    let closest = core.closest_on_segment(center, from, to)
+    let away = closest.sub(center)
+    let distance = core.length(away).to_f64()
+    let inside = from.sub(center)
+    if core.length(inside).to_f64() < clear && to.sub(from).dot(inside) < 0.0 && core.distance(to, center).to_f64() > clear {
+        // Among the station's arms with the goal behind it: get clear first.
+        return .Some(center.add(core.normalized(inside).scale(clear.to_f32()).scale(1.3)))
+    }
+    // Leaving already, or the goal itself is that close: straight on.
+    if distance >= clear || core.is_near(closest, from) || core.is_near(closest, to) || core.distance(from, center).to_f64() > nearest {
+        return .None
+    }
+    if distance < 1.0 {
+        away = to.sub(from).cross(math.Vec3.Y)
+        if away.length_sq() < 1.0 { away = math.Vec3.X }
+    }
+    .Some(center.add(core.normalized(away).scale(clear.to_f32()).scale(1.3)))
+}
+
+/// What keeps the travel drive from running along `way` for `distance` metres. Big things are checked with room
+/// around them, everything else with a ray, which starts `offset` beside the ship's middle. `ignored`: the
+/// sector whose gate the ship flies to.
+pub fn World.obstacle(w: World, i: u64, way: math.Vec3, distance: f64, ignored: Option<u64>, offset: math.Vec3) -> Option<Obstacle> {
+    let craft = w.crafts[i]
+    let from = craft.ship.position
+    let to = from.add(way.scale(distance.to_f32()))
+    for s in w.stations {
+        if core.distance(core.closest_on_segment(s.position, from, to), s.position).to_f64() < s.radius + 250.0
+            || core.distance(from, s.position).to_f64() < s.radius + TRAVEL_MARGIN * 0.5 { return .Some(.Station(s.id)) }
+    }
+    for g in w.gates {
+        if ignored == .Some(g.to) { continue }
+        let center = g.pose.position
+        if core.distance(core.closest_on_segment(center, from, to), center) < g.radius + 60.0 { return .Some(.Gate(g.to)) }
+    }
+    if w.ray(craft, from.add(offset), to.add(offset)) is .Some(_) { .Some(.Something) } else { .None }
+}

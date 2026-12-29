@@ -9,15 +9,24 @@ pub struct Tally {
     pub worst: f64 = 0.0
     /// The same as a share of the expected value, where that is above 1.
     pub worst_share: f64 = 0.0
+    /// A difference above this counts as `beyond`.
+    pub limit: f64 = 0.0
+    pub beyond: u64 = 0
+    /// Nothing is compared for now: what came before went another way.
+    pub paused: bool = false
 }
 
 pub fn Tally.new(name: str) -> Tally { Tally { name: name.clone() } }
+/// For quantities where a rare case may go another way, as when a round grazes a hull: see `check_rare`.
+pub fn Tally.limited(name: str, limit: f64) -> Tally { Tally { name: name.clone(), limit } }
 
 pub fn Tally.f64(mut t: Tally, got: f64, want: f64) {
+    if t.paused { return }
     t.compared += 1
     if got == want || got.is_nan() && want.is_nan() { return }
     t.different += 1
     let off = (got - want).abs()
+    if !(off <= t.limit) { t.beyond += 1 }
     // Written so that a NaN on one side counts as infinitely wrong.
     if !(off <= t.worst) { t.worst = if off.is_nan() { std.f64.INFINITY } else { off } }
     let share = off / want.abs().max(1.0)
@@ -26,9 +35,11 @@ pub fn Tally.f64(mut t: Tally, got: f64, want: f64) {
 
 pub fn Tally.f32(mut t: Tally, got: f32, want: f32) { t.f64(got.to_f64(), want.to_f64()) }
 pub fn Tally.i64(mut t: Tally, got: i64, want: i64) {
+    if t.paused { return }
     t.compared += 1
     if got != want {
         t.different += 1
+        t.beyond += 1
         t.worst = std.f64.INFINITY
         t.worst_share = std.f64.INFINITY
     }
@@ -52,6 +63,14 @@ pub fn Tally.check_exact(t: Tally) needs { std.sys.Stdio } {
     t.report()
     assert t.compared > 0
     assert t.different == 0
+}
+
+/// Fails if more than one value in `one_in` is further than the tally's limit from the reference.
+pub fn Tally.check_rare(t: Tally, one_in: u64) needs { std.sys.Stdio } {
+    t.report()
+    if t.beyond > 0 { std.sys.Stdio.eprintln("${t.name}: ${t.beyond} beyond ${t.limit}") }
+    assert t.compared > 0
+    assert t.beyond * one_in <= t.compared
 }
 
 /// Fails if any value is further than `tolerance` from the reference.

@@ -40,6 +40,7 @@ pub struct WeaponInfo {
     pub flash: f64
 }
 
+@derive(Copy)
 pub struct Charge {
     /// Seconds to full strength.
     pub time: f64
@@ -47,6 +48,7 @@ pub struct Charge {
     pub least: f64
 }
 
+@derive(Copy)
 pub struct Blast {
     /// Metres; the damage fades to nothing at the edge.
     pub radius: f64

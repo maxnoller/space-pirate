@@ -1,0 +1,122 @@
+namespace world
+
+/// A ship in the loaded sector, with its guns and its hull.
+pub struct Craft {
+    /// Its `id` is that of the ship in the simulation.
+    pub ship: flight.Ship
+    pub class: data.ShipClass
+    pub faction: data.Faction
+    pub relation: Relation = .Neutral
+    pub health: combat.Health
+
+    pub command: flight.Command = flight.Command {}
+    pub fire: bool = false
+    /// Held to charge the cannon, released to fire.
+    pub fire_cannon: bool = false
+    /// Computer pilots turn their guns a few degrees off the nose: the direction, length 1.
+    pub aim: Option<math.Vec3> = .None
+
+    pub gun: Option<combat.Gun> = .None
+    pub cannon: Option<combat.Gun> = .None
+    pub turrets: Vec<combat.Turret> = []
+    /// Where the rounds from all barrels cross the line of the nose, metres.
+    pub convergence: f64 = CONVERGENCE
+    /// Follows targets for a person's guns.
+    pub tracker: Option<Tracker> = .None
+    pub assist: combat.Assist = .Off
+
+    /// Held in place, as in a dock: it does not fly, and cannot be pushed or aimed at.
+    pub held: bool = false
+    /// Half the length of the hull.
+    pub half: f64
+    priv body: u32
+    priv in_wings: bool = false
+}
+
+priv const CONVERGENCE: f64 = 1000.0
+
+/// How the player's company stands to a ship.
+@derive(Copy, Eq, Show, std.EnumTag)
+pub enum Relation { Neutral, Hostile, Friendly, Own }
+
+pub struct NewCraft {
+    pub id: u32
+    pub class: data.ShipClass
+    pub faction: data.Faction
+    /// A person sits in it: other guns, and the feel of acceleration.
+    pub piloted: bool = false
+    pub position: math.Vec3
+    pub rotation: math.Quat = math.Quat.IDENTITY
+    pub velocity: math.Vec3 = math.Vec3.ZERO
+    /// Shares, 0..=1.
+    pub hull: f64 = 1.0
+    pub shield: f64 = 1.0
+}
+
+/// Gives its place in the list.
+pub fn World.add_craft(mut w: World, new: NewCraft) -> u64 {
+    let shape = w.shapes.ships[new.class.tag()]
+    let ship = flight.Ship.new(new.id, new.class)
+    ship.piloted = new.piloted
+    ship.center_of_mass = shape.solid.center_of_mass
+    ship.place(new.position, new.rotation, new.velocity)
+    let body = w.space.add(shape.body(.Ship(new.id), w.solids.ships[new.class.tag()], ship.stats.mass_kg))
+    w.space.place(body, new.position, new.rotation)
+    let gun = if new.piloted { Option.Some(new.class.player_gun()) } else { new.class.pilot_gun() }
+    let cannon = if new.piloted { new.class.player_cannon() } else { Option<data.Weapon>.None }
+    w.crafts.push(Craft {
+        class: new.class
+        faction: new.faction
+        health: combat.Health.of(new.class, new.hull, new.shield)
+        gun: if gun is .Some(weapon) { .Some(combat.Gun.new(weapon)) } else { .None }
+        cannon: if cannon is .Some(weapon) { .Some(combat.Gun.new(weapon)) } else { .None }
+        turrets: Vec.filled(shape.turrets.len(), combat.Turret {})
+        half: shape.half_length()
+        in_wings: new.piloted && new.class == .Marlin
+        ship, body
+    })
+    w.crafts.len() - 1
+}
+
+/// The place of a ship in the list.
+pub fn World.find(w: World, id: u32) -> Option<u64> { w.crafts.find_index({ craft => craft.ship.id == id }) }
+
+/// Its rounds keep flying.
+pub fn World.remove_craft(mut w: World, id: u32) {
+    let .Some(i) = w.find(id) else { return }
+    w.space.remove(w.crafts[i].body)
+    let _ = w.crafts.try_remove(i)
+}
+
+/// Moves a ship somewhere else at once.
+pub fn World.place(mut w: World, i: u64, position: math.Vec3, rotation: math.Quat, velocity: math.Vec3) {
+    w.crafts[i].ship.place(position, rotation, velocity)
+    w.space.place(w.crafts[i].body, position, rotation)
+}
+
+/// Holds a ship where it is, or lets it go again.
+pub fn World.hold(mut w: World, i: u64, held: bool) {
+    w.crafts[i].held = held
+    w.space.bodies[w.crafts[i].body].inverse_mass = if held { 0.0 } else { inverse_mass(w.crafts[i]) }
+}
+
+priv fn inverse_mass(c: Craft) -> f32 { (1.0 / c.ship.stats.mass_kg).to_f32() }
+
+@inline
+pub fn Craft.pose(c: Craft) -> core.Pose { core.Pose.new(c.ship.position, c.ship.rotation) }
+
+/// The way the nose points.
+pub fn Craft.ahead(c: Craft) -> math.Vec3 { c.ship.basis().z_axis.neg() }
+
+/// Whether guns may look for it.
+pub fn Craft.is_target(c: Craft) -> bool { !c.held && c.health.is_alive() }
+
+/// Pushes a ship: `impulse` in N s, at a point in the world. `body` is its body.
+priv fn push_craft(mut c: Craft, mut body: collide.Body, impulse: math.Vec3, point: math.Vec3) {
+    if c.held { return }
+    body.velocity = c.ship.velocity
+    body.spin = c.ship.spin
+    body.push(impulse, point)
+    c.ship.velocity = body.velocity
+    c.ship.spin = body.spin
+}

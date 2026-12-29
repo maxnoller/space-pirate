@@ -48,6 +48,9 @@ pub fn Rng.randi_range(mut rng: Rng, from: i32, to: i32) -> i32 {
 /// 0..=1 with the 24 significant bits of an `f32`, handed out as `f64` like GDScript does.
 pub fn Rng.randf(mut rng: Rng) -> f64 { rng.unit().to_f64() }
 
+/// 0..=1 from a single draw: the global `randf()` of GDScript. That of a `RandomNumberGenerator` is `randf`.
+pub fn Rng.randf_coarse(mut rng: Rng) -> f64 { (rng.randi().to_f32() / 4294967296.0).to_f64() }
+
 /// The arithmetic is `f32`, as in Godot.
 pub fn Rng.randf_range(mut rng: Rng, from: f64, to: f64) -> f64 {
     let low = from.to_f32()

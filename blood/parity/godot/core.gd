@@ -39,6 +39,7 @@ func _random_numbers() -> void:
 			put_i64(card)
 		for i in cases:
 			put_f64(randf_range(-1.0, 3.0))
+			put_f64(randf())
 
 
 func _vectors() -> void:

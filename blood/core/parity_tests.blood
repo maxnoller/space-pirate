@@ -13,7 +13,7 @@ test "random numbers, vectors and scalars are Godot's" {
 priv fn check_random_numbers(mut r: parity.Reader) needs { std.sys.Stdio } {
     let numbers = parity.Tally.new("rng")
     let shuffles = parity.Tally.new("shuffle")
-    let doubles = parity.Tally.new("randf_range, global")
+    let doubles = parity.Tally.new("randf and randf_range, global")
     for _ in 0..r.count() {
         let seed = r.i64()
         let rng = Rng.new(seed)
@@ -33,7 +33,10 @@ priv fn check_random_numbers(mut r: parity.Reader) needs { std.sys.Stdio } {
         for i in 0..52 { deck[i] = i.to_i64() }
         global.shuffle(mut deck)
         for card in deck { shuffles.i64(card, r.i64()) }
-        for _ in 0..r.cases { doubles.f64(global.randd_range(-1.0, 3.0), r.f64()) }
+        for _ in 0..r.cases {
+            doubles.f64(global.randd_range(-1.0, 3.0), r.f64())
+            doubles.f64(global.randf_coarse(), r.f64())
+        }
     }
     numbers.check_exact()
     shuffles.check_exact()

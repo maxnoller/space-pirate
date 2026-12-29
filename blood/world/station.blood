@@ -1,0 +1,104 @@
+namespace world
+
+/// A station in the loaded sector. Stations do not turn, only their wheels.
+pub struct Station {
+    /// Its number in the simulation.
+    pub id: u64
+    pub kind: data.StationType
+    /// Its shape's place in the library.
+    pub shape: u64
+    pub position: math.Vec3
+    /// Of a ball around everything solid.
+    pub radius: f64
+    pub ports: Vec<Port>
+    /// The angle by which the wheels have turned, radians.
+    pub spin: f64 = 0.0
+}
+
+/// Where a ship can dock.
+pub struct Port {
+    /// The parking place; -Z points out of the bay.
+    pub pose: core.Pose
+    /// For medium and large ships; the others take only small ones.
+    pub large: bool
+    /// The ship that is there or on its way.
+    pub guest: Option<u32> = .None
+}
+
+priv const WHEEL_SPEED: f64 = 0.05
+
+pub fn World.add_station(mut w: World, id: u64, kind: data.StationType, position: math.Vec3) {
+    let k = w.shapes.station(kind)
+    let shape = w.shapes.stations[k]
+    let solids = w.solids.stations[k]
+    let _ = w.space.add(collide.Body { of: .Station(id.to_u32()), solid: solids[0], position })
+    let part: u64 = 1
+    for wheel in shape.wheels {
+        if wheel.solid is .None { continue }
+        let spin = core.basis_of(wheel.rotation).y_axis.scale(WHEEL_SPEED.to_f32())
+        let _ = w.space.add(collide.Body {
+            of: .Station(id.to_u32()), solid: solids[part], position: position.add(wheel.position), rotation: wheel.rotation, spin
+        })
+        part += 1
+    }
+    let ports = [
+        Port { pose: core.Pose { position: position.add(dock.position), basis: core.basis_of(dock.rotation) }, large: dock.large }
+        for dock in shape.docks
+    ]
+    w.stations.push(Station { shape: k, radius: shape.reach.to_f64(), id, kind, position, ports })
+}
+
+/// The place of a station in the list.
+pub fn World.find_station(w: World, id: u64) -> Option<u64> { w.stations.find_index({ s => s.id == id }) }
+
+/// The way out of a port.
+pub fn Port.out(p: Port) -> math.Vec3 { p.pose.basis.z_axis.neg() }
+
+/// Where the middle of a docked ship is, given half its length. Very long ships stick out a little.
+pub fn Port.berth(p: Port, half: f64) -> math.Vec3 { p.pose.position.sub(p.pose.basis.z_axis.scale((half - 26.0).max(0.0).to_f32())) }
+
+/// How far a ship flies straight out of a port until it is clear of the station.
+pub fn Station.way_out(s: Station, port: u64, half: f64) -> f64 {
+    let from = s.ports[port].pose.position.sub(s.position)
+    let clear = s.radius + half + 70.0
+    let b = from.dot(s.ports[port].out()).to_f64()
+    -b + (b * b - from.length_sq().to_f64() + clear * clear).max(0.0).sqrt()
+}
+
+/// Where the straight way in begins, outside of everything solid.
+pub fn Station.approach(s: Station, port: u64, half: f64) -> math.Vec3 {
+    let far = s.way_out(port, half).max(200.0 + half * 3.0)
+    s.ports[port].pose.position.sub(s.ports[port].pose.basis.z_axis.scale(far.to_f32()))
+}
+
+/// The port a ship has.
+pub fn Station.port_of(s: Station, ship: u32) -> Option<u64> { s.ports.find_index({ p => p.guest == .Some(ship) }) }
+
+pub fn Station.count_free(s: Station, large: bool) -> u64 { s.ports.count({ p => p.guest is .None && p.large == large }) }
+
+/// Reserves the free port that is easiest to reach from `from`, or gives the one the ship has already.
+pub fn Station.reserve(mut s: Station, ship: u32, from: math.Vec3, large: bool) -> Option<u64> {
+    if s.port_of(ship) is .Some(own) { return .Some(own) }
+    let best: Option<u64> = .None
+    let least = std.f64.INFINITY
+    for i in 0..s.ports.len() {
+        let port = s.ports[i]
+        if port.guest is .Some(_) || large && !port.large { continue }
+        let score = -port.out().dot(core.normalized(from.sub(port.pose.position))).to_f64()
+        // The big bays are for the big ships.
+        if port.large != large { score += 3.0 }
+        if score < least {
+            least = score
+            best = .Some(i)
+        }
+    }
+    if best is .Some(i) { s.ports[i].guest = .Some(ship) }
+    best
+}
+
+pub fn Station.release(mut s: Station, ship: u32) {
+    if s.port_of(ship) is .Some(i) { s.ports[i].guest = .None }
+}
+
+/// Whether a class needs the big bays.
+pub fn is_large(class: data.ShipClass) -> bool { data.CLASSES[class.tag()].size != .Small }

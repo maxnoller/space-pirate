@@ -102,8 +102,8 @@ pub fn Gun.cool(mut g: Gun, dt: f64, mut events: Vec<GunEvent>) {
 pub fn Gun.stray(g: Gun, aim: math.Vec3, basis: math.Mat3, mut rng: core.Rng) -> math.Vec3 {
     let spread = data.WEAPONS[g.weapon.tag()].spread_deg * DEGREE
     if spread <= 0.0 { return aim }
-    let angle = (rng.randf() * std.f64.PI * 2.0).to_f32()
-    let share = rng.randf().sqrt().to_f32()
+    let angle = (rng.randf_coarse() * std.f64.PI * 2.0).to_f32()
+    let share = rng.randf_coarse().sqrt().to_f32()
     let radius = spread.tan().to_f32()
     let x = angle.cos() * share * radius
     let y = angle.sin() * share * radius

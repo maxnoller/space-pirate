@@ -31,6 +31,13 @@ pub fn limit_length(v: math.Vec3, limit: f32) -> math.Vec3 {
 @inline
 pub fn lerp(a: math.Vec3, b: math.Vec3, t: f32) -> math.Vec3 { a.add(b.sub(a).scale(t)) }
 
+/// From `from` towards `to`, by `step` at most: Godot's `Vector3.move_toward`.
+pub fn approach(from: math.Vec3, to: math.Vec3, step: f32) -> math.Vec3 {
+    let way = to.sub(from)
+    let l = length(way)
+    if l <= step || l < 1.0e-5 { to } else { from.add(divide(way, l).scale(step)) }
+}
+
 /// Each component between `-limit` and `limit`.
 @inline
 pub fn clamp_symmetric(v: math.Vec3, limit: math.Vec3) -> math.Vec3 { v.clamp(limit.neg(), limit) }

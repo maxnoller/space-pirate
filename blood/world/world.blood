@@ -1,0 +1,128 @@
+/// A step has two halves. In `steer` the ships follow the commands of the last step. Then the pilots look around
+/// and command anew. In `act` guns fire, rounds fly, and everything moves and bumps into each other.
+namespace world
+
+pub struct World {
+    pub shapes: shapes.Library
+    pub space: collide.Space
+    /// In the order they came. A place in the list is good only until a ship goes; keep the id.
+    pub crafts: Vec<Craft> = []
+    pub drones: Vec<Drone> = []
+    pub stations: Vec<Station> = []
+    pub gates: Vec<Gate> = []
+    pub rounds: Vec<Round> = []
+    /// What happened, for whoever runs the world to read and clear.
+    pub events: Vec<Event> = []
+    pub rng: core.Rng
+    priv solids: Solids
+}
+
+pub enum Event {
+    /// From the ship itself.
+    Ship(flight.Event)
+    Gun { ship: u32, cannon: bool, what: combat.GunEvent }
+    /// A round ended at something, or went off beside it.
+    Impact(Impact)
+    /// Somebody was shot at. `harm` is nothing if it did not hurt.
+    Hit { target: collide.Of, by: Option<u32>, harm: combat.Harm, amount: f64 }
+}
+
+pub struct Impact {
+    pub weapon: data.Weapon
+    /// Of the shot, 0..=1.
+    pub power: f64
+    pub by: u32
+    pub point: math.Vec3
+    pub normal: math.Vec3
+    /// The way the round flew, length 1.
+    pub way: math.Vec3
+    /// What it met, and how fast that moves.
+    pub on: Option<collide.Of>
+    pub velocity: math.Vec3
+    /// A shield took it.
+    pub shielded: bool = false
+}
+
+/// The numbers of the shapes in the space.
+priv struct Solids {
+    /// `ships[class.tag()]`
+    ships: Vec<u32> = []
+    /// As in the library: the fixed part, then the wheels.
+    stations: Vec<Vec<u32>> = []
+    gate: u32
+    drone: u32
+}
+
+/// An empty sector.
+pub fn World.new(move library: shapes.Library, seed: i64) -> World {
+    let space = collide.Space.new()
+    let solids = Solids {
+        gate: space.add_solid(library.gate.solid.clone())
+        drone: space.add_solid(collide.Solid.new([collide.Hull.ball(DRONE_RADIUS)]))
+    }
+    for ship in library.ships { solids.ships.push(space.add_solid(ship.solid.clone())) }
+    for station in library.stations {
+        let parts: Vec<u32> = [space.add_solid(station.solid.clone())]
+        for wheel in station.wheels { if wheel.solid is .Some(solid) { parts.push(space.add_solid(solid.clone())) } }
+        solids.stations.push(parts)
+    }
+    World { shapes: library, space, rng: core.Rng.new(seed), solids }
+}
+
+/// Takes everything away, for another sector.
+pub fn World.clear(mut w: World) {
+    w.space.clear()
+    w.crafts.clear()
+    w.drones.clear()
+    w.stations.clear()
+    w.gates.clear()
+    w.rounds.clear()
+}
+
+/// First half of a step.
+pub fn World.steer(mut w: World, dt: f64) {
+    let told: Vec<flight.Event> = []
+    for craft in mut w.crafts { if !craft.held { craft.ship.steer(craft.command, dt, mut told) } }
+    for event in told { w.events.push(.Ship(event)) }
+}
+
+/// Second half, after the pilots.
+pub fn World.act(mut w: World, dt: f64) {
+    for i in 0..w.crafts.len() { work_guns(mut w, i, dt) }
+    for i in 0..w.drones.len() { guide_drone(mut w, i, dt) }
+    for i in 0..w.crafts.len() { if w.crafts[i].tracker is .Some(_) { track(mut w, i) } }
+    fly(mut w, dt)
+    w.travel(dt)
+}
+
+/// Moves everything. The ships' velocities are set by now.
+priv fn World.travel(mut w: World, dt: f64) {
+    for craft in w.crafts {
+        w.space.bodies[craft.body].velocity = if craft.held { math.Vec3.ZERO } else { craft.ship.velocity }
+        w.space.bodies[craft.body].spin = if craft.held { math.Vec3.ZERO } else { craft.ship.spin }
+    }
+    let time = dt.to_f32()
+    for drone in w.drones {
+        if !drone.health.is_alive() { continue }
+        w.space.bodies[drone.body].velocity = drone.velocity.scale(1.0 - DRAG * time)
+        w.space.bodies[drone.body].spin = drone.spin.scale(1.0 - SPIN_DRAG * time)
+    }
+    w.space.step(dt)
+    let told: Vec<flight.Event> = []
+    for craft in mut w.crafts {
+        if craft.held { continue }
+        let body = w.space.bodies[craft.body]
+        craft.ship.position = body.position
+        craft.ship.rotation = body.rotation
+        craft.ship.bounce(body.velocity, body.spin, mut told)
+    }
+    for drone in mut w.drones {
+        if !drone.health.is_alive() { continue }
+        let body = w.space.bodies[drone.body]
+        drone.position = body.position
+        drone.rotation = body.rotation
+        drone.velocity = body.velocity
+        drone.spin = body.spin
+    }
+    for event in told { w.events.push(.Ship(event)) }
+}

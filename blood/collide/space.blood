@@ -16,7 +16,7 @@ pub fn Space.new() -> Space { Space {} }
 
 /// Whom a body belongs to; this package only passes it on.
 @derive(Copy, Eq, Show)
-pub enum Of { Ship(u32), Station(u32), Gate(u32), Rock(u32) }
+pub enum Of { Ship(u32), Drone(u32), Station(u32), Gate(u32), Rock(u32) }
 
 pub struct Body {
     pub of: Of
@@ -70,6 +70,13 @@ pub fn Space.remove(mut s: Space, body: u32) {
     s.bodies[body].gone = true
     s.spheres.remove(body.to_u64())
     s.free.push(body)
+}
+
+/// Removes every body; the solids stay.
+pub fn Space.clear(mut s: Space) {
+    s.bodies.clear()
+    s.spheres = Spheres {}
+    s.free.clear()
 }
 
 /// Puts a body somewhere else.

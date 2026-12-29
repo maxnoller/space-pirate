@@ -1,1 +1,1 @@
-{"allow": ["bool_param_flag"], "lexicon": true}
+{"allow": ["bool_param_flag"], "affine": ["combat.Gun", "combat.Health", "world.NewCraft", "world.Port"], "lexicon": true}
