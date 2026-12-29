@@ -12,8 +12,13 @@ writes the reference data the Blood tests compare with.
 | `data` | tables: ship classes and their stats, wares, station types, factions | `*.tres`, `game_data.gd`, `ship_factory.gd` |
 | `flight` | one ship under its pilot's command | `flight_model.gd`, `ship_controller.gd` |
 | `sim` | the galaxy: ships and orders, economy, trade, war, missions, the company; saved games | `scripts/sim/` |
+| `collide` | solid things: hulls, rays, impacts | Jolt |
+| `shapes` | what `bake` takes from the ship and station models: solid parts, guns, turrets, ports, lamps | `ship_model.gd`, `world_station.gd` |
+| `combat` | weapons, turrets, aiming, hulls and shields | `scripts/combat/` |
+| `world` | the loaded sector: crafts, stations, gates, drones, rounds, target trackers | `scripts/combat/`, `scripts/world/` |
+| `ai` | computer pilots | `scripts/ai/` |
+| `session` | the running game without its picture: who is in the world, docks, damage, jumps, the player, the autopilot | `sector_view.gd`, `player_session.gd`, `player_flight_input.gd` |
 | `parity` | reads the reference files and counts differences; tests only | |
-| `combat`, `ai`, `collide` | *next:* weapons and damage, computer pilots, rays and hulls | `scripts/combat/`, `scripts/ai/` |
 | `engine` | window, renderer, input, sound, assets; built by somebody else | |
 
 Dependencies point one way: `engine` and the game's `main` know the others, none of them knows `engine`.
@@ -56,13 +61,46 @@ ship.step(flight.Command { translation, rotation, boost }, 1.0 / 60.0, mut event
 let view = ship.view(fraction)            // position, rotation, velocity, felt_accel, engine_output
 ```
 
-`step` is `steer` (velocity and spin) and `drift` (position and rotation). With obstacles, contacts are resolved
-between the two and told to the ship with `bounce`. One step does, in Godot's order: thrusters, throttle and felt
+`step` is `steer` (velocity and spin) and `drift` (position and rotation). `world` calls `steer`, moves all bodies
+itself and tells the ship with `bounce` what is left of its speed. One step does, in Godot's order: thrusters, throttle and felt
 acceleration, then the changes the step decided on (travel drive on or off, end of a full stop).
 
 Two things differ from `ShipController`. `Event` does not say why travel ended: whoever calls `stop_travel` knows
 the reason. And a ship turns around `center_of_mass`, which is its origin unless somebody sets it; in Godot it is
 the middle of the collision shapes.
+
+## Running the game
+
+```blood
+let shapes = shapes.Library.open(bytes_of("shapes.bin"))?      // written by `bake`
+let s = session.Session.new(galaxy, shapes)                    // a new or a loaded one
+
+// 60 times a second
+let hands = controls.hands(session.Held { translation, roll, pad, boost, fire, .. }, 1.0 / 60.0)
+s.step(.Some(hands), 1.0 / 60.0)                               // .None while a menu is open
+
+// every frame: draw what `s.world` holds, then act on what happened
+for event in s.world.events { .. }                             // shots, impacts, hits, engines: effects and sound
+for news in s.news { .. }                                      // notices, docked, launched, hurt, died, explosions, jumps
+for event in s.galaxy.events { .. }                            // messages, credits
+s.clear_events()                                               // clears all three
+```
+
+- **Keys** are functions of `Session`: `press_dock`, `toggle_travel`, `toggle_autopilot`, `full_stop`,
+  `toggle_flight_assist`, `cycle_target`, `undock`. In a station the screens talk to `s.galaxy` directly; a new
+  `galaxy.player` or a call of `galaxy.undock` is noticed by the next step.
+- **What is there**: `s.world.crafts` (with `ship.view(fraction)` for the picture, guns, turrets, health, relation),
+  `stations`, `gates`, `drones`, `rounds`. A craft's place in the list changes, its `ship.id` does not. The player's is
+  `s.world.find(s.player.ship)`; it is missing while they are dead. Everybody else in the sector is in `s.contacts`.
+- **`News.SectorEntered`** means that everything in `world` is new, **`Boarded`** that the camera starts anew,
+  **`AutopilotOn`** that whoever keeps the mouse's stick lets go of it (`controls.let_go()`).
+- **`s.cover`** darkens the screen for a jump, a respawn or a change of ships. The change happens when `left` runs out;
+  fade in again afterwards.
+- **Layers**: `world` only knows what is physically there and decides nothing. `ai` commands crafts through `world`.
+  `session` is the only one that tells the galaxy what happened, and hears from it.
+- **A step** goes in the order of the Godot game: ships follow the commands of the step before, the player and the
+  pilots command anew, the galaxy advances, guns fire, rounds fly, everything moves and bumps into each other, and damage
+  is settled.
 
 ## The galaxy
 
@@ -127,10 +165,29 @@ parity/make.sh 20000 build/parity && PARITY_DIR=build/parity blood test --show-o
 | tables of `game_data.gd` | all | identical |
 | 3 galaxies, 12 hours each, 12,000 random commands and reports | 139 times the whole state | identical |
 
-The differences come from sine and arc tangent: Godot takes those of the C library, whose last bit depends on the
+| rays against ships and stations | 3,000 | the same thing is met, at most 2.5 mm apart |
+| impacts of two hulls | 1,109 | 2 only happen in one of them; speeds afterwards differ by a few per cent |
+| a fight with guns, turrets, drones: rounds, hits, kills, targets | 20,000 steps | 7 of 1,550 impacts differ |
+| 10 computer pilots at work, fighting and fleeing: decisions | 1,620,000 | identical |
+| the same: stick, throttle, triggers | 2,000,000 | 1 differs by more than 0.01 |
+
+The differences of the flights come from sine and arc tangent: Godot takes those of the C library, whose last bit depends on the
 machine anyway. Ships are compared as whole flights, without correction: only the pilots' inputs are given.
 Exceptions are the travel drive and the position of ships that turn around another point (4 mm at most); there
 the test takes over Godot's value once a second.
+
+Impacts are the one thing that is not ported but written anew: Jolt spreads them over several steps and contact points.
+A round that grazes a hull may miss it in the other engine; from then on the two fights have nothing to do with each
+other, so both start anew every 300 steps. `session` is not compared number by number. Its tests do what
+`game/tests/test_world.gd` does, and take about as long:
+
+| | Blood | Godot |
+|---|---|---|
+| a freighter flies to a station and docks | 58 s | 59 s |
+| through the gate | 42 s | 41 s |
+| automatic docking | 32 s | 32 s |
+| autopilot: 12 km, a gate, 13 km, docking | 65 s | 65 s |
+| travel drive stops before a station | at 907 m | at 907 m |
 
 For galaxies "the whole state" is everything the simulation keeps, down to the state of the random numbers. Compared
 as well: every answer to a command, every event, and what the screens ask for (prices, best runs, status lines, travel
@@ -154,14 +211,23 @@ The number of cases is simulated hours times 100, 12 hours at most; from 2000 on
 | one tick of the galaxy, 414 ships, on average | 0.8 us | 96 us |
 | the slowest of 6000 ticks | 7.4 us | 738 us |
 | 40 fighting ships, one step of `flight` | 6 us | 202 us |
+| one step of the game, small galaxy, 40 ships around the player, 24 of them fighting | 26 us | 4460 us |
+| the same with 456 ships in the galaxy | 30 us, at worst 48 us | |
 | save, load | 1.1 ms, 3.4 ms | |
 
 ## Order of the port
 
 1. `core`, `parity`, `data`, `flight`: done.
 2. `sim`: done.
-3. `combat` and `ai`: weapons, damage, targeting, aim assist, pilots.
-4. `collide`: rays, sweeps and hulls, as far as the game uses them.
-5. World logic: what `scripts/world/` does without drawing.
+3. `combat`, `ai`, `collide`: done.
+4. `world` and `session`, what `scripts/world/` does without drawing: done, except for the rocks.
+5. Rocks: distance fields that can be dug into and broken, the belts, ore.
+
+## What differs from the Godot game on purpose
+
+- Computer pilots stop shooting at a player who is docked.
+- The autopilot also gives way to the gamepad's stick, and an old destination no longer overrides orders given on the map.
+- The big wheel of the trade hub is there and solid. In Godot its nodes are called `*_Wheel*`, so the importer makes
+  `VehicleWheel3D` of them: it is neither visible nor solid.
 
 Bugs in Blood itself go to `docs/blood-issues.md`, with a small program that shows them.
