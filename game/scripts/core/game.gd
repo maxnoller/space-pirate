@@ -14,8 +14,14 @@ static var loaded_from := 0.0
 
 static func new_game(options: Dictionary = {}) -> void:
 	sim = GalaxySim.new_game(options)
+	sim.difficulty = _sim_difficulty(sim.difficulty)
 	loaded_from = 0.0
 	profile = {difficulty = options.get("difficulty", &"standard"), scenario = options.get("scenario", &"pilot")}
+
+
+## The menu's names for the difficulties, in the words of the simulation.
+static func _sim_difficulty(id: StringName) -> StringName:
+	return {&"relaxed": &"easy", &"standard": &"normal"}.get(id, id)
 
 
 ## Save slots are files user://saves/<slot>.sav. Returns "" or an error text.
@@ -48,6 +54,7 @@ static func load_game(slot: String) -> String:
 	if loaded == null:
 		return "This save is damaged or from another version"
 	sim = loaded
+	sim.difficulty = _sim_difficulty(sim.difficulty)
 	profile = header.get("profile", {}) if header is Dictionary else {}
 	loaded_from = header.get("unix_time", 0.0) if header is Dictionary else 0.0
 	return ""
