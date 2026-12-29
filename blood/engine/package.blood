@@ -5,7 +5,7 @@ Package {
     test_caps: [.Scheduler]
     deps: [Dep { name: "math", source: .Blood }, Dep { name: "image", source: .Blood }]
     ffi: Ffi {
-        symbols: ["SDL_*", "clock_gettime"]
+        symbols: ["SDL_*", "clock_gettime", "getrusage"]
         linux: Link { libs: ["SDL3"] }
     }
 }

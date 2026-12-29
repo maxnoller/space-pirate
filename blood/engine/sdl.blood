@@ -291,6 +291,17 @@ pub const MAILBOX: u32 = 2
 
 @repr(C) @derive(Copy) pub struct Rect { pub x: i32, pub y: i32, pub w: i32, pub h: i32 }
 
+/// `struct rusage` of Linux on 64 bits.
+@repr(C) @derive(Copy) pub struct Usage {
+    pub times: [i64; 4]
+    pub sizes: [i64; 4]
+    pub new_pages: i64
+    pub read_pages: i64
+    pub others: [i64; 6]
+    pub gave_way: i64
+    pub put_off: i64
+}
+
 pub shareable extern service Sdl {
     fn init(flags: u32) -> bool = "SDL_Init"
     fn quit() = "SDL_Quit"
@@ -353,6 +364,10 @@ pub shareable extern service Sdl {
     fn delay_precise(ns: u64) = "SDL_DelayPrecise"
     fn delay(milliseconds: u32) = "SDL_Delay"
     fn clock(id: i32, mut time: TimeSpec) -> i32 = "clock_gettime"
+    fn usage(whom: i32, mut usage: Usage) -> i32 = "getrusage"
+    fn open_file(path: std.ffi.CStr, mode: std.ffi.CStr) -> u64 = "SDL_IOFromFile"
+    fn read_file(file: u64, @ptr mut target: [u8], size: u64) -> u64 = "SDL_ReadIO"
+    fn close_file(file: u64) -> bool = "SDL_CloseIO"
 
     /// Memory outside of Blood, for data a C struct points to: the address of a Blood value is only good
     /// until its last use in Blood.
@@ -392,6 +407,8 @@ pub shareable extern service Sdl {
     fn unmap(device: u64, transfer: u64) = "SDL_UnmapGPUTransferBuffer"
 
     fn acquire_commands(device: u64) -> u64 = "SDL_AcquireGPUCommandBuffer"
+    fn frames_in_flight(device: u64, count: u32) -> bool = "SDL_SetGPUAllowedFramesInFlight"
+    fn wait_swapchain(device: u64, window: u64) -> bool = "SDL_WaitForGPUSwapchain"
     fn acquire_swapchain(commands: u64, window: u64, mut texture: u64, mut w: u32, mut h: u32) -> bool = "SDL_WaitAndAcquireGPUSwapchainTexture"
     fn submit(commands: u64) -> bool = "SDL_SubmitGPUCommandBuffer"
     fn submit_with_fence(commands: u64) -> u64 = "SDL_SubmitGPUCommandBufferAndAcquireFence"

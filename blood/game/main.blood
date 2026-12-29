@@ -405,7 +405,8 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
     let work = engine.thread_time()
     let ready = false
     let told: u64 = 0
-    let watch = Watch { is_on: o.watch, start }
+    let watch = Watch { start }
+    r.laps.is_on = o.watch
     // A script without a window has its own clock and draws only what it is asked for.
     let blind = o.script != "" && !o.show
     // Nobody holds the controls: a menu or a page is open.
@@ -414,11 +415,14 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
         // What went down here is nothing to do with what follows there.
         if aside != (shell.menus.is_open() || shell.is_reading()) { aside = !aside; input.spend() }
         input.openers = shell.menus.actions.openers()
+        r.laps.lap("the rest")
         pacer.wait(if o.demo > 0.0 { 0 } else { shell.frame_limit() })
+        r.laps.lap(PACING)
         window.poll(mut input)
+        r.laps.lap("window and input")
         if input.quit { break }
         let time = engine.now()
-        watch.frame(shell.state(f))
+        watch.frame(mut r.laps, shell.state(f), input.focused)
         // The demo runs on its own clock, so that its pictures are always the same.
         let passed = if o.demo > 0.0 || blind { 1.0 / 30.0 } else { std.f64.min((time - last).to_f64() / 1.0e9, 0.25) }
         let worked = engine.thread_time()
@@ -437,19 +441,20 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
         if o.demo > 0.0 && !ready { engine.sdl.Sdl.delay(2); continue }
         // Behind a menu or the loading screen the helpers go on.
         if shell.flying || o.demo > 0.0 {
+            r.laps.lap("loading")
             if f.new_sector { f.new_sector = false; rocks.clear(mut r) }
             rocks.update(mut r, mut f.session.world, errands, outcomes)
             // Frames of a script that nobody sees still take in what was made.
             if blind { r.finish_shapes()? }
         }
-        watch.mark("loading and rocks")
+        r.laps.lap("rocks")
         let acts: Vec<Act> = []
         if o.demo == 0.0 {
             if blind { shell.draws = false }
             acts = script.play(mut input, shell.menus.u, shell.state(f), if shell.menus.is_loading() { 0.0 } else { passed })
             for act in acts { if act is .Picture(_) { shell.draws = true } }
             if shell.frame(mut f, mut scene, mut rocks, mut noises, mut r, mut window, mut sounds, input, loader, passed.to_f32())? {
-                watch.mark("menu")
+                r.laps.lap("menu")
                 if o.mute { sounds.set_master(0.0) }
                 sounds.send(line)
                 if shell.quits || perform(acts, r, window, shell, mut f)? { break }
@@ -471,7 +476,7 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
             if rocks.waiting > 0 || rocks.is_behind() { engine.sdl.Sdl.delay(1); continue }
         }
         f.step(input, mut shell.menus.actions, captured, reading, passed, if o.demo > 0.0 { .Some(f.act(o.scene, f.time)) } else { .None })
-        watch.mark("steps")
+        r.laps.lap("steps")
         f.hear(mut scene, mut rocks, mut noises, mut sounds)
         let looking = !reading && shell.menus.actions.held(input, FREE_LOOK)
         f.camera.look(looking, if captured { input.motion } else { math.Vec2.ZERO },
@@ -479,19 +484,18 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
         let over = o.demo > 0.0 && f.time + passed >= o.demo
         f.draw(mut r, mut scene, mut rocks, looking, captured || o.demo > 0.0, passed.to_f32())
         if reading { shell.page(mut f, mut r, mut window, input, passed.to_f32()) } else { shell.help_over(mut r, input) }
-        watch.mark("drawing")
+        r.laps.lap("drawing")
         let (firing, full) = f.guns()
         noises.update(mut sounds, firing, full, passed.to_f32())
         f.exhaust.sound(mut sounds, noises.hum, !f.session.player.is_dead)
         sounds.listen(r.view.camera.position, r.view.camera.rotation)
         sounds.send(line)
-        watch.mark("sounds")
+        r.laps.lap("sounds")
         if o.demo == 0.0 && shell.draws || over || o.every { r.end(o.demo > 0.0)?; watch.card(r.timing.card) }
-        watch.mark("handing over")
         if over { break }
         if o.demo == 0.0 {
             shell.fly(mut f, r, mut window, input, parcels, receipts, reading, passed)
-            watch.mark("menu keys and saving")
+            r.laps.lap("menu keys and saving")
             if perform(acts, r, window, shell, mut f)? { break }
         }
     }

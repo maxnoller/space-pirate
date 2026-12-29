@@ -1,0 +1,89 @@
+/// What a thread did with its time, piece by piece: how long a piece took, how much of that the processor worked on
+/// it, and how long it was ready to go on but another program or thread had the processor.
+namespace engine
+
+/// Where a thread's clocks stand, in nanoseconds; the counters since it began.
+@derive(Copy) priv struct Moment { wall: u64 = 0, worked: u64 = 0, held_up: u64 = 0, put_off: i64 = 0, new_pages: i64 = 0, read_pages: i64 = 0 }
+
+/// One piece, in nanoseconds.
+pub struct Lap {
+    pub name: str
+    pub wall: u64
+    pub worked: u64
+    /// Ready to run, but not given a processor.
+    pub held_up: u64
+    /// How often it was taken off the processor for someone else.
+    pub put_off: u64
+    /// Memory pages it touched for the first time.
+    pub new_pages: u64
+    /// Of these, the ones it had to wait for because they had been moved to the disk.
+    pub read_pages: u64
+}
+
+/// The time in which it neither worked nor could have: it waited for the card, the screen, a clock or another thread.
+pub fn Lap.idle(l: Lap) -> u64 { l.wall - std.num.min(l.wall, l.worked + l.held_up) }
+
+pub struct Laps {
+    /// Off costs nothing. On, a lap costs some ten microseconds.
+    pub is_on: bool = false
+    last: Moment = Moment {}
+    pub done: Vec<Lap> = []
+}
+
+/// Nanoseconds this thread had to wait for a processor since it began. 0 where the system does not say.
+priv fn held_up() -> u64 needs { sdl.Sdl } {
+    let file = sdl.Sdl.open_file(c"/proc/thread-self/schedstat", c"r")
+    if file == 0 { return 0 }
+    let text: Vec<u8> = Vec.filled(64, 0u8)
+    let _ = sdl.Sdl.read_file(file, mut text, 64)
+    let _ = sdl.Sdl.close_file(file)
+    second_number(text)
+}
+
+/// "worked waited turns"
+priv fn second_number(text: [u8]) -> u64 {
+    let word: u32 = 0
+    let n: u64 = 0
+    for c in text {
+        if c == 32 { word = word + 1 }
+        else if word == 1 && c >= 48 && c <= 57 { n = n * 10 + (c - 48).to_u64() }
+    }
+    n
+}
+
+priv fn moment() -> Moment needs { sdl.Sdl } {
+    let u = sdl.Usage { times: [0; 4], sizes: [0; 4], new_pages: 0, read_pages: 0, others: [0; 6], gave_way: 0, put_off: 0 }
+    // 1: of this thread only.
+    let _ = sdl.Sdl.usage(1, mut u)
+    let held = held_up()
+    Moment { wall: now(), worked: thread_time(), held_up: held, put_off: u.put_off, new_pages: u.new_pages, read_pages: u.read_pages }
+}
+
+/// Forgets what was; the next lap begins here.
+pub fn Laps.begin(mut l: Laps) needs { sdl.Sdl } {
+    if !l.is_on { return }
+    l.done.clear()
+    l.last = moment()
+}
+
+/// Everything since the last lap was `name`.
+pub fn Laps.lap(mut l: Laps, name: str) needs { sdl.Sdl } {
+    if !l.is_on { return }
+    let m = moment()
+    let b = l.last
+    l.last = m
+    l.done.push(Lap { name: name.clone(), wall: m.wall - b.wall, worked: m.worked - b.worked, held_up: m.held_up - b.held_up,
+        put_off: (m.put_off - b.put_off).to_u64(), new_pages: (m.new_pages - b.new_pages).to_u64(), read_pages: (m.read_pages - b.read_pages).to_u64() })
+}
+
+test "the second number is the time without a processor" {
+    assert second_number(std.bytes.of_str("486240 650350 2\n")) == 650350
+    assert second_number(std.bytes.of_str("")) == 0
+}
+
+test "what is neither work nor queueing is waiting" {
+    let l = Lap { name: "x", wall: 100, worked: 30, held_up: 20, put_off: 0, new_pages: 0, read_pages: 0 }
+    assert l.idle() == 50
+    // The clocks are not read at the same instant.
+    assert Lap { wall: 40, ..l }.idle() == 0
+}
