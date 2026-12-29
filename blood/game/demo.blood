@@ -14,6 +14,24 @@ priv fn Flight.put(mut f: Flight, at: math.Vec3, away: math.Vec3) {
 pub fn Flight.stage(mut f: Flight, scene: str) {
     match scene {
         "range" => { f.session.player.assist = .High; f.put(TRAINING, math.Vec3.new(60.0, 40.0, 420.0)) }
+        // One ship of every class, firing, in the light above the sector.
+        "fleet" => {
+            f.put(math.Vec3.new(0.0, 9000.0, 0.0), math.Vec3.new(250.0, 70.0, 60.0))
+            for k in 0..data.SHIP_CLASSES.len() {
+                let at = math.Vec3.new(90.0 - (k / 4).to_f32() * 130.0, 8975.0 + (k / 4).to_f32() * 30.0, ((k % 4).to_f32() - 1.5) * (70.0 + (k / 4).to_f32() * 45.0))
+                let i = f.session.world.add_craft(world.NewCraft { id: 900_000 + k.to_u32(), class: data.SHIP_CLASSES[k], faction: .RedWake, position: at, rotation: math.Quat.from_rotation_y(1.0) })
+                f.session.world.crafts[i].relation = .Neutral
+                f.session.world.crafts[i].ship.throttle = 0.05
+                f.session.world.crafts[i].fire = true
+            }
+        }
+        // One station of every type.
+        "stations" => {
+            f.put(math.Vec3.new(0.0, 14000.0, 0.0), math.Vec3.new(2300.0, 700.0, 500.0))
+            for k in 0..data.STATION_TYPES.len() {
+                f.session.world.add_station(0, data.STATION_TYPES[k], math.Vec3.new(900.0 - (k / 4).to_f32() * 900.0, 13700.0 + (k / 4).to_f32() * 350.0, ((k % 4).to_f32() - 1.5) * (750.0 + (k / 4).to_f32() * 250.0)))
+            }
+        }
         // Free space above the sector.
         "travel" => f.put(math.Vec3.new(0.0, 9000.0, 0.0), math.Vec3.new(0.0, 0.0, 8000.0))
         "station" | "dock" | "docked" => {
@@ -52,7 +70,7 @@ pub fn Flight.act(mut f: Flight, scene: str, time: f64) -> session.Hands {
             if scene == "docked" && f.session.player.autopilot is .None && f.session.player.docking is .Granted { .. } { f.session.press_dock() }
             session.Hands {}
         }
-        "station" => session.Hands {}
+        "station" | "stations" | "fleet" => session.Hands {}
         "gate" | "jump" => session.Hands { command: flight.Command { translation: math.Vec3.Z, boost: true } }
         "travel" => {
             if first { f.session.toggle_travel() }

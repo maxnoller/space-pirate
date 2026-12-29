@@ -1,7 +1,8 @@
 /// game [--packs DIR] [--sounds DIR] [--shaders DIR] [--mode windowed|borderless|exclusive] [--size W H]
 ///      [--present vsync|mailbox|immediate] [--limit FPS] [--mute]
 ///      [--demo SECONDS OUT.png]   without a window: flies by itself and takes a picture
-///      [--scene NAME]             what the demo shows: range, station, dock, docked, gate, jump, travel, death
+///      [--scene NAME]             what the demo shows: range, station, dock, docked, gate, jump, travel, death,
+///                                fleet, stations
 ///      [--cockpit] [--validate]   the second: Vulkan's validation layer watches
 namespace game
 
