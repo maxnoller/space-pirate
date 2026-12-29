@@ -197,7 +197,8 @@ test "a load from the list is ready to be bought, and its course can be set" {
         // What is on board now is what the market suggests at the next visit to somebody who wants it.
         v.c.open_station(mut v.p.m, load.to)
         v.frames(3)
-        assert v.sees("Dock here to trade.") && !v.sees("Undock")
+        // The course is set, so the way out is offered here, too.
+        assert v.sees("Dock here to trade.") && v.sees("Clear course") && v.sees("Undock")
     }
 }
 

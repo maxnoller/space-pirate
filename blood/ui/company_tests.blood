@@ -133,9 +133,10 @@ test "a new station is compared, placed and founded" {
         assert v.click("Choose a place on the map") && v.c.tab() == .Some(.Company)
         assert v.click("Refinery") && v.sees("Sells Refined Metals") && v.sees("Needs Ore")
         assert v.click("Choose a place on the map") && v.c.tab() == .Some(.Map) && v.c.chart.atlas.placing == .Some(.Refinery)
-        v.c.chart.atlas.show_sector(v.s.galaxy, 0)
-        v.c.chart.atlas.jump()
-        v.frames(2)
+        // The first look at the map goes to the sector, not to a speck.
+        v.frames(90)
+        let a = v.c.chart.atlas.clone()
+        assert a.zoom * a.disc > a.view.h * 0.4 && a.place_at(v.s.galaxy, a.view.middle()) is .Some(p) && p.sector == 0
         let n = v.s.galaxy.stations.len()
         v.click_place(15_000.0, 15_000.0, engine.MOUSE_LEFT)
         assert v.click("Build here") && v.s.galaxy.stations.len() == n + 1
@@ -179,10 +180,18 @@ test "the encyclopedia leads from wares to stations, places and prices" {
         v.c.open_tab(mut v.p.m, .Encyclopedia)
         v.frames(2)
         assert v.click("Ships") && v.click("Mule") && v.sees("Compare with your Marlin") && v.sees("The backbone of every company.")
-        let yard = v.c.book.places[0]
+        let yard = v.c.book.places[0].1
         assert v.click(v.s.galaxy.stations[yard].name.clone()) && v.c.tab() == .Some(.Station) && v.c.station == yard && v.c.part == .Yard
+        // What was looked up is chosen there; the tab leads back to the own dock, and one can leave from here.
+        assert v.c.yard.class == .Some(v.c.book.class)
+        if g_docked(v.s.galaxy) is .Some(home) {
+            assert home == yard || v.sees("Undock") && v.sees("Set course")
+            assert v.click("Station") && v.c.station == home
+        }
     }
 }
+
+priv fn g_docked(g: sim.Galaxy) -> Option<u64> { g.ships[g.player_slot()?].docked }
 
 test "charges are settled where the faction is described" {
     let (font, shapes_file) = provide { std.sys.Host } { (measures()?, library()?) }
@@ -218,6 +227,8 @@ test "keys and gamepad get everywhere in the company, too" {
         assert v.c.office.ship != first
         v.tap(ENTER)
         assert v.c.tab() == .Some(.Map) && v.c.chart.atlas.thing == .Ship(v.c.office.ship)
+        v.frames(60)
+        assert v.c.chart.atlas.zoom * v.c.chart.atlas.disc > v.c.chart.atlas.view.h * 0.4
         // The right shoulder: company, missions, encyclopedia; there is no station to go to.
         v.tap(.Pad(10))
         assert v.c.tab() == .Some(.Company)

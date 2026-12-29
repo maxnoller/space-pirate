@@ -433,7 +433,7 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
                 watch.mark("menu")
                 if o.mute { sounds.set_master(0.0) }
                 sounds.send(line)
-                if shell.quits || perform(acts, r, window, shell, f)? { break }
+                if shell.quits || perform(acts, r, window, shell, mut f)? { break }
                 continue
             }
             if !input.focused || shell.is_reading() { window.capture(false) }
@@ -473,11 +473,12 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
         if o.demo == 0.0 {
             shell.fly(mut f, r, mut window, input, parcels, receipts, reading, passed)
             watch.mark("menu keys and saving")
-            if perform(acts, r, window, shell, f)? { break }
+            if perform(acts, r, window, shell, mut f)? { break }
         }
     }
     watch.report()
     if o.demo == 0.0 { shell.close(mut f, r, receipts) }
+    if script.complaints > 0 { fail engine.GpuError { what: "the script complained ${script.complaints} times" } }
 }
 
 priv fn run(o: Options, start: u64) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { engine.GpuError, std.sys.IoError, image.Error, shapes.Malformed } {

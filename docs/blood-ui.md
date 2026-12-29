@@ -123,7 +123,9 @@ reflections, adaptive vsync, output device.
   screen, no two widgets on top of each other.
 - `game --album DIR [--size W H] [--scale PERCENT] [--only PAGE] [--time]` draws every page to a JPG; `--time` measures instead.
 - `game --script FILE [--data DIR]` plays the whole program without a window from a list of events, see `game/script.blood`. Only the pictures it is asked for
-  are drawn, so a run takes seconds even without a graphics card.
+  are drawn, so a run takes seconds even without a graphics card. It fails when the script looked for something in vain.
+  `game/scripts/new_player.txt` is the first quarter of an hour of a new player, up to a freighter with orders and a founded station;
+  money for those two is a gift (`gift 600000`). Run it after changes that touch several pages: it found what no single test had.
 
 Without a graphics card: `VK_DRIVER_FILES` for lavapipe, SDL 3.4 with `SDL_VIDEO_DRIVER=offscreen` and
 `SDL_AUDIO_DRIVER=dummy`.

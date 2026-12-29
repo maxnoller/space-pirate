@@ -47,7 +47,10 @@ priv fn Screens.station_head(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, head:
     }
     if !c.docked {
         let here = c.course == .Some(c.station)
-        if u.button_as(id("head course"), middle.cut_right(140.0, 10.0), if here { "Clear course" } else { "Set course" }, .Primary, true, .Click) { c.go = .Some(.Course(c.station)) }
+        // Whoever looks at another station from a dock need not go back to leave.
+        let lies = if g.player_slot() is .Some(slot) { g.ships[slot].docked.is_some() } else { false }
+        if lies && u.button_as(id("Undock"), middle.cut_right(130.0, 10.0), "Undock", if here { .Primary } else { .Normal }, true, .Click) { c.go = .Some(.Undock) }
+        if u.button_as(id("head course"), middle.cut_right(140.0, 10.0), if here { "Clear course" } else { "Set course" }, if here && lies { .Normal } else { .Primary }, true, .Click) { c.go = .Some(.Course(c.station)) }
         if u.button_as(id("head map"), middle.cut_right(142.0, 10.0), "Show on map", .Normal, true, .Click) { c.go = .Some(.Show(.Station(c.station))) }
     }
     let s = g.stations[c.station]
