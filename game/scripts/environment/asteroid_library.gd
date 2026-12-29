@@ -74,6 +74,7 @@ var fragment_meshes: Array[ArrayMesh] = []
 var fragment_shapes: Array[ConvexPolygonShape3D] = []
 
 var _variants: Dictionary[Vector2i, Variant3D] = {}
+var _queued: Array[Variant3D] = []
 var _forge: StaticBody3D
 
 
@@ -156,9 +157,22 @@ func get_variant(shape_seed: int, resolution: int, block: int) -> Variant3D:
 		v.shape_seed = shape_seed
 		v.resolution = resolution
 		v.block = block
-		v.task = WorkerThreadPool.add_task(v.bake, true, "Asteroid volume")
 		_variants[key] = v
+		_queued.append(v)
+		_start_bakes()
 	return _variants[key]
+
+
+## Bakes take long, and Jolt runs its steps on the same threads: some always stay free for it.
+func _start_bakes() -> void:
+	var running := 0
+	for v: Variant3D in _variants.values():
+		if v.task >= 0:
+			running += 1
+	while not _queued.is_empty() and running < maxi(OS.get_processor_count() - 3, 1):
+		var v: Variant3D = _queued.pop_front()
+		v.task = WorkerThreadPool.add_task(v.bake, true, "Asteroid volume")
+		running += 1
 
 
 ## Finished bakes, once each, as main thread work.
@@ -169,6 +183,7 @@ func collect_steps() -> Array[Callable]:
 			WorkerThreadPool.wait_for_task_completion(v.task)
 			v.task = -1
 			steps.append_array(v.finish_steps(self))
+	_start_bakes()
 	return steps
 
 
@@ -180,6 +195,7 @@ func is_baking() -> bool:
 
 
 func shutdown() -> void:
+	_queued.clear()
 	for v: Variant3D in _variants.values():
 		if v.task >= 0:
 			WorkerThreadPool.wait_for_task_completion(v.task)

@@ -454,7 +454,8 @@ func _start_job() -> void:
 	_job.noise = _noise
 	_job.block = _block
 	_pending = []
-	_job_task = WorkerThreadPool.add_task(_job.run, true, "Asteroid dig")
+	# Low priority jobs never fill the pool, so the physics step does not wait behind them.
+	_job_task = WorkerThreadPool.add_task(_job.run, false, "Asteroid dig")
 
 
 func _queue_commit() -> void:
@@ -601,7 +602,7 @@ func _begin_split() -> void:
 		job.refine = 2 if cells < 21.0 else 1
 		job.min_volume = pow(MIN_RADIUS / rock_scale, 3.0) * 4.19
 		_split_jobs.append(job)
-		_split_tasks.append(WorkerThreadPool.add_task(job.run, true, "Asteroid split"))
+		_split_tasks.append(WorkerThreadPool.add_task(job.run, false, "Asteroid split"))
 
 
 func _update_split(delta: float) -> void:
