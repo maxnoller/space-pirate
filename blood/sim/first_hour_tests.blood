@@ -1,0 +1,181 @@
+/// The income numbers of `docs/game-design.md`, after `game/tests/test_sim_first_hour.gd`: what a company freighter
+/// earns, and how long a newcomer who trades, runs errands and fights a few pirates needs for their first 100,000 Cr.
+/// Whoever changes prices, rewards or ships sees here what that does to the game.
+namespace sim
+
+test "a freighter with a pilot earns its keep" {
+    let g = Galaxy.new(NewGame { seed: 5 })
+    for _ in 0..360 { g.advance(10.0) }
+    let fleet: Vec<u32> = []
+    for _ in 0..4 {
+        let ship = company_ship(mut g, .Mule, station_of(g, .Shipyard, .None))
+        g.set_orders(g.ships[ship].id, [.AutoTrade(Route { max_jumps: 3 })])?
+        fleet.push(g.ships[ship].id)
+    }
+    g.credits = 3_000_000
+    // What a ship has earned until it is lost counts, too.
+    let earned: Vec<i64> = Vec.filled(fleet.len(), 0)
+    let runs: Vec<i64> = Vec.filled(fleet.len(), 0)
+    for _ in 0..1080 {
+        g.advance(10.0)
+        for i in 0..fleet.len() {
+            let .Some(ship) = g.slot(fleet[i]) else { continue }
+            earned[i] = g.ships[ship].profit
+            runs[i] = g.ships[ship].trips
+        }
+    }
+    let profit: i64 = 0
+    let trips: i64 = 0
+    for i in 0..fleet.len() {
+        profit += earned[i]
+        trips += runs[i]
+    }
+    let hours = 3.0 * fleet.len().to_f64()
+    let per_hour = profit.to_f64() / hours
+    let per_trip = profit.to_f64() / trips.to_f64()
+    let minutes = 60.0 * hours / trips.to_f64()
+    provide { std.sys.Host } { std.sys.Stdio.eprintln("sim: a Mule earns $per_hour Cr per hour, $per_trip Cr in a round trip of $minutes min") }
+    assert per_hour > 35_000.0 && per_hour < 120_000.0
+    assert per_trip > 2500.0 && per_trip < 8000.0
+    assert minutes > 2.8 && minutes < 8.0
+}
+
+test "a newcomer has 100,000 Cr after about an hour" {
+    let minutes: Vec<f64> = []
+    for seed in [1i64, 2, 3] {
+        let g = Galaxy.new(NewGame { seed })
+        play_newcomer(mut g)
+        minutes.push(g.time / 60.0)
+        let net = g.ledger_totals(10_800.0).net
+        provide { std.sys.Host } {
+            let by = "trade ${net[Category.Trade.tag()]}, missions ${net[Category.Missions.tag()]}, bounties ${net[Category.Bounties.tag()]}"
+            std.sys.Stdio.eprintln("sim: a newcomer, seed $seed: ${g.time / 60.0} min, $by Cr")
+        }
+    }
+    minutes.sort_by { (a, b) -> Ordering => if a < b { .Less } else { .Greater } }
+    assert minutes[0] > 25.0 && minutes[1] > 35.0 && minutes[2] < 90.0
+}
+
+/// Seconds a player needs for one pirate, once there.
+priv const FIGHT_TIME: f64 = 75.0
+/// Seconds in the menus of a station.
+priv const MENU_TIME: f64 = 40.0
+
+/// Plays until there are 100,000 Cr more, for three hours at most.
+priv fn play_newcomer(mut g: Galaxy) {
+    let goal = g.credits + 100_000
+    while g.credits < goal && g.time < 10_800.0 {
+        g.advance(1.0)
+        for id in [m.id for m in g.missions if m.state == .Offered && (m.kind == .Courier || m.kind == .Deliver || m.kind == .Bounty)] {
+            if count_jobs(g) < 2 { g.accept_mission(id) catch { Refused { .. } => {} } }
+        }
+        let .Some(id) = next_job(g) else {
+            trade_best(mut g)
+            continue
+        }
+        if g.missions.any({ m => m.id == id && m.kind == .Deliver }) {
+            deliver(mut g, id)
+        } else if g.mission_target(id) is .Some(target) {
+            if target.ship is .Some(ship) { hunt_down(mut g, ship) } else if target.station is .Some(station) { visit(mut g, station) }
+        }
+    }
+}
+
+priv fn count_jobs(g: Galaxy) -> u64 { g.missions.count({ m => m.state == .Active && !(m.kind is .Story(_)) }) }
+
+/// The opening's missions first, as far as this pilot does them.
+priv fn next_job(g: Galaxy) -> Option<u32> {
+    for m in g.missions { if m.state == .Active && (m.kind == .Story(.Dock) || m.kind == .Story(.Fight)) { return .Some(m.id) } }
+    for m in g.missions { if m.state == .Active && !(m.kind is .Story(_)) { return .Some(m.id) } }
+    .None
+}
+
+/// Lets time pass until `done`. This pilot is careful: whoever shoots at them is outrun.
+priv fn wait(mut g: Galaxy, limit: f64, done: Galaxy -> bool) {
+    let end = g.time + limit
+    while g.time < end {
+        g.advance(1.0)
+        if g.player_slot() is .Some(ship) {
+            g.ships[ship].hull = 1.0
+            g.ships[ship].shield = 1.0
+        }
+        if done(g) { return }
+    }
+}
+
+/// Flies there on autopilot and spends some time in the menus.
+priv fn visit(mut g: Galaxy, station: u64) {
+    if docked_at(g) == .Some(station) { return }
+    order_player(mut g, [.Dock { station }])
+    wait(mut g, 900.0, { now => docked_at(now) == .Some(station) || player_is_idle(now) })
+    order_player(mut g, [])
+    wait(mut g, MENU_TIME, { _ => false })
+}
+
+priv fn docked_at(g: Galaxy) -> Option<u64> { if g.player_slot() is .Some(ship) { g.ships[ship].docked } else { .None } }
+priv fn player_is_idle(g: Galaxy) -> bool { if g.player_slot() is .Some(ship) { g.ships[ship].orders.is_empty() } else { true } }
+priv fn order_player(mut g: Galaxy, move orders: Vec<Order>) { g.set_orders(g.player, orders) catch { Refused { .. } => {} } }
+
+priv fn buys(mut g: Galaxy, ware: data.Ware, amount: i64) -> bool {
+    g.buy(g.player, ware, amount) catch { Refused { .. } => { return false } }
+    true
+}
+
+/// Sells all of a ware, or throws it away.
+priv fn unload(mut g: Galaxy, ware: data.Ware) {
+    let .Some(ship) = g.player_slot() else { return }
+    let units = g.ships[ship].units(ware)
+    if g.ships[ship].docked is .None || units == 0 { return }
+    g.sell(g.player, ware, units) catch { Refused { .. } => { g.jettison(g.player, ware, units) catch { Refused { .. } => {} } } }
+}
+
+priv fn trade_best(mut g: Galaxy) {
+    let runs = g.best_trades(g.player_slot() ?? 0, RunSearch { limit: 1 })
+    if runs.is_empty() {
+        g.advance(20.0)
+        return
+    }
+    let run = runs[0]
+    visit(mut g, run.from)
+    if buys(mut g, run.ware, std.num.min(run.amount, g.stations[run.from].units(run.ware))) {
+        visit(mut g, run.to)
+        unload(mut g, run.ware)
+    }
+}
+
+/// Where the player can get that many units: from anybody they know, or where trading them would pay.
+priv fn source_of(g: Galaxy, ware: data.Ware, units: i64, except: u64) -> Option<u64> {
+    for seller in g.tables.sellers[ware.tag()] {
+        let station = g.stations[seller.station]
+        if !g.sectors[station.sector].known || g.is_hostile(.Player, station.owner) { continue }
+        if station.units(ware) >= units && seller.station != except { return .Some(seller.station) }
+    }
+    let runs = g.best_trades(g.player_slot() ?? 0, RunSearch { ware: .Some(ware), max_jumps: 6, limit: 60 })
+    if runs.is_empty() { .None } else { .Some(runs[0].from) }
+}
+
+priv fn deliver(mut g: Galaxy, id: u32) {
+    let .Some(i) = mission_index(g, id) else { return }
+    let (ware, units, station) = (g.missions[i].ware ?? .Food, g.missions[i].goal.to_i64(), g.missions[i].station ?? 0)
+    if source_of(g, ware, units, station) is .Some(source) {
+        visit(mut g, source)
+        if buys(mut g, ware, units) {
+            visit(mut g, station)
+            unload(mut g, ware)
+        }
+    }
+    // It is done if the goods were what the client wanted.
+    g.abandon_mission(id) catch { Refused { .. } => {} }
+}
+
+priv fn hunt_down(mut g: Galaxy, prey: u32) {
+    let .Some(ship) = g.slot(prey) else { return }
+    order_player(mut g, [.Move { sector: g.ships[ship].sector, position: g.ships[ship].position }])
+    wait(mut g, 200.0, { now => player_is_idle(now) })
+    order_player(mut g, [])
+    let .Some(ship) = g.slot(prey) else { return }
+    let .Some(own) = g.player_slot() else { return }
+    if g.ships[ship].sector != g.ships[own].sector || g.ships[ship].docked is .Some(_) { return }
+    wait(mut g, FIGHT_TIME, { _ => false })
+    g.report_destroyed(prey, .Some(g.player))
+}

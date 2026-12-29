@@ -243,6 +243,9 @@ other, so both start anew every 300 steps. `session` is not compared number by n
 
 (Where rounds go and how lumpy holes are is up to chance.)
 
+`sim/first_hour_tests.blood` guards the balance: a scripted newcomer has 100,000 Cr after 32, 47 and 52 minutes with seeds 1 to 3,
+and a Mule with a pilot earns 46,564 Cr per hour. Both are to the credit what Godot's `test_sim_first_hour.gd` gives.
+
 For galaxies "the whole state" is everything the simulation keeps, down to the state of the random numbers. Compared
 as well: every answer to a command, every event, and what the screens ask for (prices, best runs, status lines, travel
 times, accounts). Events and screens came later and are checked over 3 galaxies for 2 hours each, in the repository's
