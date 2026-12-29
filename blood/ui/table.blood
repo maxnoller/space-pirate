@@ -1,0 +1,355 @@
+/// Rows and columns, sorted by a click on a title. Only rows in view are asked for, so hundreds cost no more than
+/// twenty.
+///
+/// The table keeps an order of keys; what a row says stays with the caller:
+///
+///     if t.wants_rows(u, 0.5) {
+///         for s in ships { t.add(s.id.to_u64(), match t.by { 0 => .Text(s.name.clone()), _ => .Number(s.worth) }) }
+///         t.arrange()
+///     }
+///     let (from, to) = u.begin_table(mut t, box)
+///     for i in from..to {
+///         if u.row(mut t, i) is .Some(key) { u.cell(t, 0, Cell { text: ..., ..Cell {} }); ... }
+///     }
+///     let did = u.end_table(mut t)
+///
+/// For keys and gamepad the whole table is one stop: up and down choose a row and leave at the ends, the titles are
+/// stops of their own.
+namespace ui
+
+pub struct Column {
+    pub title: str
+    /// Never narrower than its title.
+    pub width: f32
+    /// Its share of the room that is left over.
+    pub grows: f32 = 0.0
+    /// Numbers: aligned right, and first sorted from the top.
+    pub number: bool = false
+    pub tip: str = ""
+    pub sorts: bool = true
+    /// Left out when there is little room, the highest first; 0 stays.
+    pub spare: u32 = 0
+}
+
+/// What a column is sorted by.
+pub enum Order { Text(str), Number(f64) }
+
+pub struct Cell {
+    pub text: str = ""
+    pub color: engine.Color = TEXT
+    /// A thin bar below the text, 0..1.
+    pub bar: Option<f32> = .None
+    /// A dot before the text.
+    pub dot: Option<engine.Color> = .None
+}
+
+/// `key` 0: a title inside the table; sorting stays between them.
+struct Line { key: u64, order: Order, title: str }
+
+pub struct Table {
+    pub id: u64
+    pub columns: Vec<Column>
+    /// The column it is sorted by.
+    pub by: u64 = 0
+    pub descending: bool = false
+    /// The key of the selected row; 0: none.
+    pub selected: u64 = 0
+    /// Shown instead of rows.
+    pub empty: str = "Nothing here yet."
+    /// The rows are dim, for instance because they are out of reach.
+    pub dim: bool = false
+
+    lines: Vec<Line> = []
+    stale: bool = true
+    age: f32 = 0.0
+    /// Left edge and width of the columns; 0: left out.
+    spans: Vec<(f32, f32)> = []
+    area: Area = Area { id: 0, body: Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, view: Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, clip: Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, outer: 0 }
+    line: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    focused: bool = false
+    did: Did = Did {}
+    /// For double clicks.
+    last_key: u64 = 0
+    last_time: f64 = -1.0
+}
+
+/// What the player did in this frame.
+@derive(Copy, Eq, Show) pub struct Did {
+    /// Another row is selected.
+    pub chose: bool = false
+    /// Double click, Enter or A on the selected row.
+    pub opened: bool = false
+    /// Right click on the selected row.
+    pub asked: bool = false
+}
+
+pub const TABLE_ROW: f32 = 30.0
+priv const TABLE_HEAD: f32 = 32.0
+priv const CELL_PAD: f32 = 10.0
+priv const CELL_TEXT: f32 = 16.0
+priv const DOUBLE_CLICK: f64 = 0.4
+
+pub fn Table.new(name: str, move columns: Vec<Column>) -> Table { Table { id: id(name), columns: move columns } }
+
+/// Time to call `add` for every row and then `arrange`: after sorting by another column, after `refresh`, and every
+/// `seconds`. Clears the old rows.
+pub fn Table.wants_rows(mut t: Table, u: Ui, seconds: f32) -> bool {
+    t.age += u.dt
+    if !t.stale && t.age < seconds { return false }
+    t.stale = false
+    t.age = 0.0
+    t.lines.clear()
+    true
+}
+
+/// The rows are out of date.
+pub fn Table.refresh(mut t: Table) { t.stale = true }
+
+/// `key` is not 0. `order` belongs to the column `by`.
+pub fn Table.add(mut t: Table, key: u64, move order: Order) { t.lines.push(Line { key, order: move order, title: "" }) }
+
+/// The rows that follow belong together under this title.
+pub fn Table.add_title(mut t: Table, title: str) { t.lines.push(Line { key: 0, order: .Number(0.0), title: title.clone() }) }
+
+pub fn Table.len(t: Table) -> u64 { let n: u64 = 0; for l in t.lines { if l.key != 0 { n += 1 } }; n }
+pub fn Table.has(t: Table, key: u64) -> bool { t.place(key).is_some() }
+/// The keys from top to bottom.
+pub fn Table.keys(t: Table) -> Vec<u64> { let out: Vec<u64> = []; for l in t.lines { if l.key != 0 { out.push(l.key) } }; out }
+
+fn Table.place(t: Table, key: u64) -> Option<u64> {
+    if key == 0 { return .None }
+    for i in 0..t.lines.len() { if t.lines[i].key == key { return .Some(i) } }
+    .None
+}
+
+fn Order.compare(a: Order, b: Order) -> std.Ordering {
+    match a {
+        .Text(x) => match b { .Text(y) => x.cmp(y), .Number(_) => .Greater }
+        .Number(x) => match b { .Number(y) => if x < y { .Less } else if x > y { .Greater } else { .Equal }, .Text(_) => .Less }
+    }
+}
+
+priv fn Table.compare(t: Table, x: u64, y: u64) -> std.Ordering {
+    let by = t.lines[x].order.compare(t.lines[y].order)
+    if by == .Equal { return x.cmp(y) }
+    if t.descending { by.reverse() } else { by }
+}
+
+/// Sorts the rows between the titles. Equal ones keep the order in which they were added.
+pub fn Table.arrange(mut t: Table) {
+    let groups: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    for i in 0..t.lines.len() + 1 {
+        if i < t.lines.len() && t.lines[i].key != 0 { continue }
+        if i > from + 1 { groups.push((from, i)) }
+        from = i + 1
+    }
+    if groups.is_empty() { return }
+    let order: Vec<u64> = [i for i in 0..t.lines.len()]
+    for (a, b) in groups {
+        let part = order.slice(a, b).clone()
+        part.sort_by(|x: u64, y: u64| -> std.Ordering { t.compare(x, y) })
+        for i in a..b { order[i] = part[i - a] }
+    }
+    let old: Vec<Option<Line>> = []
+    for l in move std.mem.take(mut t.lines) { old.push(.Some(move l)) }
+    for i in order { if std.mem.replace(mut old[i], .None) is .Some(l) { t.lines.push(move l) } }
+}
+
+/// Widths for this much room: spare columns go first, then all shrink.
+fn Table.fit(mut t: Table, u: Ui, w: f32) {
+    let least: Vec<f32> = []
+    for c in t.columns { least.push(std.f32.max(c.width, u.width(c.title, SMALL) + CELL_PAD * 2.0 + 12.0)) }
+    let gone: u32 = std.u32.MAX
+    let need: f32 = 0.0
+    loop {
+        need = 0.0
+        let next: u32 = 0
+        for i in 0..least.len() {
+            let spare = t.columns[i].spare
+            if spare >= gone { continue }
+            need += least[i]
+            next = std.num.max(next, spare)
+        }
+        if need <= w || next == 0 { break }
+        gone = next
+    }
+    let shares: f32 = 0.0
+    for c in t.columns { if c.spare < gone { shares += c.grows } }
+    t.spans.clear()
+    let x: f32 = 0.0
+    for i in 0..least.len() {
+        if t.columns[i].spare >= gone { t.spans.push((x, 0.0)); continue }
+        let wide = if need > w { least[i] * w / need } else if shares > 0.0 { least[i] + (w - need) * t.columns[i].grows / shares } else { least[i] }
+        t.spans.push((x, wide))
+        x += wide
+    }
+}
+
+/// Draws the titles and lets the player choose a row. Returns the rows to go through, the second one no more.
+pub fn Ui.begin_table(mut u: Ui, mut t: Table, box: Rect) -> (u64, u64) {
+    let rest = box
+    let head = rest.cut_top(TABLE_HEAD, 0.0)
+    t.did = Did {}
+    t.fit(u, box.w - BAR)
+    u.table_heads(mut t, head)
+
+    let body = Rect { w: rest.w - BAR, ..rest }
+    t.area = u.begin_scroll(nth(t.id, 1), rest)
+    let touch = u.touch(t.id, body, !t.lines.is_empty())
+    u.table = t.id
+    t.focused = touch.focused && !u.by_pointer
+    if t.focused { u.walk(mut t) }
+    if touch.clicked && !u.by_pointer && t.place(t.selected).is_some() { t.did.opened = true }
+    if t.lines.is_empty() { let _ = u.paragraph(body.x + CELL_PAD, body.y + 16.0, body.w - CELL_PAD * 2.0, t.empty, CELL_TEXT, TEXT_DIM) }
+    let top = ((t.area.view.y - t.area.body.y) / TABLE_ROW).max(0.0).to_u64()
+    let end = std.num.min(t.lines.len(), top + (rest.h / TABLE_ROW).to_u64() + 2)
+    (std.num.min(top, end), end)
+}
+
+priv fn Ui.table_heads(mut u: Ui, mut t: Table, head: Rect) {
+    u.fill(head, engine.Color { r: 0.055, g: 0.069, b: 0.083 }, 0.0)
+    for i in 0..t.columns.len() {
+        let (x, w) = t.spans[i]
+        if w <= 0.0 { continue }
+        let box = Rect.new(head.x + x, head.y, w, head.h)
+        let one = nth(t.id, 100 + i)
+        let touch = u.touch(one, box, t.columns[i].sorts)
+        let sorted = t.by == i && t.columns[i].sorts
+        if touch.clicked {
+            // Numbers are most interesting from the top, names from A.
+            t.descending = if sorted { !t.descending } else { t.columns[i].number }
+            t.by = i
+            t.stale = true
+            u.play(.Click)
+        }
+        let c = t.columns[i]
+        u.note(.Tab, c.title, box, one, c.sorts, false)
+        let over = u.is_over(box)
+        if touch.over { u.fill(box, FILL, 0.0) }
+        let text = box.inset(CELL_PAD, 0.0)
+        let ink = if sorted || touch.over || t.focused && touch.focused { TEXT } else { TEXT_DIM }
+        if sorted {
+            // The arrow stands where the text ends.
+            let wide = std.f32.min(u.width(c.title, SMALL), text.w - 12.0)
+            let at = if c.number { text.right() - 4.0 } else { text.x + wide + 9.0 }
+            let (y, k) = (box.middle().y, if t.descending { -1.0f32 } else { 1.0 })
+            u.triangle(math.Vec2.new(at - 4.0, y + 2.5 * k), math.Vec2.new(at + 4.0, y + 2.5 * k), math.Vec2.new(at, y - 3.0 * k), ACCENT)
+            u.label(Rect { w: text.w - 12.0, ..text }, c.title, SMALL, ink, if c.number { .Right } else { .Left })
+        } else { u.label(text, c.title, SMALL, ink, if c.number { .Right } else { .Left }) }
+        if touch.focused && !u.by_pointer { u.outline(box.inset(1.0, 1.0), ACCENT, 2.0, CORNER) }
+        u.explain(one, box, over, c.tip)
+    }
+    u.rule(head.x, head.bottom() - 1.0, head.w, LINE)
+}
+
+/// Keys and gamepad choose another row.
+priv fn Ui.walk(mut u: Ui, mut t: Table) {
+    let now = t.place(t.selected)
+    let page = std.num.max((t.area.view.h / TABLE_ROW).to_i64() - 1, 1)
+    // Nothing selected yet: whatever is pressed, it begins at the top.
+    let from = if now is .Some(i) { i.to_i64() } else { -1i64 }
+    let nav = u.nav
+    let far = t.lines.len().to_i64()
+    let step: i64 = match nav { .Up => -1, .Down => 1, .PageBefore => -page, .PageNext => page, .First => -far, .Last => far, _ => 0 }
+    if u.on_pad && (nav == .PageBefore || nav == .PageNext) { return }
+    if step == 0 {
+        if now is .None && t.selected == 0 { t.choose(mut u, t.beyond(-1, 1)) }
+        return
+    }
+    let last = t.lines.len().to_i64() - 1
+    let next = t.beyond(std.num.clamp(from + step, 0, last), if step < 0 { -1 } else { 1 })
+    if next is .Some(i) && i.to_i64() == from {
+        // At the end one step more leaves the table; a page more stays.
+        if nav != .Up && nav != .Down { let _ = u.take(nav) }
+        return
+    }
+    if next.is_none() { return }
+    let _ = u.take(nav)
+    t.choose(mut u, next)
+    u.play(.Hover)
+}
+
+/// The next row from here on that is no title; at the end the last one before.
+priv fn Table.beyond(t: Table, from: i64, step: i64) -> Option<u64> {
+    let n = t.lines.len().to_i64()
+    for way in [step, -step] {
+        let i = std.num.max(from, 0)
+        while i >= 0 && i < n {
+            if t.lines[i.to_u64()].key != 0 { return .Some(i.to_u64()) }
+            i += way
+        }
+    }
+    .None
+}
+
+priv fn Table.choose(mut t: Table, mut u: Ui, place: Option<u64>) {
+    let .Some(i) = place else { return }
+    let key = t.lines[i].key
+    if key != t.selected { t.did.chose = true }
+    t.selected = key
+    u.reveal(Stop { id: t.id, box: Rect.new(t.area.body.x, t.area.body.y + TABLE_ROW * i.to_f32(), t.area.body.w, TABLE_ROW), area: t.area.id, seen: true, wanted: false })
+}
+
+/// Selects a row and scrolls to it.
+pub fn Ui.select(mut u: Ui, mut t: Table, key: u64) {
+    let place = t.place(key)
+    if place.is_some() { t.choose(mut u, place) } else { t.selected = key }
+}
+
+/// Begins a row: returns its key, or nothing for a title.
+pub fn Ui.row(mut u: Ui, mut t: Table, i: u64) -> Option<u64> {
+    let box = Rect.new(t.area.body.x, t.area.body.y + TABLE_ROW * i.to_f32(), t.area.body.w, TABLE_ROW)
+    t.line = box
+    let key = t.lines[i].key
+    if key == 0 {
+        u.label(Rect { y: box.y + 2.0, ..box.inset(CELL_PAD, 0.0) }, t.lines[i].title, SMALL, TEXT_DIM, .Left)
+        u.rule(box.x, box.bottom() - 1.0, box.w, LINE)
+        return .None
+    }
+    let over = u.is_over(box)
+    if over && (u.press || u.press_right) {
+        let twice = u.press && t.last_key == key && u.time - t.last_time < DOUBLE_CLICK
+        t.last_key = if twice || !u.press { 0 } else { key }
+        t.last_time = u.time
+        t.did.opened = twice
+        t.did.asked = u.press_right
+        if key != t.selected { t.did.chose = true; t.selected = key; u.play(.Click) }
+    }
+    if key == t.selected {
+        u.fill(box, faded(FILL_HOVER, 0.13), 0.0)
+        u.fill(Rect { w: 3.0, ..box }, NEEDLE, 0.0)
+        if t.focused { u.outline(box.inset(1.0, 1.0), ACCENT, 2.0, CORNER) }
+    } else if over { u.fill(box, faded(FILL_HOVER, 0.07), 0.0) }
+    u.rule(box.x, box.bottom() - 1.0, box.w, faded(LINE, 0.06))
+    .Some(key)
+}
+
+/// Where the column of the current row is, to draw something of one's own.
+pub fn Table.cell_box(t: Table, column: u64) -> Rect {
+    let (x, w) = t.spans[column]
+    Rect.new(t.line.x + x + CELL_PAD, t.line.y, (w - CELL_PAD * 2.0).max(0.0), t.line.h)
+}
+
+/// The column has room at the moment: no need to make a text for it otherwise.
+pub fn Table.shows(t: Table, column: u64) -> bool { t.spans[column].1 > 0.0 }
+
+pub fn Ui.cell(mut u: Ui, t: Table, column: u64, c: Cell) {
+    if !t.shows(column) { return }
+    let box = t.cell_box(column)
+    let k: f32 = if t.dim { 0.5 } else { 1.0 }
+    if c.bar is .Some(share) {
+        u.fill(Rect.new(box.x, box.bottom() - 5.0, box.w, 2.0), faded(WHITE, 0.10), 0.0)
+        u.fill(Rect.new(box.x, box.bottom() - 5.0, box.w * std.f32.clamp(share, 0.0, 1.0), 2.0), faded(ACCENT, 0.75 * k), 0.0)
+    }
+    if c.dot is .Some(color) {
+        u.fill(Rect.new(box.x, box.middle().y - 4.0, 8.0, 8.0), dimmed(color, k), 4.0)
+        let _ = box.cut_left(15.0, 0.0)
+    }
+    u.label(box, c.text, CELL_TEXT, dimmed(c.color, k), if t.columns[column].number { .Right } else { .Left })
+}
+
+pub fn Ui.end_table(mut u: Ui, mut t: Table) -> Did {
+    u.end_scroll(t.area, t.area.body.y + TABLE_ROW * t.lines.len().to_f32())
+    t.did
+}

@@ -113,6 +113,7 @@ pub fn Ui.tabs(mut u: Ui, base: u64, bar: Rect, names: [str], mut current: u64) 
         x = box.right() + 4.0
     }
     u.rule(bar.x, bar.bottom(), bar.w, LINE)
+    if !u.on_pad && u.table != 0 && u.focused() == u.table { return current != before }
     if u.take(.PageNext) { current = (current + 1) % names.len(); u.play(.Click) }
     if u.take(.PageBefore) { current = (current + names.len() - 1) % names.len(); u.play(.Click) }
     if current != before && !u.by_pointer { u.set_focus(nth(base, current)) }

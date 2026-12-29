@@ -111,6 +111,8 @@ pub struct Ui {
     scrolls: Vec<Scroll> = []
     wheel_area: u64 = 0
     grab: f32 = 0.0
+    /// The last table. While it has the focus, the page keys of the keyboard are its own and not the tabs'.
+    table: u64 = 0
 
     popup: Popup = Popup {}
     tip: Tip = Tip {}
