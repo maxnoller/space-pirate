@@ -92,6 +92,10 @@ pub struct Flight {
     dock_lamp: Option<(math.DVec3, f32)> = .None
     /// Since somebody last took it.
     shock: Option<Shock> = .None
+    /// What a player who is reading a page of the game should know of; `true` if it is no reason to worry.
+    reports: Vec<(str, bool)> = []
+    /// The station the ship has just come into.
+    landed: Option<u64> = .None
     /// Where a demo looks from.
     staged: Option<Shot> = .None
     time: f64 = 0.0
@@ -153,9 +157,11 @@ pub fn Flight.keys(mut f: Flight, i: engine.Input, a: engine.Actions) {
     if a.pressed(i, ZOOM_OUT) { f.camera.zoom_by(1.12) }
 }
 
-/// Steps the simulation by `passed` seconds. `scripted`: the demo's hands instead of the player's.
-pub fn Flight.step(mut f: Flight, i: engine.Input, mut a: engine.Actions, captured: bool, passed: f64, scripted: Option<session.Hands>) {
+/// Steps the simulation by `passed` seconds. `scripted`: the demo's hands instead of the player's. While the player
+/// is `reading`, nobody has the controls, but the autopilot goes on.
+pub fn Flight.step(mut f: Flight, i: engine.Input, mut a: engine.Actions, captured: bool, reading: bool, passed: f64, scripted: Option<session.Hands>) {
     for _ in 0u32..f.steps.advance(passed) {
+        if reading { f.session.step(.None, engine.STEP); continue }
         if f.session.world.find(f.session.player.ship) is .Some(k) { if f.session.world.crafts[k].ship.boost_locked { a.release(BOOST) } }
         let hands = f.controls.hands(held_keys(i, a, captured), engine.STEP)
         if scripted is .Some(h) { hands = h }
@@ -201,11 +207,12 @@ pub fn Flight.hear(mut f: Flight, mut scene: Scene, mut rocks: Rocks, mut n: Noi
             }
             .Boarded => { f.sit_down(); f.controls.let_go() }
             .AutopilotOn => f.controls.let_go()
-            .Docked(_) => f.controls.let_go()
+            .Docked(station) => { f.landed = .Some(station); f.controls.let_go() }
             .Launched => {}
             .Hurt { from, share, on_shield } => {
                 f.camera.jolt(std.f32.clamp((share * 6.0).to_f32(), 0.05, 0.5))
                 f.hud.hurt(from, f.seen.position, f.camera.last, on_shield)
+                f.reports.push(("Your ship is under fire.", false))
             }
             .Died { killer } => {
                 f.hud.die(killer)
@@ -218,7 +225,10 @@ pub fn Flight.hear(mut f: Flight, mut scene: Scene, mut rocks: Rocks, mut n: Noi
             .Jumped { position, velocity, size, .. } => f.effects.flare(position, velocity, math.Vec3.new(0.4, 0.7, 1.0).scale(3.0), size.to_f32(), 0.45)
         }
     }
-    for e in f.session.galaxy.events { f.hud.log(e) }
+    for e in f.session.galaxy.events {
+        f.hud.log(e)
+        if e is .Message { text, .. } { f.reports.push((text.clone(), true)) }
+    }
     f.session.clear_events()
 }
 
@@ -402,7 +412,7 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
         let acts: Vec<Act> = []
         if o.demo == 0.0 {
             if o.script != "" { shell.draws = false }
-            acts = script.play(mut input, shell.menus.u, if shell.menus.is_loading() { 0.0 } else { passed })
+            acts = script.play(mut input, shell.menus.u, shell.state(f), if shell.menus.is_loading() { 0.0 } else { passed })
             for act in acts { if act is .Picture(_) { shell.draws = true } }
             if shell.frame(mut f, mut scene, mut rocks, mut noises, mut r, mut window, mut sounds, input, loader, passed.to_f32())? {
                 if o.mute { sounds.set_master(0.0) }
@@ -410,27 +420,29 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
                 if shell.quits || perform(acts, r, shell, f)? { break }
                 continue
             }
-            if !input.focused { window.capture(false) }
+            if !input.focused || shell.is_reading() { window.capture(false) }
             else if !window.captured && input.typed(.Mouse(engine.MOUSE_LEFT)) { window.capture(true); f.controls.let_go() }
         }
         let captured = window.captured
+        let reading = shell.is_reading()
         shell.menus.actions.update(input)
         if captured && !shell.menus.actions.held(input, FREE_LOOK) { f.controls.move_mouse(input.motion, (r.height().to_f32() * f.hud.circle).to_f64()) }
 
-        if !(f.session.player.docking is .None) { f.hud.dock_key = shell.menus.actions.prompt(DOCK, input).upper() }
-        f.keys(input, shell.menus.actions)
+        if !(f.session.player.docking is .None) { f.hud.dock_key = shell.menus.actions.prompt(DOCK, input).upper(); f.hud.enter_key = if input.on_pad { "A" } else { "ENTER" } }
+        if !reading { f.keys(input, shell.menus.actions) }
         // The demo waits for the helpers, so that its pictures are always the same.
         if o.demo > 0.0 && !o.every {
             r.finish_shapes()?
             if rocks.waiting > 0 || rocks.is_behind() { engine.sdl.Sdl.delay(1); continue }
         }
-        f.step(input, mut shell.menus.actions, captured, passed, if o.demo > 0.0 { .Some(f.act(o.scene, f.time)) } else { .None })
+        f.step(input, mut shell.menus.actions, captured, reading, passed, if o.demo > 0.0 { .Some(f.act(o.scene, f.time)) } else { .None })
         f.hear(mut scene, mut rocks, mut noises, mut sounds)
-        let looking = shell.menus.actions.held(input, FREE_LOOK)
+        let looking = !reading && shell.menus.actions.held(input, FREE_LOOK)
         f.camera.look(looking, if captured { input.motion } else { math.Vec2.ZERO },
-            math.Vec2.new(shell.menus.actions.axis(input, YAW_RIGHT, YAW_LEFT), shell.menus.actions.axis(input, PITCH_DOWN, PITCH_UP)), passed.to_f32())
+            if reading { math.Vec2.ZERO } else { math.Vec2.new(shell.menus.actions.axis(input, YAW_RIGHT, YAW_LEFT), shell.menus.actions.axis(input, PITCH_DOWN, PITCH_UP)) }, passed.to_f32())
         let over = o.demo > 0.0 && f.time + passed >= o.demo
         f.draw(mut r, mut scene, mut rocks, looking, captured || o.demo > 0.0, passed.to_f32())
+        if reading { shell.page(mut f, mut r, mut window, input, passed.to_f32()) }
         let (firing, full) = f.guns()
         noises.update(mut sounds, firing, full, passed.to_f32())
         f.exhaust.sound(mut sounds, noises.hum, !f.session.player.is_dead)
@@ -439,7 +451,7 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
         if o.demo == 0.0 && shell.draws || over || o.every { r.end(o.demo > 0.0)? }
         if over { break }
         if o.demo == 0.0 {
-            shell.fly(mut f, r, mut window, input, parcels, receipts, passed)
+            shell.fly(mut f, r, mut window, input, parcels, receipts, reading, passed)
             if perform(acts, r, shell, f)? { break }
         }
     }

@@ -84,16 +84,22 @@ test "a script presses keys, clicks what is named and lets go again" {
     let s = Script.read("# a comment\n0.1 key 41\n0.2 on New game\n0.3 hold 26 0.5\n0.4 say\n\n0.5 picture build/one.jpg")?
     let (i, u) = (engine.Input {}, ui.Ui.new(provide { std.sys.Host } { engine.Font.read(std.sys.Fs.read("engine/data/font_measures.bin")?)? }))
     u.watch = true
-    assert s.play(mut i, u, 0.05).is_empty() && !i.typed(.Key(41))
-    assert s.play(mut i, u, 0.06).is_empty() && i.typed(.Key(41))
+    assert s.play(mut i, u, "Main", 0.05).is_empty() && !i.typed(.Key(41))
+    assert s.play(mut i, u, "Main", 0.06).is_empty() && i.typed(.Key(41))
     i.next_frame()
-    assert s.play(mut i, u, 0.20).is_empty() && i.just_used() == .Key(26)
-    let acts = s.play(mut i, u, 0.15)
+    // Nothing says "New game" here, and the script tells so.
+    assert s.play(mut i, u, "Main", 0.20)[0] is .Complain(_) && i.just_used() == .Key(26)
+    let acts = s.play(mut i, u, "Main", 0.15)
     assert acts.len() == 1 && acts[0] is .Say
-    assert s.play(mut i, u, 0.10)[0] is .Picture(_)
-    let _ = s.play(mut i, u, 0.5)
+    assert s.play(mut i, u, "Main", 0.10)[0] is .Picture(_)
+    let _ = s.play(mut i, u, "Main", 0.5)
     // Everything is let go again.
     assert s.held.is_empty()
+    // Waits until something is so, and counts from there.
+    let w = Script.read("1.0 until docked 5\n+0.5 say\n+0 until open 2\n+1 quit")?
+    for _ in 0..3 { assert w.play(mut i, u, "flight", 1.0).is_empty() }
+    assert w.play(mut i, u, "page Station, docked", 1.0).is_empty() && w.play(mut i, u, "flight", 0.5)[0] is .Say
+    assert w.play(mut i, u, "flight", 1.5).is_empty() && w.play(mut i, u, "flight", 1.0)[0] is .Complain(_) && w.play(mut i, u, "flight", 1.0)[0] is .Quit
     let read = true
     Script.read("soon key 41") catch { std.Malformed { .. } => { read = false; Script {} } }
     assert !read

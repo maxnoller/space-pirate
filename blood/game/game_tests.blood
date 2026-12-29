@@ -90,8 +90,8 @@ test "the demo's flight is the same however fast pictures come" {
         let a = started()?
         let b = started()?
         let (i, keys) = (engine.Input {}, default_actions())
-        for _ in 0..60 { a.step(i, mut keys, false, 1.0 / 30.0, .Some(demo_hands(0.0))) }
-        for _ in 0..240 { b.step(i, mut keys, false, 1.0 / 120.0, .Some(demo_hands(0.0))) }
+        for _ in 0..60 { a.step(i, mut keys, false, false, 1.0 / 30.0, .Some(demo_hands(0.0))) }
+        for _ in 0..240 { b.step(i, mut keys, false, false, 1.0 / 120.0, .Some(demo_hands(0.0))) }
         assert a.steps.count == b.steps.count
         let own = a.session.world.find(a.session.player.ship) ?? 0
         assert a.session.world.crafts[own].ship.position == b.session.world.crafts[own].ship.position
@@ -155,7 +155,7 @@ test "the scripted ship docks by itself" {
         f.stage("docked")
         for k in 0..3600 {
             let hands = f.act("docked", k.to_f64() / 60.0)
-            f.step(i, mut keys, false, 1.0 / 60.0, .Some(hands))
+            f.step(i, mut keys, false, false, 1.0 / 60.0, .Some(hands))
             if f.session.player.docking is .Docked { .. } { break }
         }
         assert f.session.player.docking is .Docked { .. }

@@ -38,6 +38,8 @@ pub struct Hud {
     hit_left: f32 = 0.0
     /// The key for docking, as people call it.
     pub dock_key: str = "TAB"
+    /// Opens the station's page again.
+    pub enter_key: str = "ENTER"
     hit_killed: bool = false
     contacts: Contacts = Contacts {}
     panels: Panels = Panels {}

@@ -1,6 +1,6 @@
 /// `game --script FILE`: the whole program without a window, played by a list of events. For tests of what no unit
-/// test reaches: menus, loading, flying, saving, together. One line per event, the time in seconds first; time stands
-/// still while the loading screen is up.
+/// test reaches: menus, loading, flying, saving, together. One line per event, the time in seconds first, or `+` and the
+/// seconds since the line before; time stands still while the loading screen is up.
 ///
 ///     1.0 key 40           a key by its place (SDL's scancode), tapped
 ///     1.5 hold 26 2.0      held for two seconds
@@ -9,22 +9,28 @@
 ///     3.0 move 300 420
 ///     3.5 type Mara Voss
 ///     4.0 on Settings      a click on the widget that says so
+///     +1 tab Missions      a click on the first tab that begins so
+///     +0 until docked 300  nothing more happens before this word is in what `say` writes first; gives up after 300 s
 ///     5.0 picture build/one.jpg
 ///     6.0 say              writes what the program is doing
 ///     7.0 quit             leaves as if the window was closed
 namespace game
 
+/// `after`: the time counts from the line before.
+priv struct ScriptLine { time: f64, after: bool, what: str, rest: str }
+
 pub struct Script {
-    /// Time, what, and the rest of the line.
-    lines: Vec<(f64, str, str)> = []
+    lines: Vec<ScriptLine> = []
     at: u64 = 0
     time: f64 = 0.0
+    /// When the last line was carried out.
+    last: f64 = 0.0
     /// To let go of, and when.
     held: Vec<(engine.Source, f64)> = []
 }
 
 /// What only the program itself can do.
-pub enum Act { Picture(str), Say, Quit }
+pub enum Act { Picture(str), Say, Quit, Complain(str) }
 
 pub fn Script.read(text: str) -> Script fails { std.Malformed } {
     let s = Script {}
@@ -36,7 +42,8 @@ pub fn Script.read(text: str) -> Script fails { std.Malformed } {
         if a == 0 { fail std.Malformed { at: n } }
         let rest = line[a + 1..line.len()].trim()
         let b = rest.find(" ") ?? rest.len()
-        s.lines.push((std.num.parse_f64(line[0..a])?, rest[0..b].clone(), rest[b..rest.len()].trim()))
+        let after = line.starts_with("+")
+        s.lines.push(ScriptLine { time: std.num.parse_f64(line[(if after { 1 } else { 0 })..a])?, after, what: rest[0..b].clone(), rest: rest[b..rest.len()].trim() })
     }
     s
 }
@@ -47,15 +54,22 @@ pub fn perform(acts: [Act], r: engine.Renderer, s: Shell, f: Flight) -> bool nee
         match act {
             .Picture(path) => std.sys.Fs.write(path, image.jpeg_encode(r.picture()?, 90)?)?
             .Say => {
-                let page = if s.menus.is_loading() { "loading" } else if s.menus.page() is .Some(p) { "$p" } else { "flight" }
                 let g = f.session.galaxy
                 let facts = ui.facts(g)
-                std.sys.Stdio.eprintln("$page; flying ${s.flying}; seed ${g.seed}, ${facts.pilot} in ${facts.ship}, ${facts.sector}, ${facts.credits} Cr, speed ${f.seen.velocity.length().round().to_i32()} m/s, camera ${f.camera.mode}, hud \"${f.hud.message}\"")
+                std.sys.Stdio.eprintln("${s.state(f)}; flying ${s.flying}; seed ${g.seed}, ${facts.pilot} in ${facts.ship}, ${facts.sector}, ${facts.credits} Cr, speed ${f.seen.velocity.length().round().to_i32()} m/s, camera ${f.camera.mode}, hud \"${f.hud.message}\"")
             }
             .Quit => return true
+            .Complain(text) => std.sys.Stdio.eprintln("script: $text")
         }
     }
     false
+}
+
+/// What the player sees, in a few words.
+pub fn Shell.state(s: Shell, f: Flight) -> str {
+    let docked = if s.flying && f.session.player.docking is .Docked { .. } { ", docked" } else { "" }
+    let page = if s.menus.is_loading() { "loading" } else if s.menus.page() is .Some(p) { "$p" } else if s.screens.tab() is .Some(t) { "page $t" } else { "flight" }
+    "$page$docked"
 }
 
 priv fn number(text: str, n: u64) -> f64 {
@@ -63,25 +77,37 @@ priv fn number(text: str, n: u64) -> f64 {
     if n < words.len() { std.num.parse_f64(words[n]) ?? 0.0 } else { 0.0 }
 }
 
-/// Feeds what is due after `passed` more seconds.
-pub fn Script.play(mut s: Script, mut i: engine.Input, u: ui.Ui, passed: f64) -> Vec<Act> {
+/// Feeds what is due after `passed` more seconds. `state`: from `Shell.state`.
+pub fn Script.play(mut s: Script, mut i: engine.Input, u: ui.Ui, state: str, passed: f64) -> Vec<Act> {
     s.time += passed
     let out: Vec<Act> = []
     let now = s.time
     for (key, until) in s.held { if until <= now { i.feed(.Up { key }) } }
     s.held.retain(|h: (engine.Source, f64)| -> bool { h.1 > now })
-    while s.at < s.lines.len() && s.lines[s.at].0 <= now {
-        let what = s.lines[s.at].1.clone()
-        let rest = s.lines[s.at].2.clone()
+    while s.at < s.lines.len() && s.lines[s.at].time + (if s.lines[s.at].after { s.last } else { 0.0 }) <= now {
+        let what = s.lines[s.at].what.clone()
+        let rest = s.lines[s.at].rest.clone()
+        if what == "until" {
+            let word = rest.split(" ")[0].clone()
+            if !state.contains(word) {
+                let due = s.last + s.lines[s.at].time + number(rest, 1)
+                if now < due { return out }
+                out.push(.Complain("waited in vain for $word"))
+            }
+        }
         s.at += 1
+        s.last = now
         if what == "key" || what == "hold" || what == "pad" {
             let n = number(rest, 0).to_u32()
             // Without a keyboard only the keys that mean the same everywhere have a letter.
             let label: engine.Source = if n == 41 { .Label(27) } else if n >= 58 && n <= 69 { .Label(0x4000003a + n - 58) } else if n >= 4 && n <= 29 { .Label(93 + n) } else { .None }
             s.press(mut i, if what == "pad" { .Pad(n) } else { .Key(n) }, label, if what == "hold" { number(rest, 1) } else { 0.05 })
         } else if what == "click" || what == "move" { s.point(mut i, number(rest, 0).to_f32(), number(rest, 1).to_f32(), what == "click") }
-        else if what == "on" {
-            for n in u.notes { if n.text == rest && n.kind != .Text { let p = n.box.middle(); s.point(mut i, p.x * u.scale, p.y * u.scale, true); break } }
+        else if what == "on" || what == "tab" {
+            // What lies on top comes last.
+            let place: Option<math.Vec2> = .None
+            for n in u.notes { if n.kind != .Text && (if what == "on" { n.text == rest } else { n.kind == .Tab && n.text.starts_with(rest) && place.is_none() }) { place = .Some(n.box.middle()) } }
+            if place is .Some(p) { s.point(mut i, p.x * u.scale, p.y * u.scale, true) } else { out.push(.Complain("nothing to click says $rest")) }
         }
         else if what == "type" { i.text.push(rest) }
         else if what == "picture" { out.push(.Picture(rest)) }

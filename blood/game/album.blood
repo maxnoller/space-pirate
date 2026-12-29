@@ -218,6 +218,23 @@ priv fn take_album(o: AlbumOptions) needs { engine.sdl.Sdl, std.sys.Clock, std.s
         if o.png { std.sys.Fs.write("${o.out}/$name.png", image.png_encode(p)?)? } else { std.sys.Fs.write("${o.out}/$name.jpg", image.jpeg_encode(p, 90)?)? }
         std.sys.Stdio.eprintln(name)
     }
+    let game = session.Session.new(company() catch { sim.Refused { why } => { fail engine.GpuError { what: why } } }, library)
+    let c = ui.Screens {}
+    for (shot, name) in VIEWS {
+        if o.only != "" && !name.contains(o.only) { continue }
+        let s = Stage { input: engine.Input {}, width: o.width.to_f32(), height: o.height.to_f32() }
+        m.settings.set(.UiScale, o.scale)
+        show(shot, mut s, mut m, mut c, mut game)
+        if o.time { time_page(mut s, mut m, mut c, mut game, name); continue }
+        r.set_sky(sector.environment(), math.Quat.IDENTITY)
+        draw_flight(mut r, models, rocks, mut group, mut exhaust, nozzles)
+        std.mem.swap(mut r.canvas, mut m.u.canvas)
+        r.end(true)?
+        std.mem.swap(mut r.canvas, mut m.u.canvas)
+        let p = r.picture()?
+        if o.png { std.sys.Fs.write("${o.out}/$name.png", image.png_encode(p)?)? } else { std.sys.Fs.write("${o.out}/$name.jpg", image.jpeg_encode(p, 90)?)? }
+        std.sys.Stdio.eprintln(name)
+    }
     engine.Renderer.close(move r)
 }
 

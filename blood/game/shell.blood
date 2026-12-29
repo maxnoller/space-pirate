@@ -7,6 +7,8 @@ priv enum Coming { New(ui.Begin), Saved(sim.Galaxy) }
 
 pub struct Shell {
     pub menus: ui.Menus
+    /// The pages of the running game.
+    pub screens: ui.Screens = ui.Screens {}
     pub quits: bool = false
     /// False while a script plays and nobody wants a picture.
     pub draws: bool = true
@@ -136,8 +138,11 @@ priv fn Shell.arrive(mut s: Shell, mut f: Flight, mut scene: Scene, mut n: Noise
     scene.clear()
     s.silence(mut n, mut sounds)
     s.flying = true
+    s.screens.forget()
     s.arrived = engine.now()
     window.capture(true)
+    // Saved in the dock: there the game goes on.
+    if f.session.galaxy.player_slot() is .Some(slot) { f.landed = f.session.galaxy.ships[slot].docked }
 }
 
 priv fn Shell.silence(mut s: Shell, mut n: Noises, mut sounds: engine.Sounds) {
@@ -163,6 +168,7 @@ priv fn Shell.carry_out(mut s: Shell, mut f: Flight, mut n: Noises, mut window: 
             .Resume => { f.controls.let_go(); window.capture(true) }
             .Leave => {
                 s.flying = false
+                s.screens.forget()
                 s.lit = false
                 s.silence(mut n, mut sounds)
                 s.menus.open_main()
@@ -171,7 +177,7 @@ priv fn Shell.carry_out(mut s: Shell, mut f: Flight, mut n: Noises, mut window: 
             .Sample(what) => { if what == .Vibration { window.rumble(0.5 * s.vibration(), 0.5 * s.vibration(), 0.25) } else { s.chimes.sample(mut sounds, n, what) } }
         }
     }
-    for line in std.mem.take(mut s.menus.told) { if s.flying { f.hud.say(line) } }
+    for line in std.mem.take(mut s.menus.told) { if s.flying { if s.is_reading() { s.screens.tell(line, true) } else { f.hud.say(line) } } }
 }
 
 priv fn Shell.expect(mut s: Shell, move coming: Coming, title: str) needs { std.sys.Clock } {
@@ -183,6 +189,54 @@ priv fn Shell.expect(mut s: Shell, move coming: Coming, title: str) needs { std.
 }
 
 priv fn Shell.vibration(s: Shell) -> f32 { s.menus.settings.share(.Vibration) }
+
+/// The player reads a page of the game: the controls do nothing, the galaxy goes on.
+pub fn Shell.is_reading(s: Shell) -> bool { s.screens.is_open() }
+
+/// Draws the open page over the flight, which stays without its instruments.
+pub fn Shell.page(mut s: Shell, mut f: Flight, mut r: engine.Renderer, mut window: engine.Window, i: engine.Input, dt: f32) needs { engine.sdl.Sdl } {
+    for (text, good) in std.mem.take(mut f.reports) { s.screens.tell(text, good) }
+    s.screens.frame(mut s.menus, mut f.session, i, r.width().to_f32(), r.height().to_f32(), dt)
+    std.mem.swap(mut r.canvas, mut s.menus.u.canvas)
+    window.type_text(s.menus.u.typing && s.is_reading())
+    if s.menus.u.copied != "" { engine.set_clipboard(s.menus.u.copied); s.menus.u.copied = "" }
+    if s.menus.u.wants_paste { s.menus.u.paste(engine.clipboard()) }
+    if f.session.player.is_dead { s.screens.close() }
+    if !s.is_reading() { s.take_controls(mut f, mut window) }
+}
+
+priv fn Shell.take_controls(mut s: Shell, mut f: Flight, mut window: engine.Window) needs { engine.sdl.Sdl } {
+    window.type_text(false)
+    f.controls.let_go()
+    window.capture(true)
+}
+
+/// Opens the pages in flight: on arrival at a station, and with the keys for them.
+priv fn Shell.open_pages(mut s: Shell, mut f: Flight, r: engine.Renderer, mut window: engine.Window, i: engine.Input, reading: bool) needs { engine.sdl.Sdl } {
+    let landed = std.mem.replace(mut f.landed, .None)
+    if f.session.player.is_dead { return }
+    if landed is .Some(station) {
+        // Whoever is busy with another page stays there.
+        if reading && s.is_reading() { s.screens.tell("Docked at ${f.session.galaxy.stations[station].name}.", true) } else { s.screens.open_station(mut s.menus, station) }
+    } else if !reading {
+        let home: Option<u64> = if f.session.player.docking is .Docked { station, .. } { .Some(station) } else { .None }
+        if s.screens.wanted(s.menus, i) is .Some(tab) { s.screens.open_tab(mut s.menus, tab) }
+        else if home is .Some(station) && (i.typed(.Key(ENTER_KEY)) || i.typed(.Pad(SOUTH_BUTTON))) { s.screens.open_station(mut s.menus, station) }
+    }
+    if s.is_reading() && !reading {
+        s.view = s.snapshot(r)
+        // What arriving has brought is to be read there.
+        if landed is .None { f.reports.clear() }
+        f.controls.let_go()
+        window.capture(false)
+    }
+}
+
+priv const ENTER_KEY: u32 = 40
+priv const SOUTH_BUTTON: u32 = 0
+
+/// To the player, wherever the eyes are.
+priv fn Shell.say(mut s: Shell, mut f: Flight, text: str) { if s.is_reading() { s.screens.tell(text, true) } else { f.hud.say(text.upper()) } }
 
 /// Hands what changed in the settings to everybody who uses them.
 priv fn Shell.follow_settings(mut s: Shell, mut f: Flight, mut r: engine.Renderer, mut window: engine.Window, mut sounds: engine.Sounds) needs { engine.sdl.Sdl, std.sys.Fs, std.sys.Stdio } {
@@ -227,16 +281,20 @@ priv fn Shell.settle(mut s: Shell, receipts: std.sync.Channel<ui.Receipt>, all: 
     while all && s.menus.underway > 0 { s.menus.delivered(receipts.recv() catch { std.sync.ChannelClosed { .. } => return }) }
 }
 
-/// In flight, after the picture: the keys that belong to the menus, automatic saves, the gamepad's motors.
-pub fn Shell.fly(mut s: Shell, mut f: Flight, r: engine.Renderer, mut window: engine.Window, i: engine.Input, parcels: std.sync.Channel<ui.Parcel>, receipts: std.sync.Channel<ui.Receipt>, passed: f64) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
+/// In flight and on the pages of the game, after the picture: the keys that belong to the menus, automatic saves, the gamepad's motors.
+pub fn Shell.fly(mut s: Shell, mut f: Flight, r: engine.Renderer, mut window: engine.Window, i: engine.Input, parcels: std.sync.Channel<ui.Parcel>, receipts: std.sync.Channel<ui.Receipt>, reading: bool, passed: f64) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
     s.settle(receipts, false)
     let trouble = f.save_trouble()
     // A key in flight changes the setting too, or the next change of another one would undo it.
     s.menus.settings.set(.AimAssist, f.session.player.assist.tag().to_f64())
-    if s.pressed(i, QUICK_SAVE) { if trouble == "" { s.menus.quick_save(f.session.galaxy, s.snapshot(r)) } else { f.hud.say(trouble.upper()) } }
+    if s.pressed(i, QUICK_SAVE) { if trouble == "" { s.menus.quick_save(f.session.galaxy, s.sight(r)) } else { s.say(mut f, trouble) } }
     if s.pressed(i, QUICK_LOAD) { s.settle(receipts, true); s.menus.quick_load() }
-    if s.menus.is_autosave_due(passed) && trouble == "" { s.menus.autosave(f.session.galaxy, s.snapshot(r)) }
+    if s.menus.is_autosave_due(passed) && trouble == "" { s.menus.autosave(f.session.galaxy, s.sight(r)) }
     for parcel in move std.mem.take(mut s.menus.outbox) { let _ = parcels.try_send(move parcel) }
+    s.open_pages(mut f, r, mut window, i, reading)
+    if !s.is_reading() { f.reports.clear() }
+    // On a page the other keys belong to the page, also in the picture in which it closes.
+    if reading || s.is_reading() { return }
     if s.pressed(i, CYCLE_QUALITY) {
         s.menus.settings.set(.Preset, ((s.menus.settings.pick(.Preset) + 1) % 3).to_f64())
         f.hud.say("GRAPHICS: ${ui.Setting.Preset.text(s.menus.settings.get(.Preset), s.menus.machine).upper()}")
@@ -272,11 +330,14 @@ priv fn Shell.snapshot(s: Shell, r: engine.Renderer) -> Option<image.Image> need
     .Some(p)
 }
 
+/// The picture for a saved game: the flight, not the page that lies over it.
+priv fn Shell.sight(s: Shell, r: engine.Renderer) -> Option<image.Image> needs { engine.sdl.Sdl } { if s.is_reading() { s.view.clone() } else { s.snapshot(r) } }
+
 /// The program ends, maybe because somebody closed the window: nothing is lost.
 pub fn Shell.close(mut s: Shell, f: Flight, r: engine.Renderer, receipts: std.sync.Channel<ui.Receipt>) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
     s.settle(receipts, true)
     s.menus.sends = false
-    if s.flying && !s.quits && f.save_trouble() == "" { s.menus.autosave(f.session.galaxy, s.snapshot(r)) }
+    if s.flying && !s.quits && f.save_trouble() == "" { s.menus.autosave(f.session.galaxy, s.sight(r)) }
     s.menus.write_settings()
 }
 

@@ -136,7 +136,7 @@ pub fn Hud.draw_panels(mut h: Hud, mut c: engine.Canvas, r: engine.Renderer, s: 
     }
     if s.player.docking is .Docked { station, .. } {
         h.text(mut c, r.font, middle, h.size.y * 0.9, "DOCKED AT ${s.galaxy.stations[station].name.upper()}", 20.0, HUD_GOOD, .Middle)
-        h.text(mut c, r.font, middle, h.size.y * 0.9 + 24.0 * ui, "${h.dock_key}  LAUNCH", 15.0, HUD_MAIN, .Middle)
+        h.text(mut c, r.font, middle, h.size.y * 0.9 + 24.0 * ui, "${h.dock_key}  LAUNCH     ${h.enter_key}  STATION", 15.0, HUD_MAIN, .Middle)
     }
     h.panels.flash = std.f32.max(h.panels.flash - dt * 3.0, 0.0)
     if !flying { return }

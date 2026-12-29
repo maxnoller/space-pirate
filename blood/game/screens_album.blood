@@ -1,0 +1,114 @@
+/// Pictures of the pages of the running game, for `game --album`.
+namespace game
+
+/// A page to look at, and what a player did there.
+@derive(Copy, Eq)
+priv enum View { Buy, Sell, Yard, Hangar, Pilots, Offers, About, Afar, Active, AllOffers, History, SellShip }
+
+priv const VIEWS: [(View, str); 12] = [
+    (.Buy, "station_buy"), (.Sell, "station_sell"), (.Yard, "station_yard"), (.Hangar, "station_ships"), (.Pilots, "station_pilots"), (.Offers, "station_missions"), (.About, "station_about"), (.Afar, "station_afar")
+    (.Active, "missions_active"), (.AllOffers, "missions_offers"), (.History, "missions_history"), (.SellShip, "dialog_sell_ship"),
+]
+
+/// A company after its first hours, with the player docked at the first station.
+fn company() -> sim.Galaxy fails { sim.Refused } {
+    let g = ui.Begin { seed: 42, credits: 250_000, pilot: "Mara Voss" }.galaxy()
+    let home = g.sectors[0].stations[0]
+    let place = sim.Place { sector: 0, position: g.stations[home].position }
+    let mules: Vec<u32> = []
+    for name in ["Long Patience", "Second Wind", "Tin Cup"] { mules.push(g.add_ship(.Mule, place, .Player, name.clone())) }
+    for id in mules { if g.slot(id) is .Some(slot) { g.ships[slot].docked = .Some(home) } }
+    for id in mules[0..2] {
+        g.hire_pilot(id, .None) catch { sim.Refused { .. } => break }
+        g.set_orders(id, [.AutoTrade(sim.Route { max_jumps: 3 })]) catch { sim.Refused { .. } => break }
+    }
+    g.advance(2400.0)
+    if g.player_slot() is .Some(slot) {
+        g.ships[slot].position = place.position
+        g.ships[slot].docked = .Some(home)
+        g.ships[slot].hull = 0.62
+    }
+    g.report_docked(g.player, home)
+    if g.slot(mules[2]) is .Some(slot) { g.ships[slot].cargo = [data.Amount { ware: .Ore, units: 60 }, data.Amount { ware: .Electronics, units: 14 }] }
+    // A few missions of every state.
+    let accepted: u32 = 0
+    let ids = [m.id for m in g.missions if m.state == .Offered]
+    for id in ids { if accepted < 4 { accepted += 1; g.accept_mission(id) catch { sim.Refused { .. } => { accepted -= 1 } } } }
+    let active = [m.id for m in g.missions if m.state == .Active]
+    if active.len() > 2 { g.abandon_mission(active[active.len() - 1])? }
+    g
+}
+
+/// The player's hands on a page of the game.
+priv fn leaf(mut s: Stage, mut m: ui.Menus, mut c: ui.Screens, mut game: session.Session, n: u64) {
+    for _ in 0..n {
+        c.frame(mut m, mut game, s.input, s.width, s.height, 1.0 / 30.0)
+        s.input.next_frame()
+    }
+}
+
+priv fn aim(mut s: Stage, mut m: ui.Menus, mut c: ui.Screens, mut game: session.Session, text: str, click: bool) {
+    let at = find(m, text)
+    s.input.feed(.Motion { x: 1.0, y: 1.0 })
+    s.input.feed(.Pointer { x: at.x * m.u.scale, y: at.y * m.u.scale })
+    leaf(mut s, mut m, mut c, mut game, 1)
+    if !click { return }
+    s.input.feed(.Down { key: .Mouse(1), label: .None, repeat: false })
+    leaf(mut s, mut m, mut c, mut game, 1)
+    s.input.feed(.Up { key: .Mouse(1) })
+    leaf(mut s, mut m, mut c, mut game, 2)
+}
+
+/// The first tab that begins like this.
+priv fn tab_called(m: ui.Menus, text: str) -> str {
+    for n in m.u.notes { if n.kind == .Tab && n.text.starts_with(text) { return n.text.clone() } }
+    text.clone()
+}
+
+/// Brings a page to the state of the picture.
+priv fn show(shot: View, mut s: Stage, mut m: ui.Menus, mut c: ui.Screens, mut game: session.Session) {
+    m.u.watch = true
+    c.forget()
+    let home = game.galaxy.sectors[0].stations[0]
+    let yard = game.galaxy.stations.find_index({ s => data.STATIONS[s.kind.tag()].yard }) ?? home
+    let here = if shot == .Yard || shot == .SellShip { yard } else { home }
+    for slot in game.galaxy.fleet.clone() {
+        let name = game.galaxy.ships[slot].name.clone()
+        if name != "Marlin" && name != "Tin Cup" { continue }
+        game.galaxy.ships[slot].docked = .Some(here)
+        game.galaxy.ships[slot].sector = game.galaxy.stations[here].sector
+    }
+    c.open_station(mut m, if shot == .Afar { game.galaxy.sectors[0].stations[2] } else { here })
+    leaf(mut s, mut m, mut c, mut game, 3)
+    let tab = match shot { .Yard => "Shipyard", .Hangar | .SellShip => "Your ships", .Pilots => "Pilots", .Offers => "Missions (", .About => "About", .Active | .AllOffers | .History => "Missions", _ => "" }
+    if shot == .Active || shot == .AllOffers || shot == .History { c.open_tab(mut m, .Missions); leaf(mut s, mut m, mut c, mut game, 2) }
+    else if tab != "" { aim(mut s, mut m, mut c, mut game, tab_called(m, tab), true) }
+    if shot == .AllOffers { aim(mut s, mut m, mut c, mut game, tab_called(m, "Offers"), true) }
+    if shot == .History { aim(mut s, mut m, mut c, mut game, tab_called(m, "History"), true) }
+    if shot == .Sell {
+        aim(mut s, mut m, mut c, mut game, "Marlin (you)", true)
+        aim(mut s, mut m, mut c, mut game, "Tin Cup", true)
+        aim(mut s, mut m, mut c, mut game, "Ore", true)
+        aim(mut s, mut m, mut c, mut game, "Max", true)
+    }
+    if shot == .Hangar || shot == .SellShip { aim(mut s, mut m, mut c, mut game, "Tin Cup", true) }
+    if shot == .SellShip { for n in m.u.notes { if n.kind == .Button && n.text.starts_with("Sell ship") { let what = n.text.clone(); aim(mut s, mut m, mut c, mut game, what, true); break } } }
+    s.input.feed(.Pointer { x: -5.0, y: -5.0 })
+    leaf(mut s, mut m, mut c, mut game, 20)
+}
+
+/// What a frame of a page costs, in the galaxy of a real game.
+priv fn time_page(mut s: Stage, mut m: ui.Menus, mut c: ui.Screens, mut game: session.Session, name: str) needs { engine.sdl.Sdl, std.sys.Stdio } {
+    m.u.watch = false
+    let total: u64 = 0
+    let worst: u64 = 0
+    let n: u64 = 600
+    for _ in 0..n {
+        let begun = engine.thread_time()
+        c.frame(mut m, mut game, s.input, s.width, s.height, 1.0 / 60.0)
+        let took = engine.thread_time() - begun
+        total += took
+        worst = std.num.max(worst, took)
+    }
+    std.sys.Stdio.eprintln("$name: ${total / n / 1000} us, at most ${worst / 1000} us, ${m.u.canvas.data.len() / 16} shapes")
+}
