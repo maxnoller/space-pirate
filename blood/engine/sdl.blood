@@ -380,6 +380,7 @@ pub shareable extern service Sdl {
     fn submit(commands: u64) -> bool = "SDL_SubmitGPUCommandBuffer"
     fn submit_with_fence(commands: u64) -> u64 = "SDL_SubmitGPUCommandBufferAndAcquireFence"
     fn wait_fences(device: u64, all: bool, @ptr fences: [u64], count: u32) -> bool = "SDL_WaitForGPUFences"
+    fn query_fence(device: u64, fence: u64) -> bool = "SDL_QueryGPUFence"
     fn release_fence(device: u64, fence: u64) = "SDL_ReleaseGPUFence"
 
     fn begin_copy(commands: u64) -> u64 = "SDL_BeginGPUCopyPass"

@@ -968,17 +968,32 @@ pub fn Renderer.picture(r: Renderer) -> image.Image needs { sdl.Sdl } fails { Gp
 }
 
 /// The last frame's scene in a smaller size, without the flat drawing on it: for the list of saved games.
-pub fn Renderer.snapshot(r: Renderer, width: u32, height: u32) -> image.Image needs { sdl.Sdl } fails { GpuError } {
+/// Waits for the card; in flight use `order_snapshot`.
+pub fn Renderer.snapshot(r: Renderer, width: u32, height: u32) -> image.Image needs { sdl.Sdl } fails { GpuError } { r.take_snapshot(r.order_snapshot(width, height)?)? }
+
+/// A picture on its way from the card. It must be fetched with `take_snapshot`.
+@derive(Copy) pub struct Snapshot { fence: u64, staging: u64, width: u32, height: u32 }
+
+/// Lets the card make the picture while the game goes on.
+pub fn Renderer.order_snapshot(r: Renderer, width: u32, height: u32) -> Snapshot needs { sdl.Sdl } fails { GpuError } {
     let g = r.gpu
     let small = g.texture(TextureDesc { format: r.format, width, height, usage: sdl.USE_COLOR | sdl.USE_SAMPLER })?
+    // It really goes when the card is done with it.
     defer sdl.Sdl.release_texture(g.device, small)
     let commands = checked(sdl.Sdl.acquire_commands(g.device), "commands")?
     fill(g, commands, r.pipes.finish, small, 0, [sdl.TextureBinding { texture: r.targets.hdr, sampler: g.linear }, sdl.TextureBinding { texture: r.targets.bloom[0], sampler: g.linear }],
         [r.bloom, 1.0, r.time, 0.0])
-    let out = read_back(g, commands, small, width, height)?
+    order(g, commands, small, width, height)?
+}
+
+pub fn Renderer.is_there_yet(r: Renderer, s: Snapshot) -> bool needs { sdl.Sdl } { sdl.Sdl.query_fence(r.gpu.device, s.fence) }
+
+/// Waits if the picture is not there yet.
+pub fn Renderer.take_snapshot(r: Renderer, s: Snapshot) -> image.Image needs { sdl.Sdl } fails { GpuError } {
+    let out = take(r.gpu, s)?
     if r.format != sdl.R8G8B8A8_UNORM {
         // Windows want blue first.
-        for i in 0..(width * height).to_u64() {
+        for i in 0..out.pixels.len() / 4 {
             let blue = out.pixels[i * 4]
             out.pixels[i * 4] = out.pixels[i * 4 + 2]
             out.pixels[i * 4 + 2] = blue
@@ -988,21 +1003,27 @@ pub fn Renderer.snapshot(r: Renderer, width: u32, height: u32) -> image.Image ne
 }
 
 /// Ends the commands with a copy of a texture and waits for it.
-priv fn read_back(g: Gpu, commands: u64, texture: u64, w: u32, h: u32) -> image.Image needs { sdl.Sdl } fails { GpuError } {
-    let staging = g.staging(w * h * 4, true)?
+priv fn read_back(g: Gpu, commands: u64, texture: u64, w: u32, h: u32) -> image.Image needs { sdl.Sdl } fails { GpuError } { take(g, order(g, commands, texture, w, h)?)? }
+
+priv fn order(g: Gpu, commands: u64, texture: u64, width: u32, height: u32) -> Snapshot needs { sdl.Sdl } fails { GpuError } {
+    let staging = g.staging(width * height * 4, true)?
     let pass = sdl.Sdl.begin_copy(commands)
-    sdl.Sdl.download_texture(pass, sdl.TextureRegion { texture, level: 0, layer: 0, x: 0, y: 0, z: 0, w, h, d: 1 },
+    sdl.Sdl.download_texture(pass, sdl.TextureRegion { texture, level: 0, layer: 0, x: 0, y: 0, z: 0, w: width, h: height, d: 1 },
         sdl.TextureTransfer { buffer: staging, offset: 0, pixels_per_row: 0, rows_per_layer: 0 })
     sdl.Sdl.end_copy(pass)
-    let fence = checked(sdl.Sdl.submit_with_fence(commands), "submit")?
-    let _ = sdl.Sdl.wait_fences(g.device, true, [fence], 1)
-    sdl.Sdl.release_fence(g.device, fence)
-    let pixels: Vec<u8> = Vec.filled((w * h * 4).to_u64(), 0u8)
-    let memory = checked(sdl.Sdl.map(g.device, staging, false), "map")?
-    let _ = sdl.Sdl.copy_out(mut pixels, memory, (w * h * 4).to_u64())
-    sdl.Sdl.unmap(g.device, staging)
-    sdl.Sdl.release_transfer(g.device, staging)
-    image.Image { w, h, pixels: move pixels }
+    Snapshot { fence: checked(sdl.Sdl.submit_with_fence(commands), "submit")?, staging, width, height }
+}
+
+priv fn take(g: Gpu, s: Snapshot) -> image.Image needs { sdl.Sdl } fails { GpuError } {
+    let _ = sdl.Sdl.wait_fences(g.device, true, [s.fence], 1)
+    sdl.Sdl.release_fence(g.device, s.fence)
+    defer sdl.Sdl.release_transfer(g.device, s.staging)
+    let size = (s.width * s.height * 4).to_u64()
+    let pixels: Vec<u8> = Vec.filled(size, 0u8)
+    let memory = checked(sdl.Sdl.map(g.device, s.staging, false), "map")?
+    let _ = sdl.Sdl.copy_out(mut pixels, memory, size)
+    sdl.Sdl.unmap(g.device, s.staging)
+    image.Image { w: s.width, h: s.height, pixels: move pixels }
 }
 
 pub fn Renderer.close(move r: Renderer) needs { sdl.Sdl } {

@@ -38,6 +38,7 @@ priv const PORT_SPEED: f32 = 30.0
 pub struct Contacts {
     /// From the settings.
     pub units: ui.Units = .Metric
+    pub vision: ui.Vision = .Standard
     list: Vec<Contact> = []
     wait: f32 = 0.0
     taken: Vec<Area> = []
@@ -47,9 +48,9 @@ pub struct Contacts {
     hurt_shield: bool = false
 }
 
-priv fn hud_color(c: math.Vec3) -> engine.Color { engine.Color { r: c.x, g: c.y, b: c.z, a: 0.95 } }
+priv fn faction_color(v: ui.Vision, f: data.Faction) -> engine.Color { faded(v.faction(f), 0.95) }
 
-priv fn relation_color(r: world.Relation) -> engine.Color { match r { .Hostile => HUD_HOSTILE, .Friendly => HUD_GOOD, .Own => HUD_MAIN, .Neutral => HUD_NEUTRAL } }
+priv fn relation_color(v: ui.Vision, r: world.Relation) -> engine.Color { match r { .Hostile => bad_in(v), .Friendly => good_in(v), .Own => HUD_MAIN, .Neutral => HUD_NEUTRAL } }
 
 /// Shows where a hit came from. A collision has no direction to warn about.
 pub fn Hud.hurt(mut h: Hud, from: math.Vec3, ship: math.Vec3, camera: Shot, on_shield: bool) {
@@ -72,12 +73,12 @@ priv fn Contacts.refresh(mut k: Contacts, s: session.Session, scene: Scene, eye:
         if point is .None || core.distance(point ?? at, at) > 50.0 {
             let label = ""
             if s.current_mission() is .Some(id) { if s.galaxy.mission(id) is .Some(m) { label = m.title.clone() } }
-            k.list.push(Contact { mark: .Waypoint, label, detail: k.units.distance(core.distance(at, eye)), color: HUD_GOOD, at, edge: true, named: true })
+            k.list.push(Contact { mark: .Waypoint, label, detail: k.units.distance(core.distance(at, eye)), color: good_in(k.vision), at, edge: true, named: true })
         }
     }
     for station in s.world.stations {
         let info = s.galaxy.stations[station.id]
-        k.list.push(Contact { mark: .Station, label: info.name.clone(), detail: k.units.distance(core.distance(station.position, eye)), color: hud_color(info.owner.color()),
+        k.list.push(Contact { mark: .Station, label: info.name.clone(), detail: k.units.distance(core.distance(station.position, eye)), color: faction_color(k.vision, info.owner),
             at: station.position, named: true, hide_within: station.radius.to_f32() * 1.6 })
     }
     for gate in s.world.gates {
@@ -100,7 +101,7 @@ priv fn Contacts.refresh(mut k: Contacts, s: session.Session, scene: Scene, eye:
         } else { at = scene.far_place(id) ?? at }
         let away = core.distance(at, eye)
         if away > SHIP_RANGE { continue }
-        let color = if hostile { HUD_HOSTILE } else if own { HUD_MAIN } else { hud_color(ship.owner.color()) }
+        let color = if hostile { bad_in(k.vision) } else if own { HUD_MAIN } else { faction_color(k.vision, ship.owner) }
         k.list.push(Contact { mark: .Ship, label: ship.name.clone(), detail: k.units.distance(away), color, at, ship: .Some(id), hostile,
             named: hostile && away < HOSTILE_LABEL_RANGE, edge: hostile && away < HOSTILE_EDGE_RANGE })
     }
@@ -128,7 +129,7 @@ pub fn Hud.draw_contacts(mut h: Hud, mut c: engine.Canvas, r: engine.Renderer, s
     h.docking(mut c, r, s, shown)
     if h.contacts.hurt_left > 0.0 {
         let a = std.f32.clamp(h.contacts.hurt_left / 0.6, 0.0, 1.0)
-        c.arc(middle.x, middle.y, 94.5 * ui, 5.0 * ui, h.contacts.hurt_angle, 0.32, faded(if h.contacts.hurt_shield { HUD_SHIELD } else { HUD_HOSTILE }, a))
+        c.arc(middle.x, middle.y, 94.5 * ui, 5.0 * ui, h.contacts.hurt_angle, 0.32, faded(if h.contacts.hurt_shield { h.shield() } else { h.bad() }, a))
     }
     let target: Option<u32> = .None
     if h.target(s) is .Some(.Ship(id)) { target = .Some(id) }
@@ -193,7 +194,7 @@ priv fn Hud.icon(h: Hud, mut c: engine.Canvas, k: Contact, p: math.Vec2, strengt
 
 priv fn Hud.label(mut h: Hud, mut c: engine.Canvas, font: engine.Font, k: Contact, p: math.Vec2, strength: f32) {
     let ui = h.ui
-    let wide = font.width(k.label, std.f32.floor(14.0 * ui))
+    let wide = font.width(k.label, h.letters(14.0))
     let x = p.x + 15.0 * ui
     if x + wide > h.size.x - 8.0 { x = p.x - 15.0 * ui - wide }
     let y = p.y - ui
@@ -232,7 +233,7 @@ priv fn Hud.docking(h: Hud, mut c: engine.Canvas, r: engine.Renderer, s: session
         let radius = 13.0 * r.view.pixels / away
         if away < 14.0 || radius > h.size.y * 0.4 || radius < 1.5 { continue }
         if r.view.project(at, r.width(), r.height()) is .Some(q) {
-            ring(mut c, q, radius, std.f32.max(1.6 * ui, 1.0), if k == 0 { faded(HUD_GOOD, 0.85) } else { faded(HUD_MAIN, 0.42 - k.to_f32() * 0.03) })
+            ring(mut c, q, radius, std.f32.max(1.6 * ui, 1.0), if k == 0 { faded(h.good(), 0.85) } else { faded(HUD_MAIN, 0.42 - k.to_f32() * 0.03) })
         }
     }
     let offset = shown.own.position.sub(goal)
@@ -240,8 +241,8 @@ priv fn Hud.docking(h: Hud, mut c: engine.Canvas, r: engine.Renderer, s: session
     let closing = -shown.own.velocity.dot(offset.scale(1.0 / std.f32.max(away, 0.01)))
     let by_itself = s.player.autopilot is .Some(_)
     let too_fast = closing > PORT_SPEED && away < 250.0 && !by_itself
-    let hint = if too_fast { "SLOW DOWN: MAX ${h.contacts.units.speed(30.0).round().to_i32()} ${h.contacts.units.speed_name().upper()}" } else if by_itself { "AUTO DOCK ON" } else { "${h.dock_key}  AUTO DOCK     FLY INTO THE GREEN RING" }
+    let hint = if too_fast { "SLOW DOWN: MAX ${h.contacts.units.speed(30.0).round().to_i32()} ${h.contacts.units.speed_name().upper()}" } else if by_itself { "AUTO DOCK ON" } else { "${h.dock_key}  AUTO DOCK     FLY INTO THE ${if h.contacts.vision == .Standard { "GREEN" } else { "BRIGHT" }} RING" }
     let (x, y) = (h.size.x * 0.5, h.size.y * 0.76)
-    h.text(mut c, r.font, x, y, "PORT ${p.sign}   ${h.contacts.units.distance(away)}", 20.0, HUD_GOOD, .Middle)
-    h.text(mut c, r.font, x, y + 22.0 * ui, hint, 14.0, if too_fast { HUD_WARN } else { HUD_MAIN }, .Middle)
+    h.text(mut c, r.font, x, y, "PORT ${p.sign}   ${h.contacts.units.distance(away)}", 20.0, h.good(), .Middle)
+    h.text(mut c, r.font, x, y + 22.0 * ui, hint, 14.0, if too_fast { h.warn() } else { HUD_MAIN }, .Middle)
 }
