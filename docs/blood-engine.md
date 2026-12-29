@@ -50,6 +50,11 @@ textures (distance is therefore a second colour target that gets resolved).
 Without a window everything works the same: `Gpu.open(0, ...)`, `Window.none()`, `run_sound(line, false)`,
 then `Renderer.picture()`. In `game` that is `--demo SECONDS OUT.png`: a scripted flight, always the same.
 
+**The second layer of the gamepad**: `Actions.opener` is the action whose button opens it, `Source.Second(n)` a button pressed while that one is held.
+A button belongs to the layer in which it went down until it is let go; one without a meaning in the second layer keeps its usual one. The opener itself acts only
+when it is let go within 0.35 s with nothing pressed in between, so it may be bound to another action too, unless that one `lasts`. The owner
+hands `Actions.openers` to `Input.openers`, and calls `Input.spend` when the controls change hands. `Actions.describe` names a source as in "X + D-pad up".
+
 **Sound devices** come and go. `Window.poll` sets `outputs_changed`; the owner then asks for the list and says once more which device it
 wants. The sound thread moves only if it has to: a chosen device that is gone gives way to the system's choice until it is back. SDL
 itself follows when the system's choice changes. With PulseAudio, SDL 3.4.22 crashes when the *last* device goes and none takes its place

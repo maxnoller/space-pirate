@@ -142,6 +142,7 @@ pub fn Window.rumble(w: Window, low: f32, high: f32, seconds: f32) needs { sdl.S
 /// Reads everything that has happened since the last frame.
 pub fn Window.poll(mut w: Window, mut input: Input) needs { sdl.Sdl } {
     input.next_frame()
+    input.time = now().to_f64() / 1.0e9
     let e = sdl.Event { words: [0; 32] }
     while sdl.Sdl.poll_event(mut e) {
         let kind = e.words[0]

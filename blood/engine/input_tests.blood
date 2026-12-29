@@ -177,3 +177,111 @@ test "the limiter spaces pictures evenly and does not hurry after a hitch" {
     assert p.next(now + 4000000, 100) == 6000000
     assert p.next(now, 0) == 0
 }
+
+priv const VIEW: u64 = 0
+priv const RISE: u64 = 1
+priv const DRIVE: u64 = 2
+priv const ROLL: u64 = 3
+priv const LAYER: u64 = 4
+
+/// Button 2 changes the view and opens the second layer, 11 rises, and in the second layer starts the drive.
+priv fn layered() -> (Actions, Input) {
+    let a = Actions {}
+    a.list.push(Action.new("view", "View", "All", [.None, .None, .Pad(2), .None], 0.2))
+    a.list.push(Action.new("rise", "Rise", "All", [.None, .None, .Pad(11), .None], 0.2))
+    a.list.push(Action.new("drive", "Drive", "All", [.None, .None, .Second(11), .None], 0.2))
+    a.list.push(Action.new("roll", "Roll", "All", [.None, .None, .Pad(9), .None], 0.2))
+    a.list.push(Action.new("layer", "Layer", "All", [.None, .None, .Pad(2), .None], 0.2))
+    for id in [RISE, ROLL] { a.list[id].lasts = true }
+    a.opener = .Some(LAYER)
+    let i = Input {}
+    i.openers = a.openers()
+    (move a, move i)
+}
+
+/// The next picture, so many seconds later.
+priv fn later(mut i: Input, seconds: f64) { i.next_frame(); i.time += seconds }
+
+test "a second button does something else while the one for the second layer is held" {
+    let (a, i) = layered()
+    i.feed(down(.Pad(2)))
+    assert !a.pressed(i, VIEW) && a.strength(i, VIEW) == 0.0 && i.opened() == .Some(0.0)
+    later(mut i, 0.1)
+    i.feed(down(.Pad(11)))
+    assert a.pressed(i, DRIVE) && !a.pressed(i, RISE) && a.strength(i, RISE) == 0.0
+    // It stays in its layer, whichever is let go first, and then the view does not change.
+    later(mut i, 0.1)
+    i.feed(.Up { key: .Pad(2) })
+    assert !a.pressed(i, VIEW) && i.opened().is_none() && a.held(i, DRIVE) && a.strength(i, RISE) == 0.0
+    later(mut i, 0.1)
+    i.feed(.Up { key: .Pad(11) })
+    i.feed(down(.Pad(11)))
+    assert a.pressed(i, RISE) && !a.pressed(i, DRIVE)
+}
+
+test "what was held before goes on, and what has no second function keeps the first" {
+    let (a, i) = layered()
+    i.feed(down(.Pad(11)))
+    later(mut i, 0.1)
+    i.feed(down(.Pad(2)))
+    later(mut i, 0.1)
+    assert a.strength(i, RISE) == 1.0 && !a.held(i, DRIVE)
+    i.feed(down(.Pad(9)))
+    assert a.strength(i, ROLL) == 1.0
+}
+
+test "a tap on the button of the second layer does what it does alone, holding it does not" {
+    let (a, i) = layered()
+    i.feed(down(.Pad(2)))
+    later(mut i, 0.2)
+    i.feed(.Up { key: .Pad(2) })
+    assert a.pressed(i, VIEW) && a.strength(i, VIEW) == 1.0
+    later(mut i, 0.1)
+    assert !a.pressed(i, VIEW)
+    // Who holds it longer has read the list, and wanted nothing.
+    i.feed(down(.Pad(2)))
+    later(mut i, 1.0)
+    i.feed(.Up { key: .Pad(2) })
+    assert !a.pressed(i, VIEW)
+    // Pressed on a page that has closed since.
+    later(mut i, 0.1)
+    i.feed(down(.Pad(2)))
+    i.spend()
+    later(mut i, 0.1)
+    i.feed(.Up { key: .Pad(2) })
+    assert !a.pressed(i, VIEW)
+}
+
+test "the page for keys learns which layer a button was pressed in" {
+    let (_, i) = layered()
+    i.feed(down(.Pad(2)))
+    assert i.just_used() == .None && i.pad_down() == .Some(2)
+    later(mut i, 0.5)
+    i.feed(down(.Pad(12)))
+    assert i.just_used() == .Second(12) && i.pad_down() == .Some(12)
+    later(mut i, 0.1)
+    i.feed(.Up { key: .Pad(12) })
+    i.feed(.Up { key: .Pad(2) })
+    assert i.just_used() == .None
+    later(mut i, 0.1)
+    i.feed(down(.Pad(2)))
+    later(mut i, 1.0)
+    i.feed(.Up { key: .Pad(2) })
+    assert i.just_used() == .Pad(2)
+}
+
+test "the button of the second layer may be shared with what a tap does, not with what lasts" {
+    let (a, _) = layered()
+    assert a.conflicts(VIEW, 2, .Pad(2)).is_empty() && a.conflicts(LAYER, 2, .Pad(2)).is_empty() && a.conflicts(DRIVE, 2, .Second(11)).is_empty()
+    assert a.conflicts(LAYER, 2, .Pad(9)) == [(ROLL, 2)]
+    // The button itself cannot be pressed while it is held.
+    assert a.conflicts(LAYER, 2, .Pad(11)) == [(RISE, 2), (DRIVE, 2)] && a.conflicts(DRIVE, 2, .Second(2)) == [(LAYER, 2)]
+    for s in [Source.Second(12), .Pad(3)] { assert Source.from_code(s.code()) == .Some(s) }
+    provide { sdl.Sdl } {
+        assert a.describe(.Second(11), false) == "X + D-pad up" && a.describe(.Second(9), true) == "Square + L1"
+        assert a.prompt(DRIVE, Input { on_pad: true }) == "X + D-pad up"
+        // Without a button that opens it there is no second layer, and no prompt speaks of it.
+        a.list[LAYER].slots[2] = .None
+        assert a.describe(.Second(11), false) == "" && a.prompt(DRIVE, Input { on_pad: true }) == "not bound"
+    }
+}

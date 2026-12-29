@@ -13,6 +13,8 @@ pub enum Source {
     Label(u32)
     Mouse(u32)
     Pad(u32)
+    /// This gamepad button, pressed while the one for the second layer is held: "X + D-pad up".
+    Second(u32)
     /// A stick or trigger in one direction.
     Axis { axis: u32, positive: bool }
 }
@@ -37,13 +39,30 @@ pub enum InputEvent {
     Focus(bool)
 }
 
-@derive(Copy) priv struct Held { key: Source, label: Source }
+@derive(Copy) priv struct Held {
+    key: Source
+    label: Source
+    since: f64 = 0.0
+    /// Went down while the second layer was open. It belongs to that layer until it is let go.
+    second: bool = false
+    /// Opens the second layer. For itself it only counts when it is let go quickly, with nothing else pressed meanwhile.
+    opens: bool = false
+    spent: bool = false
+}
+
+/// Seconds: who holds the button of the second layer longer wants to know what is on it, or thinks twice.
+priv const TAP: f64 = 0.35
 
 pub struct Input {
     held: Vec<Held> = []
     pressed: Vec<Held> = []
     released: Vec<Held> = []
     repeated: Vec<Held> = []
+    tapped: Vec<Source> = []
+    /// The gamepad buttons that open the second layer while they are held: `Actions.openers`.
+    pub openers: [Source; 2] = [.None, .None]
+    /// Seconds on any clock, to tell a tap from holding; `Window.poll` sets it.
+    pub time: f64 = 0.0
     axes: [f32; 6] = [0.0; 6]
     axes_before: [f32; 6] = [0.0; 6]
     /// How far the mouse moved since the last frame.
@@ -65,6 +84,7 @@ pub fn Input.next_frame(mut i: Input) {
     i.pressed.clear()
     i.released.clear()
     i.repeated.clear()
+    i.tapped.clear()
     i.motion = math.Vec2.ZERO
     i.wheel = 0.0
     i.text = ""
@@ -74,7 +94,10 @@ pub fn Input.next_frame(mut i: Input) {
 pub fn Input.feed(mut i: Input, event: InputEvent) {
     match event {
         .Down { key, label, repeat } => {
-            let one = Held { key, label }
+            let opens = key is .Pad(_) && (key == i.openers[0] || key == i.openers[1])
+            let second = key is .Pad(_) && !opens && i.held.any(|h: Held| -> bool { h.opens })
+            if second { i.spend() }
+            let one = Held { key, label, since: i.time, second, opens }
             if repeat { i.repeated.push(one); return }
             i.on_pad = key is .Pad(_)
             i.pressed.push(one)
@@ -83,7 +106,11 @@ pub fn Input.feed(mut i: Input, event: InputEvent) {
             if !i.held.any(|h: Held| -> bool { h.key == key }) { i.held.push(one) }
         }
         .Up { key } => {
-            for h in i.held { if h.key == key { i.released.push(h) } }
+            for h in i.held {
+                if h.key != key { continue }
+                i.released.push(h)
+                if h.opens && !h.spent && i.time - h.since <= TAP { i.tapped.push(key) }
+            }
             i.held.retain(|h: Held| -> bool { h.key != key })
         }
         .Motion { x, y } => i.motion = i.motion.add(math.Vec2.new(x, y))
@@ -106,6 +133,15 @@ pub fn Input.feed(mut i: Input, event: InputEvent) {
     }
 }
 
+/// What is held now does nothing more when it is let go: a menu has opened meanwhile, say.
+pub fn Input.spend(mut i: Input) { for n in 0..i.held.len() { i.held[n].spent = true } }
+
+/// How long the second layer has been open, in seconds, if it is.
+pub fn Input.opened(i: Input) -> Option<f64> {
+    for h in i.held { if h.opens { return .Some(i.time - h.since) } }
+    .None
+}
+
 priv fn has(list: [Held], s: Source) -> bool {
     for h in list { if h.key == s || h.label == s { return true } }
     false
@@ -119,15 +155,23 @@ priv fn pushed(axes: [f32; 6], s: Source) -> f32 {
     0.0
 }
 
-/// Anything that could be bound and went down in this frame, for the page where the player sets keys.
+/// Anything that could be bound and went down in this frame, for the page where the player sets keys. The button of the
+/// second layer counts when it is let go, since another may follow.
 pub fn Input.just_used(i: Input) -> Source {
-    if i.pressed.len() > 0 { return i.pressed[0].key }
+    for h in i.released { if h.opens && !h.spent { return h.key } }
+    for h in i.pressed { if h.second && h.key is .Pad(n) { return .Second(n) } else if !h.opens { return h.key } }
     for a in 0u32..6 {
         for positive in [false, true] {
             let s = Source.Axis { axis: a, positive }
             if pushed(i.axes, s) > 0.6 && pushed(i.axes_before, s) <= 0.6 { return s }
         }
     }
+    .None
+}
+
+/// The gamepad button that went down in this frame, whatever it is good for.
+pub fn Input.pad_down(i: Input) -> Option<u32> {
+    for h in i.pressed { if h.key is .Pad(n) { return .Some(n) } }
     .None
 }
 
@@ -149,6 +193,8 @@ pub struct Action {
     pub deadzone: f32
     /// Press once for on, again for off, instead of holding.
     pub toggles: bool = false
+    /// It lasts as long as the button is down: moving, firing. Such an action cannot share a button with the second layer.
+    pub lasts: bool = false
     latched: bool = false
 }
 
@@ -157,7 +203,31 @@ pub fn Action.new(name: str, label: str, group: str, slots: [Source; 4], deadzon
 }
 
 /// The game's actions; it refers to them by their place in the list.
-pub struct Actions { pub list: Vec<Action> = [] }
+pub struct Actions {
+    pub list: Vec<Action> = []
+    /// The one whose gamepad buttons open the second layer.
+    pub opener: Option<u64> = .None
+}
+
+/// For `Input.openers`.
+pub fn Actions.openers(a: Actions) -> [Source; 2] { if a.opener is .Some(id) { [a.list[id].slots[2], a.list[id].slots[3]] } else { [.None, .None] } }
+
+/// Whether `h` is what `s` means. In the second layer a button does what it does there; without anything there, the usual.
+priv fn Actions.means(a: Actions, h: Held, s: Source) -> bool {
+    if s is .Second(n) { return h.second && h.key == .Pad(n) }
+    if h.key != s && h.label != s || h.opens { return false }
+    !h.second || !a.is_second(h.key)
+}
+
+priv fn Actions.is_second(a: Actions, key: Source) -> bool {
+    if key is .Pad(n) { for x in a.list { if x.slots[2] == .Second(n) || x.slots[3] == .Second(n) { return true } } }
+    false
+}
+
+priv fn Actions.has(a: Actions, list: [Held], s: Source) -> bool {
+    for h in list { if a.means(h, s) { return true } }
+    false
+}
 
 /// How far the action is pushed, 0..1. Keys and buttons are all or nothing.
 pub fn Actions.strength(a: Actions, i: Input, id: u64) -> f32 {
@@ -165,7 +235,7 @@ pub fn Actions.strength(a: Actions, i: Input, id: u64) -> f32 {
     let dead = a.list[id].deadzone
     for s in a.list[id].slots {
         if s == .None { continue }
-        if has(i.held, s) || has(i.pressed, s) { return 1.0 }
+        if a.has(i.held, s) || a.has(i.pressed, s) || i.tapped.contains(s) { return 1.0 }
         let v = pushed(i.axes, s)
         if v > dead { best = std.f32.max(best, std.f32.min((v - dead) / (1.0 - dead), 1.0)) }
     }
@@ -179,7 +249,7 @@ pub fn Actions.pressed(a: Actions, i: Input, id: u64) -> bool {
     let dead = a.list[id].deadzone
     for s in a.list[id].slots {
         if s == .None { continue }
-        if has(i.pressed, s) || pushed(i.axes, s) > dead && pushed(i.axes_before, s) <= dead { return true }
+        if a.has(i.pressed, s) || i.tapped.contains(s) || pushed(i.axes, s) > dead && pushed(i.axes_before, s) <= dead { return true }
     }
     false
 }
@@ -201,12 +271,20 @@ pub fn Actions.release_all(mut a: Actions) { for id in 0..a.list.len() { a.list[
 
 pub fn Actions.find(a: Actions, name: str) -> Option<u64> { a.list.find_index(|x: Action| -> bool { x.name == name }) }
 
+/// Whether action `one` bound to `x` and `other` bound to `y`, which are the same button if `same`, get in each other's way.
+/// The button that opens the second layer may do something else when it is tapped, but nothing in the second layer.
+pub fn Actions.clash(a: Actions, one: u64, x: Source, other: u64, y: Source, same: bool) -> bool {
+    if one == other || a.opener != .Some(one) && a.opener != .Some(other) { return same }
+    if x is .Pad(n) && y == .Second(n) || y is .Pad(m) && x == .Second(m) { return true }
+    same && a.list[if a.opener == .Some(one) { other } else { one }].lasts
+}
+
 /// The other places that react to the same thing.
 pub fn Actions.conflicts(a: Actions, id: u64, slot: u64, wanted: Source) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
     if wanted == .None { return out }
     for k in 0..a.list.len() {
-        for s in 0..SLOTS { if (k != id || s != slot) && a.list[k].slots[s] == wanted { out.push((k, s)) } }
+        for s in 0..SLOTS { let x = a.list[k].slots[s]; if (k != id || s != slot) && x != .None && a.clash(id, wanted, k, x, x == wanted) { out.push((k, s)) } }
     }
     out
 }
@@ -219,7 +297,7 @@ pub fn Actions.bind(mut a: Actions, id: u64, slot: u64, to: Source) {
 
 pub fn Actions.reset(mut a: Actions, id: u64) { a.list[id].slots = a.list[id].defaults }
 
-/// Text for the settings file: `key:26`, `label:109`, `mouse:1`, `pad:0`, `axis:1:-`; empty: not bound.
+/// Text for the settings file: `key:26`, `label:109`, `mouse:1`, `pad:0`, `second:12`, `axis:1:-`; empty: not bound.
 pub fn Source.code(s: Source) -> str {
     match s {
         .None => ""
@@ -227,6 +305,7 @@ pub fn Source.code(s: Source) -> str {
         .Label(n) => "label:$n"
         .Mouse(n) => "mouse:$n"
         .Pad(n) => "pad:$n"
+        .Second(n) => "second:$n"
         .Axis { axis, positive } => if positive { "axis:$axis:+" } else { "axis:$axis:-" }
     }
 }
@@ -243,7 +322,7 @@ pub fn Source.from_code(code: str) -> Option<Source> {
         return if parts[2] == "+" { .Some(.Axis { axis: n, positive: true }) } else if parts[2] == "-" { .Some(.Axis { axis: n, positive: false }) } else { .None }
     }
     if parts.len() != 2 { return .None }
-    if kind == "key" { .Some(.Key(n)) } else if kind == "label" { .Some(.Label(n)) } else if kind == "mouse" { .Some(.Mouse(n)) } else if kind == "pad" { .Some(.Pad(n)) } else { .None }
+    if kind == "key" { .Some(.Key(n)) } else if kind == "label" { .Some(.Label(n)) } else if kind == "mouse" { .Some(.Mouse(n)) } else if kind == "pad" { .Some(.Pad(n)) } else if kind == "second" { .Some(.Second(n)) } else { .None }
 }
 
 priv const PAD_NAMES: [str; 21] = ["A", "B", "X", "Y", "Back", "Guide", "Start", "L stick click", "R stick click", "LB", "RB", "D-pad up", "D-pad down", "D-pad left", "D-pad right", "Share", "Paddle 1", "Paddle 2", "Paddle 3", "Paddle 4", "Touchpad"]
@@ -264,12 +343,17 @@ pub fn Source.describe(s: Source, playstation: bool) -> str needs { sdl.Sdl } {
             if n == MOUSE_LEFT { "Left mouse" } else if n == MOUSE_RIGHT { "Right mouse" } else if n == MOUSE_MIDDLE { "Middle mouse" }
             else if n == WHEEL_UP { "Wheel up" } else if n == WHEEL_DOWN { "Wheel down" } else { "Mouse $n" }
         }
-        .Pad(n) => if playstation && n < 11 { PLAYSTATION_NAMES[n.to_u64()].clone() } else if n < 21 { PAD_NAMES[n.to_u64()].clone() } else { "Button $n" }
+        .Pad(n) => pad_name(n, playstation)
+        .Second(n) => "+ ${pad_name(n, playstation)}"
         .Axis { axis, positive } => {
             if playstation && axis == 4 { "L2" } else if playstation && axis == 5 { "R2" }
             else if axis < 6 { AXIS_NAMES[axis.to_u64() * 2 + (if positive { 1 } else { 0 })].clone() } else { "Axis $axis" }
         }
     }
+}
+
+pub fn pad_name(button: u32, playstation: bool) -> str {
+    if playstation && button < 11 { PLAYSTATION_NAMES[button.to_u64()].clone() } else if button < 21 { PAD_NAMES[button.to_u64()].clone() } else { "Button $button" }
 }
 
 /// SDL says "Left Shift", "Keypad 5" and "Escape".
@@ -278,10 +362,19 @@ priv fn shorter(name: str) -> str {
     else if name == "Left Alt" { "Alt" } else if name == "Left GUI" { "Super" } else { name.replace("Keypad ", "Num ") }
 }
 
+/// Like `Source.describe`, with the button that has to be held: "X + D-pad up". Nothing if there is none: then the binding does nothing either.
+pub fn Actions.describe(a: Actions, s: Source, playstation: bool) -> str needs { sdl.Sdl } {
+    if s is .Second(_) {
+        for o in a.openers() { if o != .None { return "${o.describe(playstation)} ${s.describe(playstation)}" } }
+        return ""
+    }
+    s.describe(playstation)
+}
+
 /// "F" or "Shift, Mouse 4"; "not bound" if there is nothing.
 pub fn Actions.prompt(a: Actions, id: u64, i: Input) -> str needs { sdl.Sdl } {
     let from: u64 = if i.on_pad { 2 } else { 0 }
-    let one = a.list[id].slots[from].describe(i.playstation)
-    let two = a.list[id].slots[from + 1].describe(i.playstation)
+    let one = a.describe(a.list[id].slots[from], i.playstation)
+    let two = a.describe(a.list[id].slots[from + 1], i.playstation)
     if one == "" && two == "" { "not bound" } else if one == "" { two } else if two == "" { one } else { "$one, $two" }
 }
