@@ -81,7 +81,7 @@ pub fn order_words(g: sim.Galaxy, order: sim.Order) -> str {
         }
         .AutoTrade(route) => {
             let near = if route.home is .Some(home) { " around ${g.sectors[home].name}" } else { "" }
-            "Trade automatically$near, up to ${jumps_text(route.max_jumps)}"
+            "Auto-trade$near, up to ${jumps_text(route.max_jumps)}"
         }
         .Supply { station, .. } => "Supply ${g.stations[station].name}"
         .Mine { sector, ware, .. } => "Mine ${if ware is .Some(w) { w.name() } else { "anything" }} in ${g.sectors[sector].name}"

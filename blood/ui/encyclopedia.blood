@@ -1,0 +1,405 @@
+/// Reference: wares with those who make and use them, ship classes, types of stations, and the factions.
+namespace ui
+
+@derive(Copy, Eq, Show, std.EnumTag) pub enum Chapter { Wares, Ships, Stations, Factions }
+
+struct Book {
+    chapter: Chapter = .Wares
+    wares: Table
+    ships: Table
+    stations: Table
+    factions: Table
+    ware: data.Ware = .EnergyCells
+    class: data.ShipClass = .Marlin
+    kind: data.StationType = .SolarPlant
+    faction: data.Faction = .Meridian
+    /// The class it is compared with: 0 is none.
+    with: u64 = 1
+    /// What wares cost on average where the player has been, by `Ware.tag()`.
+    prices: Vec<i64> = []
+    // --- About the entry that is open, looked up every other second.
+    wait: f32 = 0.0
+    makers: Vec<Quote> = []
+    users: Vec<Quote> = []
+    /// Stations of the type, yards that build the class, or sectors.
+    places: Vec<u64> = []
+    facts: Option<sim.FactionInfo> = .None
+}
+
+fn Book.new() -> Book {
+    let b = Book {
+        wares: Table.new("book wares", [
+            Column { title: "Ware", width: 150.0, grows: 1.2 }
+            Column { title: "Stage", width: 112.0, grows: 0.6, tip: "Raw wares are mined or made from nothing, the others from lower stages" }
+            Column { title: "Average now", width: 110.0, number: true, tip: "In the sectors you know" }
+            Column { title: "Usual range", width: 120.0, number: true, sorts: false }
+            Column { title: "Size m³", width: 80.0, number: true, tip: "Of one unit" }
+        ])
+        ships: Table.new("book ships", [
+            Column { title: "Class", width: 100.0, grows: 1.0 }
+            Column { title: "Role", width: 90.0, grows: 0.6 }
+            Column { title: "Size", width: 60.0, spare: 3 }
+            Column { title: "Hull", width: 74.0, number: true, spare: 1 }
+            Column { title: "Shield", width: 74.0, number: true, spare: 2 }
+            Column { title: "Hold m³", width: 84.0, number: true }
+            Column { title: "Speed m/s", width: 92.0, number: true, tip: "With the travel drive" }
+            Column { title: "List price", width: 104.0, number: true }
+        ])
+        stations: Table.new("book stations", [
+            Column { title: "Type", width: 118.0, grows: 0.7 }
+            Column { title: "Makes", width: 185.0, grows: 1.0 }
+            Column { title: "Uses", width: 236.0, grows: 1.6 }
+            Column { title: "Known", width: 70.0, number: true, spare: 1, tip: "How many stand in the sectors you know" }
+        ])
+        factions: Table.new("book factions", [
+            Column { title: "Faction", width: 170.0, grows: 1.2 }
+            Column { title: "Your standing", width: 124.0, grows: 0.6, number: true }
+            Column { title: "Sectors", width: 84.0, number: true }
+            Column { title: "Stations", width: 84.0, number: true }
+            Column { title: "Ships", width: 84.0, number: true }
+        ])
+    }
+    b.wares.by = 1
+    b.ships.by = 7
+    b
+}
+
+/// Opens an entry; `key` is the tag of what it is about.
+fn Screens.look_up(mut c: Screens, chapter: Chapter, key: u64) {
+    c.book.chapter = chapter
+    match chapter { .Wares => c.book.ware = data.WARES[key], .Ships => c.book.class = data.SHIP_CLASSES[key], .Stations => c.book.kind = data.STATION_TYPES[key], .Factions => c.book.faction = data.FACTIONS[key] }
+    c.book.wait = 0.0
+    c.go = .Some(.To(.Encyclopedia))
+}
+
+fn stage_name(t: data.Tier) -> str { match t { .Raw => "Raw", .Refined => "Refined", .Component => "Component", .HighTech => "High tech" } }
+
+priv fn rank_of(t: data.Tier) -> f64 { match t { .Raw => 0.0, .Refined => 1.0, .Component => 2.0, .HighTech => 3.0 } }
+
+/// How many of each type stand where the player has been.
+priv fn known_types(g: sim.Galaxy) -> Vec<u64> {
+    let out: Vec<u64> = Vec.filled(data.STATION_TYPES.len(), 0)
+    for s in g.stations { if g.sectors[s.sector].known { out[s.kind.tag()] += 1 } }
+    out
+}
+
+/// Who sells a ware, the cheapest first, or who buys it, the dearest first.
+priv fn traders_of(g: sim.Galaxy, ware: data.Ware, sellers: bool) -> Vec<Quote> {
+    let out: Vec<Quote> = []
+    let from = if g.player_slot() is .Some(slot) { g.ships[slot].sector } else { 0 }
+    for k in 0..g.stations.len() {
+        let s = g.stations[k]
+        if !(if sellers { s.sells(ware) } else { s.buys(ware) }) || !deals_with(g, k) { continue }
+        out.push(Quote { station: k, price: s.price(ware), jumps: g.jumps(from, s.sector) ?? 99, units: if sellers { s.units(ware) } else { s.room(ware) } })
+    }
+    out.sort_by(|a: Quote, b: Quote| -> std.Ordering { if sellers { a.price.cmp(b.price) } else { b.price.cmp(a.price) } })
+    out.truncate(10)
+    out
+}
+
+/// The slow part: about the entry that is open.
+priv fn Book.study(mut b: Book, g: sim.Galaxy) {
+    b.places.clear()
+    match b.chapter {
+        .Wares => {
+            b.makers = traders_of(g, b.ware, true)
+            b.users = traders_of(g, b.ware, false)
+            for i in 0..g.sectors.len() { if g.sectors[i].known && g.sectors[i].fields.any(|f: sim.Field| -> bool { f.ware == b.ware }) { b.places.push(i) } }
+        }
+        .Ships => for i in 0..g.stations.len() {
+            if !Screens.is_yard(g, i) || !deals_with(g, i) { continue }
+            if g.ships_for_sale(i).any(|o: sim.ShipOffer| -> bool { o.class == b.class }) { b.places.push(i) }
+        }
+        .Stations => for i in 0..g.stations.len() { if g.stations[i].kind == b.kind && g.sectors[g.stations[i].sector].known { b.places.push(i) } }
+        .Factions => {
+            for i in 0..g.sectors.len() { if g.sectors[i].owner == b.faction { b.places.push(i) } }
+            b.facts = .Some(g.faction_info(b.faction))
+        }
+    }
+}
+
+fn Screens.book_page(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, page: Rect) {
+    let rest = page
+    let now = c.book.chapter.tag()
+    if u.tabs(id("chapters"), rest.cut_top(40.0, 14.0), ["Wares", "Ships", "Stations", "Factions"], mut now) {
+        c.book.chapter = [Chapter.Wares, .Ships, .Stations, .Factions][now]
+        c.turn(mut u, false)
+        return
+    }
+    let first = c.shown <= u.dt
+    let card = u.plate(rest.cut_right(std.f32.clamp(rest.w * 0.38, 490.0, 720.0), 14.0))
+    let list = u.plate(rest)
+    u.start_here()
+    let chose = match c.book.chapter { .Wares => c.wares_list(mut u, g, list, first), .Ships => c.classes_list(mut u, list, first), .Stations => c.types_list(mut u, g, list, first), .Factions => c.factions_list(mut u, g, list, first) }
+    if chose { u.rewind(id("entry")) }
+    c.book.wait -= u.dt
+    if chose || first || c.book.wait <= 0.0 { c.book.wait = 2.0; c.book.study(g) }
+    match c.book.chapter { .Wares => c.ware_entry(mut u, g, card), .Ships => c.class_entry(mut u, g, card), .Stations => c.type_entry(mut u, g, card), .Factions => c.faction_entry(mut u, mut g, card) }
+}
+
+// --- The lists ------------------------------------------------------------------------------------------------
+
+priv fn Screens.wares_list(mut c: Screens, mut u: Ui, g: sim.Galaxy, box: Rect, first: bool) -> bool {
+    if c.book.wares.wants_rows(u, 2.0) || first {
+        c.book.wares.lines.clear()
+        c.book.prices = [g.price_range(w).average for w in data.WARES]
+        for w in data.WARES {
+            c.book.wares.add(key_of(w), match c.book.wares.by {
+                0 => .Text(w.name()), 1 => .Number(rank_of(w.tier())), 2 => .Number(c.book.prices[w.tag()].to_f64()), _ => .Number(w.volume())
+            })
+        }
+        c.book.wares.arrange()
+    }
+    c.book.wares.selected = key_of(c.book.ware)
+    let (from, to) = u.begin_table(mut c.book.wares, box)
+    for i in from..to {
+        let .Some(key) = u.row(mut c.book.wares, i) else { continue }
+        let w = ware_of(key)
+        u.cell(c.book.wares, 0, Cell { text: w.name() })
+        u.cell(c.book.wares, 1, Cell { text: stage_name(w.tier()), color: TEXT_DIM })
+        u.cell(c.book.wares, 2, if c.book.prices[w.tag()] > 0 { Cell { text: grouped(c.book.prices[w.tag()]) } } else { Cell { text: "Unknown", color: TEXT_DIM } })
+        u.cell(c.book.wares, 3, Cell { text: "${grouped(w.low())} to ${grouped(w.high())}", color: TEXT_DIM })
+        u.cell(c.book.wares, 4, Cell { text: amount_text(w.volume()), color: TEXT_DIM })
+    }
+    let did = u.end_table(mut c.book.wares)
+    if did.chose { c.book.ware = ware_of(c.book.wares.selected) }
+    did.chose
+}
+
+priv fn Screens.classes_list(mut c: Screens, mut u: Ui, box: Rect, first: bool) -> bool {
+    if c.book.ships.wants_rows(u, 60.0) || first {
+        c.book.ships.lines.clear()
+        for k in data.SHIP_CLASSES {
+            let info = data.CLASSES[k.tag()]
+            c.book.ships.add(k.tag() + 1, match c.book.ships.by {
+                0 => .Text(info.name.clone()), 1 => .Text(role_name(info.role)), 2 => .Number(match info.size { .Small => 1.0, .Medium => 2.0, .Large => 3.0 }), 3 => .Number(info.hull), 4 => .Number(info.shield)
+                5 => .Number(info.cargo), 6 => .Number(info.travel_speed), _ => .Number(info.price.to_f64())
+            })
+        }
+        c.book.ships.arrange()
+    }
+    c.book.ships.selected = c.book.class.tag() + 1
+    let (from, to) = u.begin_table(mut c.book.ships, box)
+    for i in from..to {
+        let .Some(key) = u.row(mut c.book.ships, i) else { continue }
+        let info = data.CLASSES[key - 1]
+        let t = c.book.ships
+        u.cell(t, 0, Cell { text: info.name.clone() })
+        u.cell(t, 1, Cell { text: role_name(info.role), color: TEXT_DIM })
+        u.cell(t, 2, Cell { text: size_name(info.size), color: TEXT_DIM })
+        u.cell(t, 3, Cell { text: grouped(info.hull.to_i64()) })
+        u.cell(t, 4, Cell { text: grouped(info.shield.to_i64()) })
+        u.cell(t, 5, Cell { text: grouped(info.cargo.to_i64()) })
+        u.cell(t, 6, Cell { text: grouped(info.travel_speed.to_i64()) })
+        u.cell(t, 7, Cell { text: grouped(info.price) })
+    }
+    let did = u.end_table(mut c.book.ships)
+    if did.chose { c.book.class = data.SHIP_CLASSES[c.book.ships.selected - 1] }
+    did.chose
+}
+
+priv fn Screens.types_list(mut c: Screens, mut u: Ui, g: sim.Galaxy, box: Rect, first: bool) -> bool {
+    let known = known_types(g)
+    if c.book.stations.wants_rows(u, 2.0) || first {
+        c.book.stations.lines.clear()
+        for k in data.STATION_TYPES {
+            let info = data.STATIONS[k.tag()]
+            c.book.stations.add(k.tag() + 1, match c.book.stations.by { 0 => .Text(info.name.clone()), 1 => .Text(ware_names(info.produces)), 2 => .Text(ware_names(info.consumes)), _ => .Number(known[k.tag()].to_f64()) })
+        }
+        c.book.stations.arrange()
+    }
+    c.book.stations.selected = c.book.kind.tag() + 1
+    let (from, to) = u.begin_table(mut c.book.stations, box)
+    for i in from..to {
+        let .Some(key) = u.row(mut c.book.stations, i) else { continue }
+        let info = data.STATIONS[key - 1]
+        let t = c.book.stations
+        u.cell(t, 0, Cell { text: info.name.clone() })
+        u.cell(t, 1, if info.produces.is_empty() { Cell { text: if info.trader { "Trades" } else if info.yard { "Ships" } else { "Nothing" }, color: TEXT_DIM } } else { Cell { text: u.wares_in(t, 1, info.produces) } })
+        u.cell(t, 2, Cell { text: if info.consumes.is_empty() { "Nothing" } else { u.wares_in(t, 2, info.consumes) }, color: TEXT_DIM })
+        u.cell(t, 3, Cell { text: "${known[key - 1]}", color: if known[key - 1] == 0 { TEXT_DIM } else { TEXT } })
+    }
+    let did = u.end_table(mut c.book.stations)
+    if did.chose { c.book.kind = data.STATION_TYPES[c.book.stations.selected - 1] }
+    did.chose
+}
+
+priv fn Screens.factions_list(mut c: Screens, mut u: Ui, g: sim.Galaxy, box: Rect, first: bool) -> bool {
+    let counts: Vec<(u64, u64, u64)> = Vec.filled(data.FACTIONS.len(), (0u64, 0u64, 0u64))
+    for s in g.sectors { counts[s.owner.tag()].0 += 1 }
+    for s in g.stations { counts[s.owner.tag()].1 += 1 }
+    for slot in g.fleet { counts[g.ships[slot].owner.tag()].2 += 1 }
+    if c.book.factions.wants_rows(u, 2.0) || first {
+        c.book.factions.lines.clear()
+        for f in data.NEIGHBOURS {
+            let (sectors, stations, ships) = counts[f.tag()]
+            c.book.factions.add(f.tag() + 1, match c.book.factions.by { 0 => .Text(f.name()), 1 => .Number(g.relation(.Player, f)), 2 => .Number(sectors.to_f64()), 3 => .Number(stations.to_f64()), _ => .Number(ships.to_f64()) })
+        }
+        c.book.factions.arrange()
+    }
+    c.book.factions.selected = c.book.faction.tag() + 1
+    let (from, to) = u.begin_table(mut c.book.factions, box)
+    for i in from..to {
+        let .Some(key) = u.row(mut c.book.factions, i) else { continue }
+        let f = data.FACTIONS[key - 1]
+        let r = g.relation(.Player, f)
+        let (sectors, stations, ships) = counts[key - 1]
+        u.cell(c.book.factions, 0, Cell { text: f.name(), dot: .Some(u.vision.faction(f)) })
+        u.cell(c.book.factions, 1, Cell { text: "${standing_name(r)}  ${points(r)}", color: u.standing_color(r) })
+        u.cell(c.book.factions, 2, Cell { text: "$sectors" })
+        u.cell(c.book.factions, 3, Cell { text: "$stations" })
+        u.cell(c.book.factions, 4, Cell { text: "$ships" })
+    }
+    let did = u.end_table(mut c.book.factions)
+    if did.chose { c.book.faction = data.FACTIONS[c.book.factions.selected - 1] }
+    did.chose
+}
+
+priv fn points(standing: f64) -> str { signed((standing * 100.0).round().to_i64()) }
+
+// --- The entries ----------------------------------------------------------------------------------------------
+
+priv const LEAD: f32 = 30.0
+
+priv fn Ui.entry_head(mut u: Ui, mut rest: Rect, name: str, note: str, ink: engine.Color) {
+    u.label(rest.cut_top(30.0, 0.0), name, HEADING, TEXT, .Left)
+    u.label(rest.cut_top(26.0, 8.0), note, 16.0, ink, .Left)
+}
+
+priv fn Screens.ware_entry(mut c: Screens, mut u: Ui, g: sim.Galaxy, card: Rect) {
+    let w = c.book.ware
+    let rest = card
+    let button = Rect.new(rest.right() - 180.0, rest.y + 6.0, 180.0, BUTTON)
+    if u.button_as(id("prices on map"), button, "Prices on the map", .Normal, true, .Click) { c.go = .Some(.Prices(w)) }
+    u.entry_head(mut rest, w.name(), if w.is_legal() { stage_name(w.tier()) } else { "${stage_name(w.tier())}, illegal at lawful stations" }, if w.is_legal() { TEXT_DIM } else { u.warn() })
+    let a = u.begin_scroll(id("entry"), rest)
+    let body = Rect { h: 8000.0, w: a.body.w - 4.0, ..a.body }
+    u.pair(body.cut_top(27.0, 0.0), "Usual price", "${grouped(w.low())} to ${credits(w.high())}, ${grouped(w.average())} on average", TEXT)
+    u.pair(body.cut_top(27.0, 0.0), "Size", "${cubic(w.volume())} per unit", TEXT)
+    body.cut_top(8.0, 0.0)
+    u.section(body.cut_top(26.0, 4.0), "Average price in the galaxy")
+    u.line_chart(body.cut_top(150.0, 10.0), g.price_history(w), 300.0, " Cr")
+
+    for makes in [true, false] {
+        u.section(body.cut_top(26.0, 2.0), if makes { "Made by" } else { "Used by" })
+        let any = false
+        for k in data.STATION_TYPES {
+            let info = data.STATIONS[k.tag()]
+            for r in (if makes { info.produces } else { info.consumes }) {
+                if r.ware != w { continue }
+                any = true
+                if u.lead(nth(nth(id("types of"), k.tag()), if makes { 1 } else { 0 }), body.cut_top(LEAD, 0.0), Lead { name: info.name.clone(), note: "${grouped(r.units.to_i64())} per hour", tip: "Look up this type of station" }) { c.look_up(.Stations, k.tag()) }
+            }
+        }
+        if makes { for i in c.book.places {
+            any = true
+            if u.lead(nth(id("fields of"), i), body.cut_top(LEAD, 0.0), Lead { name: g.sectors[i].name.clone(), note: "Asteroid field", tip: "Show on the map" }) { c.go = .Some(.Show(.Sector(i))) }
+        } }
+        if !any { u.label(body.cut_top(LEAD, 0.0), if makes { "Nobody and no field you know." } else { "Nobody. Traders buy it all the same." }, 16.0, TEXT_DIM, .Left) }
+        body.cut_top(10.0, 0.0)
+    }
+    for sellers in [true, false] {
+        u.section(body.cut_top(26.0, 2.0), if sellers { "Cheapest sellers" } else { "Best buyers" })
+        let list = if sellers { c.book.makers.clone() } else { c.book.users.clone() }
+        if list.is_empty() { u.label(body.cut_top(LEAD, 0.0), if sellers { "Nobody you know sells it." } else { "Nobody you know buys it." }, 16.0, TEXT_DIM, .Left) }
+        for q in list {
+            let note = "${grouped(q.units)} ${if sellers { "in store" } else { "wanted" }}, ${jumps_text(q.jumps)}"
+            if u.lead(nth(nth(id("trader"), q.station), if sellers { 1 } else { 0 }), body.cut_top(LEAD, 0.0), Lead { name: g.stations[q.station].name.clone(), note, value: grouped(q.price), tip: "Look at the market of this station" }) { c.go = .Some(.Station { station: q.station, part: .Market }) }
+        }
+        body.cut_top(10.0, 0.0)
+    }
+    u.end_scroll(a, body.y)
+}
+
+priv fn Screens.class_entry(mut c: Screens, mut u: Ui, g: sim.Galaxy, card: Rect) {
+    let class = c.book.class
+    let info = data.CLASSES[class.tag()]
+    let rest = card
+    u.entry_head(mut rest, info.name, "${role_name(info.role)}, size ${size_name(info.size)}", TEXT_DIM)
+    let a = u.begin_scroll(id("entry"), rest)
+    let body = Rect { h: 8000.0, w: a.body.w - 4.0, ..a.body }
+    let text = match info.role {
+        .Fighter => "Small and quick. Hunts pirates and protects your trade."
+        .Freighter => "Carries wares between stations. The backbone of every company."
+        .Miner => "Collects raw wares in asteroid fields and sells them."
+        .Escort => "A heavy guard that stays with a freighter or holds a sector."
+    }
+    body.cut_top(u.paragraph(body.x, body.y, body.w, text, 17.0, TEXT) + 12.0, 0.0)
+    let other: Option<data.ClassInfo> = .None
+    if g.player_slot() is .Some(slot) {
+        let mine = g.ships[slot].class
+        if mine != class {
+            let _ = u.dropdown(id("book compare"), body.cut_top(BUTTON, 10.0), ["Compare with nothing", "Compare with your ${mine.name()}"], mut c.book.with, "Compare", true)
+            if c.book.with == 1 { other = .Some(data.CLASSES[mine.tag()].clone()) }
+        }
+    }
+    u.class_stats(mut body, info, other)
+    if info.mining > 0.0 { u.label(body.cut_top(24.0, 0.0), "Has mining equipment.", 16.0, TEXT_DIM, .Left) }
+    u.pair(body.cut_top(30.0, 10.0), "List price", credits(info.price), TEXT)
+    u.section(body.cut_top(26.0, 2.0), "Sold at")
+    if c.book.places.is_empty() { u.label(body.cut_top(LEAD, 0.0), "No shipyard you know sells it.", 16.0, TEXT_DIM, .Left) }
+    let places = c.book.places.clone()
+    for i in places { if u.lead(nth(id("place"), i), body.cut_top(LEAD, 0.0), Lead { name: g.stations[i].name.clone(), note: g.sectors[g.stations[i].sector].name.clone(), tip: "Look at the shipyard" }) { c.go = .Some(.Station { station: i, part: .Yard }) } }
+    u.end_scroll(a, body.y + 6.0)
+}
+
+priv fn Screens.type_entry(mut c: Screens, mut u: Ui, g: sim.Galaxy, card: Rect) {
+    let kind = c.book.kind
+    let info = data.STATIONS[kind.tag()]
+    let rest = card
+    if is_licensed(kind) {
+        let button = Rect.new(rest.right() - 150.0, rest.y + 6.0, 150.0, BUTTON)
+        if u.button_as(id("build this"), button, "Build one", .Normal, true, .Click) { c.office.kind = kind; c.office.wait = 0.0; c.go_to_division(.Build) }
+    }
+    u.entry_head(mut rest, info.name, if info.trader { "Trades many wares" } else if info.yard { "Builds ships" } else if info.produces.is_empty() { "Lives off trade" } else { "Production" }, TEXT_DIM)
+    let a = u.begin_scroll(id("entry"), rest)
+    let body = Rect { h: 8000.0, w: a.body.w - 4.0, ..a.body }
+    c.chain(mut u, body.cut_top(chain_height(kind), 12.0), kind, [])
+    if !info.produces.is_empty() { u.pair(body.cut_top(28.0, 0.0), "Value per hour", credits(margin_of(kind)), TEXT) }
+    u.pair(body.cut_top(28.0, 10.0), "Build one yourself", if is_licensed(kind) { credits(sim.station_cost(kind).total()) } else { "No licence is sold" }, TEXT)
+    u.section(body.cut_top(26.0, 2.0), "Known stations")
+    if c.book.places.is_empty() { u.label(body.cut_top(LEAD, 0.0), "None that you know of.", 16.0, TEXT_DIM, .Left) }
+    let places = c.book.places.clone()
+    for i in places { if u.lead(nth(id("place"), i), body.cut_top(LEAD, 0.0), Lead { name: g.stations[i].name.clone(), note: g.sectors[g.stations[i].sector].name.clone(), tip: "Show on the map" }) { c.go = .Some(.Show(.Station(i))) } }
+    u.end_scroll(a, body.y + 6.0)
+}
+
+priv fn is_licensed(kind: data.StationType) -> bool { data.STATIONS[kind.tag()].licence is .Some(_) }
+
+priv fn faction_names(list: [data.Faction]) -> str {
+    let out = ""
+    for f in list { if f != .Player { out = if out == "" { f.name() } else { "$out, ${f.name()}" } } }
+    if out == "" { "None" } else { out }
+}
+
+priv fn Screens.faction_entry(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, card: Rect) {
+    let f = c.book.faction
+    let r = g.relation(.Player, f)
+    let rest = card
+    u.entry_head(mut rest, f.name(), "You are ${standing_name(r)}: ${points(r)} of 100", u.standing_color(r))
+    let a = u.begin_scroll(id("entry"), rest)
+    let body = Rect { h: 8000.0, w: a.body.w - 4.0, ..a.body }
+    body.cut_top(u.paragraph(body.x, body.y, body.w, f.text(), 17.0, TEXT) + 10.0, 0.0)
+    body.cut_top(u.paragraph(body.x, body.y, body.w, "Trade, missions and shooting their enemies raise your standing. Attacking their ships lowers it. At -50 they refuse docking and open fire.", SMALL, TEXT_DIM) + 10.0, 0.0)
+    let fine = g.fine_cost(f)
+    if fine > 0 {
+        if u.button_as(id("settle"), body.cut_top(BUTTON, 6.0), "Settle for ${credits(fine)}", .Primary, fine <= g.credits, .Click) {
+            let ok = true
+            g.settle_fine(f) catch { sim.Refused { why } => { c.refuse(mut u, why); ok = false } }
+            if ok { c.done(mut u, "${f.name()} let you dock again"); c.book.wait = 0.0 }
+        }
+        body.cut_top(u.paragraph(body.x, body.y, body.w, "Pays for what you did, so that they stop shooting at you.", SMALL, TEXT_DIM) + 10.0, 0.0)
+    }
+    if c.book.facts is .Some(k) {
+        u.pair(body.cut_top(27.0, 0.0), "Freighters and miners", grouped((k.freighters + k.miners).to_i64()), TEXT)
+        u.pair(body.cut_top(27.0, 0.0), "Warships", grouped(k.warships.to_i64()), TEXT)
+        u.tell(mut body, "Allies", faction_names(k.allies), TEXT)
+        u.tell(mut body, "Enemies", faction_names(k.enemies), TEXT)
+    }
+    body.cut_top(10.0, 0.0)
+    u.section(body.cut_top(26.0, 2.0), "Sectors")
+    if c.book.places.is_empty() { u.label(body.cut_top(LEAD, 0.0), "They hold no sector.", 16.0, TEXT_DIM, .Left) }
+    let places = c.book.places.clone()
+    for i in places { if u.lead(nth(id("place"), i), body.cut_top(LEAD, 0.0), Lead { name: g.sectors[i].name.clone(), note: security_name(g.sectors[i].security), tip: "Show on the map" }) { c.go = .Some(.Show(.Sector(i))) } }
+    u.end_scroll(a, body.y + 6.0)
+}

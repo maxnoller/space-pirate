@@ -147,10 +147,9 @@ test "the gamepad reaches every part and every page" {
             v.frames(2)
             assert v.c.part == part
         }
-        v.tap(.Pad(10))
-        assert v.c.tab() == .Some(.Missions)
+        for tab in [Tab.Company, .Missions, .Encyclopedia, .Map, .Station] { v.tap(.Pad(10)); assert v.c.tab() == .Some(tab) }
         v.tap(.Pad(9))
-        assert v.c.tab() == .Some(.Station)
+        assert v.c.tab() == .Some(.Map)
         v.tap(.Pad(1))
         assert !v.c.is_open()
     }
@@ -342,6 +341,23 @@ fn Visit.tour(mut v: Visit) -> str {
     v.frames(20)
     let what = v.p.misplaced()
     if what != "" { wrong.push("\nmap, placing: $what") }
+    v.c.open_tab(mut v.p.m, .Company)
+    v.frames(2)
+    wrong.push(v.look("Overview", "company"))
+    for name in ["Ships (", "Stations (", "Build a station"] { wrong.push(v.look(name, "company, $name")) }
+    v.c.office.ship = mule
+    wrong.push(v.look("Ships (", "company, a freighter"))
+    v.c.open_tab(mut v.p.m, .Encyclopedia)
+    v.frames(2)
+    for name in ["Wares", "Ships", "Stations", "Factions"] { wrong.push(v.look(name, "encyclopedia, $name")) }
+    for (chapter, n) in [(Chapter.Wares, data.WARES.len()), (.Ships, data.SHIP_CLASSES.len()), (.Stations, data.STATION_TYPES.len()), (.Factions, data.FACTIONS.len())] {
+        for key in (if chapter == .Factions { 1u64 } else { 0 })..n {
+            v.c.look_up(chapter, key)
+            v.frames(2)
+            let what = v.p.misplaced()
+            if what != "" { wrong.push("\nencyclopedia, $chapter $key: $what") }
+        }
+    }
     wrong
 }
 
@@ -355,7 +371,12 @@ fn Visit.look(mut v: Visit, tab: str, name: str) -> str {
 test "every page fits on every screen" {
     let (font, shapes_file) = provide { std.sys.Host } { (measures()?, library()?) }
     provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
-        let g = docked_company(400_000)
+        let g = docked_company(1_400_000)
+        let _ = own_works(mut g)
+        let _ = g.build_station(.SolarPlant, sim.Place { sector: 0, position: math.Vec3.new(-9000.0, 0.0, 9000.0) })?
+        let trader = g.add_ship(.Mule, sim.Place { sector: 0, position: math.Vec3.ZERO }, .Player, "Long Patience")
+        g.hire_pilot(trader, .None)?
+        g.set_orders(trader, [.AutoTrade(sim.Route { max_jumps: 3 })])?
         g.advance(1800.0)
         for slot in g.fleet.clone() { g.ships[slot].docked = .Some(g.sectors[0].stations[0]); g.ships[slot].hull = 0.4 }
         let wrong = ""

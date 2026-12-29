@@ -8,12 +8,14 @@ namespace ui
 
 @derive(Copy, Eq, Show, std.EnumTag) pub enum Tab { Map, Station, Company, Missions, Encyclopedia }
 
-struct TabInfo { tab: Tab, name: str, action: str, tip: str }
+struct TabInfo { tab: Tab, name: str, action: str }
 
-const TABS: [TabInfo; 3] = [
-    TabInfo { tab: .Map, name: "Map", action: "open_map", tip: "The galaxy, your ships and their orders" },
-    TabInfo { tab: .Station, name: "Station", action: "", tip: "Trade, ships and services at a station" },
-    TabInfo { tab: .Missions, name: "Missions", action: "open_missions", tip: "Offers and active missions" },
+const TABS: [TabInfo; 5] = [
+    TabInfo { tab: .Map, name: "Map", action: "open_map" }
+    TabInfo { tab: .Station, name: "Station", action: "" }
+    TabInfo { tab: .Company, name: "Company", action: "open_company" }
+    TabInfo { tab: .Missions, name: "Missions", action: "open_missions" }
+    TabInfo { tab: .Encyclopedia, name: "Encyclopedia", action: "" }
 ]
 
 /// Where a button leads.
@@ -33,10 +35,12 @@ const TABS: [TabInfo; 3] = [
     Show(Thing)
     /// To the map, to choose a place for a station.
     Found(data.StationType)
+    /// To the map, with the prices of a ware.
+    Prices(data.Ware)
 }
 
 /// What a page asks before it does something that cannot be undone.
-@derive(Copy) enum Sure { SellShip(u32), Abandon(u32) }
+@derive(Copy) enum Sure { SellShip(u32), Abandon(u32), Dismiss(u32) }
 
 struct Doubt { what: Sure, dialog: Dialog }
 
@@ -72,6 +76,8 @@ pub struct Screens {
     pilots: Pilots = Pilots.new()
     board: Board = Board.new()
     form: OrderForm = OrderForm {}
+    office: Office = Office.new()
+    book: Book = Book.new()
     /// Which missions the page of missions shows.
     lists: u64 = 0
 }
@@ -117,6 +123,8 @@ fn Screens.page_number(c: Screens) -> u64 {
     match c.open {
         .Some(.Station) => 200 + c.part.tag()
         .Some(.Missions) => 100 + Tab.Missions.tag() * 10 + c.lists
+        .Some(.Company) => 210 + c.office.part.tag()
+        .Some(.Encyclopedia) => 220 + c.book.chapter.tag()
         .Some(tab) => 100 + tab.tag() * 10
         .None => 0
     }
@@ -138,7 +146,7 @@ fn Screens.follow(mut c: Screens, mut u: Ui, go: Go) {
             c.checked = 0.0
             c.turn(mut u, true)
         }
-        .Show(_) | .Found(_) => { let fresh = c.open != .Some(.Map); c.open = .Some(.Map); c.turn(mut u, fresh) }
+        .Show(_) | .Found(_) | .Prices(_) => { let fresh = c.open != .Some(.Map); c.open = .Some(.Map); c.turn(mut u, fresh) }
         .Close | .Undock | .Course(_) | .Pursue(_) | .Mark { .. } | .Uncourse => {}
     }
 }
@@ -172,7 +180,8 @@ pub fn Screens.frame(mut c: Screens, mut m: Menus, mut s: session.Session, i: en
         .Station => c.station_page(mut m.u, mut s.galaxy, page)
         .Missions => c.missions_page(mut m.u, mut s.galaxy, page)
         .Map => c.map_page(mut m.u, mut s.galaxy, i, page)
-        .Company | .Encyclopedia => {}
+        .Company => c.company_page(mut m.u, mut s.galaxy, page)
+        .Encyclopedia => c.book_page(mut m.u, mut s.galaxy, page)
     }
     m.u.alpha = 1.0
     c.status_line(mut m.u, foot, tab)
@@ -202,6 +211,7 @@ pub fn Screens.frame(mut c: Screens, mut m: Menus, mut s: session.Session, i: en
             .Uncourse => { s.set_destination(.None); c.done(mut m.u, "Course cleared") }
             .Show(thing) => c.show_on_map(s.galaxy, thing)
             .Found(kind) => c.begin_placing(s.galaxy, kind)
+            .Prices(ware) => c.show_prices(s.galaxy, ware)
             _ => {}
         }
     }
@@ -284,7 +294,8 @@ priv fn Screens.top_bar(mut c: Screens, mut u: Ui, g: sim.Galaxy, bar: Rect, tab
         if t.tab == tab { u.fill(box, FILL_HOVER, 0.0); u.fill(Rect { y: box.bottom() - 3.0, h: 3.0, ..box }, NEEDLE, 0.0) } else if lit { u.fill(box, FILL, 0.0) }
         u.label(box, t.name, BODY, if !open { faded(TEXT_DIM, 0.4) } else if t.tab == tab || lit { TEXT } else { TEXT_DIM }, .Middle)
         u.focus_ring(touch, box.inset(3.0, 3.0))
-        u.explain(one, box, u.is_over(box), if open { t.tip } else { "You are not docked at a station" })
+        // A tip for the open ones would only repeat the name, and lie on what is clicked next.
+        if !open { u.explain(one, box, u.is_over(box), "You are not docked at a station") }
         if touch.clicked && t.tab != tab { u.play(.Click); c.lead_to(t.tab, home) }
         x = box.right() + 2.0
     }
@@ -338,6 +349,7 @@ priv fn Screens.answer(mut c: Screens, mut u: Ui, mut g: sim.Galaxy) {
             g.abandon_mission(mission) catch { sim.Refused { why } => { c.refuse(mut u, why); ok = false } }
             if ok { c.done(mut u, "Mission abandoned") }
         }
+        .Dismiss(ship) => c.dismiss(mut u, mut g, ship)
     }
 }
 

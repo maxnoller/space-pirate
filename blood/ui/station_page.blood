@@ -45,6 +45,11 @@ priv fn Screens.station_head(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, head:
             if g.player_slot() is .Some(k) { u.label(middle, "Hull ${percent(g.ships[k].hull)}", 16.0, u.health_color(g.ships[k].hull), .Right) }
         }
     }
+    if !c.docked {
+        let here = c.course == .Some(c.station)
+        if u.button_as(id("head course"), middle.cut_right(140.0, 10.0), if here { "Clear course" } else { "Set course" }, .Primary, true, .Click) { c.go = .Some(.Course(c.station)) }
+        if u.button_as(id("head map"), middle.cut_right(142.0, 10.0), "Show on map", .Normal, true, .Click) { c.go = .Some(.Show(.Station(c.station))) }
+    }
     let s = g.stations[c.station]
     u.label(line.cut_top(30.0, 0.0), s.name, 26.0, TEXT, .Left)
     let standing = if s.owner == .Player { "yours" } else { "you are ${standing_name(g.relation(.Player, s.owner))} here" }

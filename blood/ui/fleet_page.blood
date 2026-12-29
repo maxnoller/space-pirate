@@ -1,0 +1,144 @@
+/// The ships of the company in one table, and one of them with its pilot, its orders and what it earned.
+namespace ui
+
+fn Screens.fleet_page(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, page: Rect) {
+    let body = page
+    let card = u.plate(body.cut_right(std.f32.clamp(body.w * 0.30, 390.0, 520.0), 14.0))
+    let left = u.plate(body)
+    let head = left.cut_top(36.0, 10.0)
+    let names: Vec<str> = ["All ships", "Without orders"]
+    for r in ROLES { names.push("${role_name(r)}s") }
+    if u.dropdown(id("fleet filter"), head.cut_left(200.0, 10.0), names, mut c.office.role, "Which ships", true) { c.office.fleet.refresh() }
+    if c.office.ships < 2 { u.label(head, "Shipyards sell more ships; pilots fly them for you.", 16.0, TEXT_DIM, .Left) }
+    if c.office.fleet.wants_rows(u, 0.5) {
+        for slot in g.fleet {
+            let s = g.ships[slot]
+            if s.owner != .Player || !c.office.wants(g, s) { continue }
+            c.office.fleet.add(s.id.to_u64(), match c.office.fleet.by {
+                0 => .Text(s.name.clone()), 1 => .Text(current_order(g, slot)), 2 => .Text(g.ship_status(s.id)), 3 => .Text(g.sectors[s.sector].name.clone())
+                4 => .Number(s.cargo_volume() / data.CLASSES[s.class.tag()].cargo), 5 => .Number(s.hull), _ => .Number(s.profit.to_f64())
+            })
+        }
+        c.office.fleet.arrange()
+        if !c.office.fleet.has(c.office.ship.to_u64()) && c.office.fleet.len() > 0 { c.office.ship = c.office.fleet.keys()[0].to_u32() }
+    }
+    // Lost or sold.
+    if g.slot(c.office.ship) is .None { c.office.ship = g.player; c.office.fleet.refresh() }
+    c.office.fleet.selected = c.office.ship.to_u64()
+    u.start_here()
+    let (from, to) = u.begin_table(mut c.office.fleet, left)
+    for i in from..to {
+        let .Some(key) = u.row(mut c.office.fleet, i) else { continue }
+        let .Some(slot) = g.slot(key.to_u32()) else { continue }
+        let s = g.ships[slot]
+        let t = c.office.fleet
+        let mine = s.id == g.player
+        let waits = !mine && s.orders.is_empty()
+        u.cell(t, 0, Cell { text: s.name.clone(), dot: if mine { .Some(NEEDLE) } else { .None } })
+        let more = if s.orders.len() > 1 { "  +${s.orders.len() - 1}" } else { "" }
+        u.cell(t, 1, Cell { text: if waits && s.pilot.is_empty() { "No pilot" } else { "${current_order(g, slot)}$more" }, color: if waits { u.warn() } else if mine { TEXT_DIM } else { TEXT } })
+        if t.shows(2) && !mine { u.cell(t, 2, Cell { text: g.ship_status(s.id), color: TEXT_DIM }) }
+        u.cell(t, 3, Cell { text: g.sectors[s.sector].name.clone(), color: TEXT_DIM })
+        let used = s.cargo_volume() / data.CLASSES[s.class.tag()].cargo
+        u.cell(t, 4, Cell { text: percent(used), bar: .Some(used.to_f32()) })
+        u.cell(t, 5, Cell { text: percent(s.hull), color: u.health_color(s.hull) })
+        u.cell(t, 6, Cell { text: signed(s.profit), color: if s.profit > 0 { u.good() } else { TEXT } })
+    }
+    let did = u.end_table(mut c.office.fleet)
+    if did.chose { c.office.ship = c.office.fleet.selected.to_u32(); u.rewind(id("ship card")); u.set_focus(c.office.fleet.id) }
+    if did.opened { c.go = .Some(.Show(.Ship(c.office.ship))) }
+    c.ship_card(mut u, mut g, card)
+}
+
+priv fn Office.wants(o: Office, g: sim.Galaxy, s: sim.Ship) -> bool {
+    match o.role { 0 => true, 1 => s.orders.is_empty() && s.id != g.player, n => data.CLASSES[s.class.tag()].role == ROLES[n - 2] }
+}
+
+priv fn Screens.ship_card(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, card: Rect) {
+    let ship = c.office.ship
+    let .Some(slot) = g.slot(ship) else { return }
+    let rest = card
+    let line = rest.cut_top(BUTTON, 10.0)
+    // On the map there is its course and the way there.
+    if u.button_as(id("fleet map"), line.cut_right(142.0, 8.0), "Show on map", .Normal, true, .Click) { c.go = .Some(.Show(.Ship(ship))) }
+    let field = id("ship name")
+    if u.focused() != field { c.office.name = g.ships[slot].name.clone() }
+    let written = u.field(field, line, mut c.office.name, "Name", 40, true)
+    u.explain(field, line, u.is_over(line) && !u.typing, "Click to rename the ship")
+    if written.entered { c.rename(mut u, mut g, ship) }
+
+    let a = u.begin_scroll(id("ship card"), rest)
+    let body = Rect { h: 8000.0, w: a.body.w - 4.0, ..a.body }
+    c.ship_lines(mut u, g, mut body, ship)
+    body.cut_top(12.0, 0.0)
+    if ship != g.player {
+        c.pilot_part(mut u, mut g, mut body, ship)
+        if !g.ships[slot].pilot.is_empty() { body.cut_top(12.0, 0.0); c.order_part(mut u, mut g, mut body, ship) }
+        body.cut_top(8.0, 0.0)
+    }
+    u.trades(g, mut body, slot)
+    u.end_scroll(a, body.y + 6.0)
+}
+
+priv fn Screens.rename(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, ship: u32) {
+    u.set_focus(c.office.fleet.id)
+    let ok = true
+    let name = c.office.name.clone()
+    g.rename_ship(ship, name) catch { sim.Refused { why } => { c.refuse(mut u, why); ok = false } }
+    if ok && g.slot(ship) is .Some(slot) { c.done(mut u, "The ship is called ${g.ships[slot].name} now"); c.office.fleet.refresh() }
+}
+
+/// Who flies a ship, or who could.
+fn Screens.pilot_part(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, mut rest: Rect, ship: u32) {
+    let .Some(slot) = g.slot(ship) else { return }
+    u.section(rest.cut_top(26.0, 2.0), "Pilot")
+    if !g.ships[slot].pilot.is_empty() {
+        let name = g.ships[slot].pilot.clone()
+        u.tell(mut rest, name, skill_text(g.ships[slot].skill), TEXT)
+        let line = rest.cut_top(36.0, 4.0)
+        if u.button_as(id("dismiss"), line.cut_right(110.0, 10.0), "Dismiss", .Normal, true, .Click) {
+            c.ask(mut u, .Dismiss(ship), Dialog { title: "Dismiss $name?", text: "${g.ships[slot].name} stops where it is and takes no more orders.", buttons: [("Dismiss", .Danger), ("Cancel", .Normal)] })
+        }
+        u.label(line, "Wage ${credits(g.ships[slot].wage)} per hour", 16.0, TEXT_DIM, .Left)
+        return
+    }
+    rest.cut_top(u.paragraph(rest.x, rest.y + 2.0, rest.w, "Without a pilot the ship takes no orders. Looking for work right now:", 16.0, u.warn()) + 10.0, 0.0)
+    let order: Vec<u64> = [i for i in 0..g.recruits.len()]
+    order.sort_by(|a: u64, b: u64| -> std.Ordering { g.recruits[a].fee.cmp(g.recruits[b].fee) })
+    order.truncate(4)
+    let taken: Option<u32> = .None
+    for i in order {
+        let r = g.recruits[i]
+        u.pair(rest.cut_top(25.0, 0.0), r.name, skill_text(r.skill), TEXT)
+        let line = rest.cut_top(34.0, 10.0)
+        if u.button_as(nth(id("take on"), r.id.to_u64()), line.cut_right(146.0, 8.0), "Hire: ${credits(r.fee)}", .Normal, r.fee <= g.credits, .Click) { taken = .Some(r.id) }
+        u.label(line, "${grouped(r.wage)} per hour", 16.0, TEXT_DIM, .Left)
+    }
+    if g.recruits.is_empty() { rest.cut_top(u.paragraph(rest.x, rest.y, rest.w, "Nobody. Look again in a while.", 16.0, TEXT_DIM) + 6.0, 0.0) }
+    let .Some(who) = taken else { return }
+    let ok = true
+    g.hire_pilot(ship, .Some(who)) catch { sim.Refused { why } => { c.refuse(mut u, why); ok = false } }
+    if ok { c.done(mut u, "${g.ships[slot].pilot} flies ${g.ships[slot].name} now. Give the ship an order"); c.pilots.table.refresh() }
+}
+
+fn Screens.dismiss(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, ship: u32) {
+    let ok = true
+    g.dismiss_pilot(ship) catch { sim.Refused { why } => { c.refuse(mut u, why); ok = false } }
+    if ok && g.slot(ship) is .Some(slot) { c.done(mut u, "${g.ships[slot].name} has no pilot now"); c.office.fleet.refresh() }
+}
+
+/// What a ship bought and sold lately, the newest first.
+priv fn Ui.trades(mut u: Ui, g: sim.Galaxy, mut rest: Rect, slot: u64) {
+    let s = g.ships[slot]
+    u.section(rest.cut_top(26.0, 2.0), "Latest trades")
+    if s.history.is_empty() { rest.cut_top(u.paragraph(rest.x, rest.y + 3.0, rest.w, "None yet.", 16.0, TEXT_DIM) + 6.0, 0.0); return }
+    let n = s.history.len()
+    for i in 0..std.num.min(n, 12) {
+        let t = s.history[n - 1 - i]
+        let line = rest.cut_top(46.0, 0.0)
+        if !u.is_seen(line) { continue }
+        let (sold, worth) = (t.side == .Sell, t.price * t.amount)
+        u.pair(line.cut_top(24.0, 0.0), "${if sold { "Sold" } else { "Bought" }} ${grouped(t.amount)} ${t.ware.name()}", if sold { "+${grouped(worth)}" } else { "-${grouped(worth)}" }, if sold { u.good() } else { TEXT })
+        u.label(line.cut_top(18.0, 0.0), "${g.stations[t.station].name}, ${short_time(g.time - t.time)} ago", SMALL, TEXT_DIM, .Left)
+    }
+}

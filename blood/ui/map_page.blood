@@ -3,7 +3,7 @@
 namespace ui
 
 /// An entry of the menu that a right click opens.
-@derive(Copy) enum Entry { Title, Give(sim.Order), Course { thing: Thing, place: sim.Place, fly: bool }, Clear, Market(u64) }
+@derive(Copy) enum Entry { Title, Give(sim.Order), Course { thing: Thing, place: sim.Place, fly: bool }, Clear, Market(u64), Own(u32), Plan(sim.Place) }
 
 struct Chart {
     atlas: Atlas = Atlas {}
@@ -49,6 +49,19 @@ fn Screens.begin_placing(mut c: Screens, g: sim.Galaxy, kind: data.StationType) 
     if g.player_slot() is .Some(slot) { c.show_on_map(g, .Sector(g.ships[slot].sector)) }
     c.chart.atlas.placing = .Some(kind)
     c.chart.atlas.site = .None
+    // The place may have come first.
+    if std.mem.replace(mut c.office.site, .None) is .Some(p) {
+        c.chart.atlas.site = .Some(p)
+        c.chart.atlas.show(g, .Sector(p.sector))
+    }
+}
+
+/// The whole galaxy, with what a ware costs where.
+fn Screens.show_prices(mut c: Screens, g: sim.Galaxy, ware: data.Ware) {
+    if !c.chart.atlas.is_fitted { c.chart.atlas.fit(g) }
+    c.chart.atlas.ware = ware.tag() + 1
+    c.chart.atlas.pick(g, .None, false)
+    c.chart.atlas.show_galaxy()
 }
 
 fn Screens.map_page(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, i: engine.Input, page: Rect) {
@@ -287,8 +300,17 @@ priv fn Screens.crew_card(mut c: Screens, mut u: Ui, g: sim.Galaxy, box: Rect, c
     u.end_scroll(a, body.y + 6.0)
 }
 
-/// What there is to know about a ship; the order form for those of the company.
-fn Screens.ship_facts(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, mut body: Rect, id_of: u32) {
+/// What there is to know about a ship, and for those of the company the pilot and the orders.
+priv fn Screens.ship_facts(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, mut body: Rect, id_of: u32) {
+    c.ship_lines(mut u, g, mut body, id_of)
+    let .Some(slot) = g.slot(id_of) else { return }
+    if g.ships[slot].owner != .Player || id_of == g.player { return }
+    body.cut_top(12.0, 0.0)
+    if g.ships[slot].pilot.is_empty() { c.pilot_part(mut u, mut g, mut body, id_of) } else { c.order_part(mut u, mut g, mut body, id_of) }
+}
+
+fn Screens.ship_lines(mut c: Screens, mut u: Ui, g: sim.Galaxy, mut body: Rect, id_of: u32) {
+    let _ = c
     let .Some(slot) = g.slot(id_of) else { return }
     let s = g.ships[slot]
     let info = data.CLASSES[s.class.tag()]
@@ -310,8 +332,6 @@ fn Screens.ship_facts(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, mut body: Re
     }
     let eta = g.eta(id_of)
     if eta > 0.0 && s.docked is .None { u.tell(mut body, "Arrives in", short_time(eta), TEXT) }
-    body.cut_top(12.0, 0.0)
-    c.order_part(mut u, mut g, mut body, id_of)
 }
 
 priv fn Screens.station_facts(mut c: Screens, mut u: Ui, g: sim.Galaxy, mut body: Rect, i: u64) {
@@ -321,6 +341,7 @@ priv fn Screens.station_facts(mut c: Screens, mut u: Ui, g: sim.Galaxy, mut body
     u.tell(mut body, "Sector", g.sectors[s.sector].name, TEXT)
     u.tell(mut body, "Distance", far_from_player(g, sim.Place { sector: s.sector, position: s.position }), TEXT)
     if s.owner != .Player { let r = g.relation(.Player, s.owner); u.tell(mut body, "Your standing", standing_name(r), u.standing_color(r)) }
+    else { let (state, ink) = u.state_of(g, i); u.tell(mut body, "State", state, ink) }
     if !s.is_built() {
         body.cut_top(8.0, 0.0)
         u.section(body.cut_top(26.0, 2.0), "Under construction")
@@ -370,16 +391,7 @@ priv fn Screens.sector_facts(mut c: Screens, mut u: Ui, g: sim.Galaxy, mut body:
 
 /// A line that shows something else on the map.
 priv fn Screens.leading_line(mut c: Screens, mut u: Ui, line: Rect, name: str, note: str, to: Thing, g: sim.Galaxy) {
-    if !u.is_near(line) { return }
-    let one = nth(id("leads to"), to.key())
-    let t = u.touch(one, line, true)
-    u.note(.Row, name, line, one, true, false)
-    if t.over || t.focused && !u.by_pointer { u.fill(line, faded(FILL_HOVER, 0.09), 0.0) }
-    let row = line.inset(6.0, 0.0)
-    u.label(row.cut_right(row.w * 0.38, 8.0), note, SMALL, TEXT_DIM, .Right)
-    u.label(row, name, 16.0, TEXT, .Left)
-    u.focus_ring(t, line)
-    if t.clicked { u.play(.Click); c.show_on_map(g, to) }
+    if u.lead(nth(id("leads to"), to.key()), line, Lead { name: name.clone(), note: note.clone() }) { c.show_on_map(g, to) }
 }
 
 // --- The menu of a place --------------------------------------------------------------------------------------
@@ -414,6 +426,8 @@ priv fn Screens.open_entries(mut c: Screens, mut u: Ui, g: sim.Galaxy, ask: Aske
     }
     if c.goal.is_some() { names.push("Clear course"); list.push(.Clear) }
     if thing is .Station(i) { names.push("Market and services"); list.push(.Market(i)) }
+    if thing is .Ship(id) && id != g.player && g.slot(id) is .Some(slot) { if g.ships[slot].owner == .Player { names.push("Pilot and trades of ${g.ships[slot].name}"); list.push(.Own(id)) } }
+    if thing is .Sector(i) && g.sectors[i].known && !g.is_hostile(.Player, g.sectors[i].owner) { names.push("Build a station here"); list.push(.Plan(p)) }
     if names.len() == heads.len() { return }
     c.chart.entries = move list
     u.open_menu(MENU, ask.at, move names, move heads)
@@ -469,6 +483,8 @@ priv fn Screens.carry_out(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, e: Entry
         .Course { thing, place, fly } => c.go = .Some(.Mark { thing, place, fly })
         .Clear => c.go = .Some(.Uncourse)
         .Market(station) => c.go = .Some(.Station { station, part: .Market })
+        .Own(ship) => { c.office.ship = ship; c.go_to_division(.Ships) }
+        .Plan(place) => { c.office.site = .Some(place); c.go_to_division(.Build) }
     }
 }
 

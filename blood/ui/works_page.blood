@@ -1,0 +1,240 @@
+/// The stations of the company and their money, and the page where new ones are chosen.
+namespace ui
+
+fn Screens.works_page(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, page: Rect) {
+    let body = page
+    if c.office.works.wants_rows(u, 0.5) {
+        for i in 0..g.stations.len() {
+            let s = g.stations[i]
+            if s.owner != .Player { continue }
+            c.office.works.add(i + 1, match c.office.works.by {
+                0 => .Text(s.name.clone()), 1 => .Text(s.kind.name()), 2 => .Text(g.sectors[s.sector].name.clone()), 3 => .Text(u.state_of(g, i).0)
+                4 => .Number(s.credits.to_f64()), _ => .Number((s.earned - s.spent).to_f64())
+            })
+        }
+        c.office.works.arrange()
+        if !c.office.works.has(c.office.station + 1) && c.office.works.len() > 0 { c.open_works(c.office.works.keys()[0] - 1) }
+    }
+    let any = c.office.works.len() > 0
+    if any {
+        let card = u.plate(body.cut_right(std.f32.clamp(body.w * 0.30, 390.0, 520.0), 14.0))
+        c.works_card(mut u, mut g, card)
+    }
+    let left = u.plate(body)
+    if any {
+        let kind = g.stations[c.office.station].kind
+        let low = left.cut_bottom(chain_height(kind) + 30.0, 14.0)
+        u.section(low.cut_top(26.0, 4.0), "Production of ${g.stations[c.office.station].name}")
+        // While it is being built its shelves hold materials.
+        if g.stations[c.office.station].is_built() { c.chain(mut u, low, kind, g.stations[c.office.station].shelves) } else { c.chain(mut u, low, kind, []) }
+    } else {
+        let low = left.cut_bottom(BUTTON, 12.0)
+        if u.button_as(id("first station"), low.cut_left(240.0, 0.0), "Build a station", .Primary, true, .Click) { c.go_to_division(.Build) }
+    }
+    c.office.works.selected = if any { c.office.station + 1 } else { 0 }
+    u.start_here()
+    let (from, to) = u.begin_table(mut c.office.works, left)
+    for i in from..to {
+        let .Some(key) = u.row(mut c.office.works, i) else { continue }
+        let s = g.stations[key - 1]
+        let t = c.office.works
+        let (state, ink) = u.state_of(g, key - 1)
+        u.cell(t, 0, Cell { text: s.name.clone() })
+        u.cell(t, 1, Cell { text: s.kind.name(), color: TEXT_DIM })
+        u.cell(t, 2, Cell { text: g.sectors[s.sector].name.clone(), color: TEXT_DIM })
+        u.cell(t, 3, Cell { text: state, color: ink })
+        u.cell(t, 4, Cell { text: grouped(s.credits) })
+        u.cell(t, 5, Cell { text: signed(s.earned - s.spent), color: if s.earned > s.spent { u.good() } else { TEXT } })
+    }
+    let did = u.end_table(mut c.office.works)
+    if did.chose { c.open_works(c.office.works.selected - 1); u.rewind(id("works card")) }
+    if did.opened { c.go = .Some(.Show(.Station(c.office.station))) }
+}
+
+/// Another station: the fields start again.
+fn Screens.open_works(mut c: Screens, station: u64) { c.office.station = station; c.office.budget = ""; c.office.sent = "100000" }
+
+priv fn Screens.works_card(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, card: Rect) {
+    let i = c.office.station
+    let rest = card
+    u.label(rest.cut_top(30.0, 0.0), g.stations[i].name, HEADING, TEXT, .Left)
+    let (state, ink) = u.state_of(g, i)
+    u.label(rest.cut_top(26.0, 8.0), state, 16.0, ink, .Left)
+    let line = rest.cut_top(BUTTON, 12.0)
+    if u.button_as(id("works map"), line.column(0, 2, 8.0), "Show on map", .Normal, true, .Click) { c.go = .Some(.Show(.Station(i))) }
+    if u.button_as(id("works market"), line.column(1, 2, 8.0), "Market", .Normal, true, .Click) { c.go = .Some(.Station { station: i, part: .Market }) }
+    let a = u.begin_scroll(id("works card"), rest)
+    let body = Rect { h: 8000.0, w: a.body.w - 4.0, ..a.body }
+
+    let built = g.stations[i].is_built()
+    u.section(body.cut_top(26.0, 4.0), if built { "Stock and prices" } else { "Materials" })
+    for shelf in g.stations[i].shelves {
+        let line = body.cut_top(38.0, 0.0)
+        if !u.is_seen(line) { continue }
+        let sells = built && g.stations[i].sells(shelf.ware)
+        let stuck = if sells { shelf.fill() > 0.98 } else { shelf.fill() < 0.03 }
+        let row = Rect { h: 28.0, ..line }
+        u.label(row.cut_right(54.0, 6.0), grouped(shelf.price()), 16.0, TEXT, .Right)
+        u.label(row.cut_right(116.0, 6.0), "${compact(shelf.units())} of ${compact(shelf.capacity.to_i64())}", 16.0, if stuck { u.warn() } else { TEXT }, .Right)
+        u.label(row.cut_right(40.0, 6.0), if sells { "Sells" } else { "Buys" }, SMALL, TEXT_DIM, .Right)
+        u.label(row, shelf.ware.name(), 16.0, TEXT_DIM, .Left)
+        let bar = Rect.new(line.x, line.bottom() - 8.0, line.w, 3.0)
+        u.fill(bar, faded(TEXT, 0.10), 0.0)
+        u.fill(Rect { w: bar.w * std.f64.clamp(shelf.fill(), 0.0, 1.0).to_f32(), ..bar }, if stuck { u.warn() } else { faded(ACCENT, 0.75) }, 0.0)
+    }
+    let helpers: u64 = 0
+    for slot in g.fleet { for o in g.ships[slot].orders { if g.ships[slot].owner == .Player && o is .Supply { station, .. } && station == i { helpers += 1; break } } }
+    let text = if helpers == 1 { "One ship of yours supplies it." } else if helpers > 1 { "$helpers ships of yours supply it." }
+        else { "None of your ships supplies it. Freighters of others come when the prices are good; one of yours with the order \"Supply station\" comes always." }
+    body.cut_top(u.paragraph(body.x, body.y + 4.0, body.w, text, SMALL, TEXT_DIM) + 16.0, 0.0)
+
+    u.section(body.cut_top(26.0, 4.0), "Money")
+    u.pair(body.cut_top(28.0, 0.0), "Cash at the station", credits(g.stations[i].credits), TEXT)
+    u.pair(body.cut_top(28.0, 0.0), "Earned so far", "${signed(g.stations[i].earned - g.stations[i].spent)} Cr", TEXT)
+    u.pair(body.cut_top(28.0, 6.0), "It keeps up to", credits(g.stations[i].budget), TEXT)
+    let first = body.cut_top(38.0, 4.0)
+    let set = u.button_as(id("keep"), first.cut_right(190.0, 8.0), "Let it keep this", .Normal, c.office.budget.trim() != "", .Click)
+    let written = u.field(id("budget"), first, mut c.office.budget, "New limit", 9, true)
+    if set || written.entered { c.keep(mut u, mut g, i) }
+    body.cut_top(u.paragraph(body.x, body.y, body.w, "What it earns above that is sent to you. With too little it cannot buy what it needs.", SMALL, TEXT_DIM) + 14.0, 0.0)
+    u.label(body.cut_top(26.0, 0.0), "Between you and the station", 16.0, TEXT_DIM, .Left)
+    let second = body.cut_top(38.0, 8.0)
+    let out = u.button_as(id("take out"), second.cut_right(104.0, 8.0), "Take out", .Normal, true, .Click)
+    let in_ = u.button_as(id("pay in"), second.cut_right(91.0, 8.0), "Pay in", .Normal, true, .Click)
+    let _ = u.field(id("sent"), second, mut c.office.sent, "Credits", 9, true)
+    if in_ || out { c.move_money(mut u, mut g, i, in_) }
+    u.end_scroll(a, body.y + 6.0)
+}
+
+/// A number the player wrote; spaces and commas do not matter.
+priv fn number_in(text: str) -> Option<i64> {
+    let n: i64 = 0
+    let any = false
+    for k in 0..text.len() {
+        let letter = text.byte(k)
+        if letter == 32 || letter == 44 || letter == 46 { continue }
+        if letter < 48 || letter > 57 { return .None }
+        n = n * 10 + (letter - 48).to_i64()
+        any = true
+    }
+    if any { .Some(n) } else { .None }
+}
+
+priv fn Screens.keep(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, station: u64) {
+    let .Some(n) = number_in(c.office.budget) else { c.refuse(mut u, "Write a number"); return }
+    let ok = true
+    g.set_station_budget(station, n) catch { sim.Refused { why } => { c.refuse(mut u, why); ok = false } }
+    if ok { c.office.budget = ""; c.done(mut u, "${g.stations[station].name} keeps up to ${credits(n)}") }
+}
+
+priv fn Screens.move_money(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, station: u64, there: bool) {
+    let n = number_in(c.office.sent) ?? 0
+    if n <= 0 { c.refuse(mut u, "Write a number"); return }
+    let ok = true
+    g.transfer_station_credits(station, if there { n } else { -n }) catch { sim.Refused { why } => { c.refuse(mut u, why); ok = false } }
+    if ok { c.done(mut u, if there { "${credits(n)} sent to ${g.stations[station].name}" } else { "${credits(n)} taken from ${g.stations[station].name}" }) }
+}
+
+// --- Something new --------------------------------------------------------------------------------------------
+
+priv fn is_for_sale(kind: data.StationType) -> bool { data.STATIONS[kind.tag()].licence is .Some(_) }
+
+/// Hours until it has earned what it cost, or nothing.
+priv fn hours_to_pay(kind: data.StationType) -> f64 {
+    let worth = margin_of(kind)
+    if worth <= 0 { std.f64.INFINITY } else { sim.station_cost(kind).total().to_f64() / worth.to_f64() }
+}
+
+fn Screens.plans_page(mut c: Screens, mut u: Ui, g: sim.Galaxy, page: Rect) {
+    let body = page
+    let card = u.plate(body.cut_right(std.f32.clamp(body.w * 0.30, 390.0, 520.0), 14.0))
+    let left = u.plate(body)
+    let low = left.cut_bottom(chain_height(c.office.kind) + 30.0, 14.0)
+    u.section(low.cut_top(26.0, 4.0), "Production of a ${c.office.kind.name()}")
+    c.chain(mut u, low, c.office.kind, [])
+    if c.office.plans.wants_rows(u, 30.0) {
+        for kind in data.STATION_TYPES {
+            if !is_for_sale(kind) { continue }
+            let info = data.STATIONS[kind.tag()]
+            c.office.plans.add(kind.tag() + 1, match c.office.plans.by {
+                0 => .Text(info.name.clone()), 1 => .Text(ware_names(info.produces)), 2 => .Text(ware_names(info.consumes)), 3 => .Number(sim.station_cost(kind).total().to_f64())
+                4 => .Number(if info.trader { -1.0 } else { margin_of(kind).to_f64() }), _ => .Number(hours_to_pay(kind))
+            })
+        }
+        c.office.plans.arrange()
+    }
+    c.office.plans.selected = c.office.kind.tag() + 1
+    u.start_here()
+    let (from, to) = u.begin_table(mut c.office.plans, left)
+    for i in from..to {
+        let .Some(key) = u.row(mut c.office.plans, i) else { continue }
+        let kind = data.STATION_TYPES[key - 1]
+        let info = data.STATIONS[key - 1]
+        let t = c.office.plans
+        let cost = sim.station_cost(kind).total()
+        u.cell(t, 0, Cell { text: info.name.clone() })
+        u.cell(t, 1, Cell { text: if info.trader { "Trades wares" } else { u.wares_in(t, 1, info.produces) } })
+        if t.shows(2) { u.cell(t, 2, Cell { text: if info.consumes.is_empty() { "Nothing" } else { u.wares_in(t, 2, info.consumes) }, color: TEXT_DIM }) }
+        u.cell(t, 3, Cell { text: grouped(cost), color: if cost > g.credits { u.warn() } else { TEXT } })
+        if !info.trader {
+            u.cell(t, 4, Cell { text: grouped(margin_of(kind)) })
+            let hours = hours_to_pay(kind)
+            u.cell(t, 5, Cell { text: if hours < 2.0 { "${(hours * 60.0).round().to_i64()} min" } else { "${tenths(hours)} h" }, color: TEXT_DIM })
+        }
+    }
+    let did = u.end_table(mut c.office.plans)
+    if did.chose { c.office.kind = data.STATION_TYPES[c.office.plans.selected - 1]; c.office.wait = 0.0; u.rewind(id("plan card")) }
+    if did.opened { u.set_focus(id("choose place")) }
+    c.plan_card(mut u, g, card)
+}
+
+/// What it costs, what its wares are worth nearby, and on to the map.
+priv fn Screens.plan_card(mut c: Screens, mut u: Ui, g: sim.Galaxy, card: Rect) {
+    let kind = c.office.kind
+    let info = data.STATIONS[kind.tag()]
+    let cost = sim.station_cost(kind)
+    let rest = card
+    u.label(rest.cut_top(30.0, 6.0), info.name, HEADING, TEXT, .Left)
+    let short = cost.total() - g.credits
+    let low = rest.cut_bottom((if c.office.site is .Some(_) { 34.0 } else { 0.0 }) + 22.0 + BUTTON, 10.0)
+
+    let a = u.begin_scroll(id("plan card"), rest)
+    let body = Rect { h: 8000.0, w: a.body.w - 4.0, ..a.body }
+    u.section(body.cut_top(26.0, 4.0), "Price")
+    u.pair(body.cut_top(27.0, 0.0), "Licence and plot", credits(cost.fee), TEXT)
+    u.pair(body.cut_top(27.0, 0.0), "For the materials", credits(cost.deposit), TEXT)
+    let sum = body.cut_top(36.0, 8.0)
+    u.label(sum, "Total", 16.0, TEXT_DIM, .Left)
+    u.label(sum, credits(cost.total()), HEADING, if short > 0 { u.warn() } else { TEXT }, .Right)
+
+    u.section(body.cut_top(26.0, 4.0), "Materials")
+    for need in cost.materials { u.pair(body.cut_top(27.0, 0.0), need.ware.name(), "${grouped(need.units)} units, about ${credits(need.units * need.ware.average())}", TEXT) }
+    body.cut_top(u.paragraph(body.x, body.y + 3.0, body.w, "Freighters bring them once the site stands; the station pays them. What you bring yourself saves time.", SMALL, TEXT_DIM) + 14.0, 0.0)
+
+    if c.office.wait == 0.5 || c.office.prices.is_empty() {
+        c.office.prices.clear()
+        for r in info.produces { c.office.prices.push((r.ware, g.price_range(r.ware))) }
+        for r in info.consumes { c.office.prices.push((r.ware, g.price_range(r.ware))) }
+    }
+    u.section(body.cut_top(26.0, 4.0), "Its wares in the sectors you know")
+    for k in 0..c.office.prices.len() {
+        let ware = c.office.prices[k].0
+        let selling = info.produces.any(|r: data.Rate| -> bool { r.ware == ware })
+        let n = if selling { c.office.prices[k].1.buyers } else { c.office.prices[k].1.sellers }
+        let best = if selling { c.office.prices[k].1.dearest } else { c.office.prices[k].1.cheapest }
+        let text = if n == 0 { if selling { "Nobody buys it" } else { "Nobody sells it" } } else {
+            let who = if selling { if n == 1 { "1 buyer" } else { "$n buyers" } } else if n == 1 { "1 seller" } else { "$n sellers" }
+            if best is .Some(i) { "$who, ${if selling { "up to" } else { "from" }} ${g.stations[i].price(ware)} Cr" } else { who }
+        }
+        u.tell(mut body, if selling { "Sells ${ware.name()}" } else { "Needs ${ware.name()}" }, text, if n == 0 { u.warn() } else { TEXT })
+    }
+    u.end_scroll(a, body.y + 6.0)
+
+    if c.office.site is .Some(p) {
+        let line = low.cut_top(30.0, 4.0)
+        if u.icon_button(id("forget place"), line.cut_right(30.0, 4.0), .Cross, "Choose another place") { c.office.site = .None }
+        u.label(line, "Place chosen in ${g.sectors[p.sector].name}", 16.0, TEXT, .Left)
+    }
+    u.label(low.cut_top(20.0, 2.0), if short > 0 { "You need ${credits(short)} more." } else { "" }, SMALL, u.warn(), .Left)
+    if u.button_as(id("choose place"), low, if c.office.site is .Some(_) { "Look at the place" } else { "Choose a place on the map" }, .Primary, short <= 0, .Click) { c.go = .Some(.Found(kind)) }
+}

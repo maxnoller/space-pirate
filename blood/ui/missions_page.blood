@@ -142,7 +142,11 @@ priv fn Screens.mission_card(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, card:
         .Active => {
             let tracked = g.tracked == .Some(id_of)
             let line = low.cut_top(BUTTON, 8.0)
-            if u.button_as(id("pursue"), line, "Set course", .Primary, place != "", .Click) { c.go = .Some(.Pursue(id_of)) }
+            if u.button_as(id("pursue"), line.column(0, 2, 8.0), "Set course", .Primary, place != "", .Click) { c.go = .Some(.Pursue(id_of)) }
+            let goal = g.mission_target(id_of)
+            if u.button_as(id("mission map"), line.column(1, 2, 8.0), "Show on map", .Normal, goal is .Some(_), .Click) && goal is .Some(t) {
+                c.go = .Some(.Show(if t.ship is .Some(ship) { .Ship(ship) } else if t.station is .Some(i) { .Station(i) } else { .Sector(t.place.sector) }))
+            }
             if u.button_as(id("track"), low.column(0, 2, 8.0), if tracked { "Shown in flight" } else { "Show in flight" }, .Normal, !tracked, .Click) { g.track_mission(id_of); c.done(mut u, "The HUD points to: $title") }
             if u.button_as(id("abandon"), low.column(1, 2, 8.0), "Abandon", .Danger, true, .Click) {
                 c.ask(mut u, .Abandon(id_of), Dialog { title: "Give up \"$title\"?", text: "Whoever asked for it will think less of you.", buttons: [("Give up", .Danger), ("Cancel", .Normal)] })
