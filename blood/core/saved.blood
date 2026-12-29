@@ -125,6 +125,17 @@ impl Saved for str {
     fn absent() -> Self fails { std.json.Bad } { "" }
 }
 
+/// Written as `[x, y]`.
+impl Saved for math.Vec2 {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { put_numbers(mut out, mut at, [x.x, x.y]) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        let n = get_numbers(bytes, mut at, 2)?
+        math.Vec2 { x: n[0], y: n[1] }
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Self fails { std.json.Bad } { Saved.from_json(bytes, mut at)? }
+    fn absent() -> Self fails { std.json.Bad } { math.Vec2.ZERO }
+}
+
 /// Written as `[x, y, z]`.
 impl Saved for math.Vec3 {
     fn to_json(x: Self, mut out: [u8], mut at: u64) { put_numbers(mut out, mut at, [x.x, x.y, x.z]) }

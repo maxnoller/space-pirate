@@ -1,6 +1,7 @@
 namespace data
 
-@derive(Copy, Eq, Ord, Hash, Show)
+/// Saves hold the names and count on the order: never rename one, add only at the end.
+@derive(Copy, Eq, Ord, Hash, Show, std.EnumTag, core.Saved)
 pub enum ShipClass { Marlin, Mule, Burrow, Jackal, Warden, Skiff, Tern, Drover, Quarry, Kestrel, Reaver, Bastion }
 
 /// In the order of the enum.
@@ -32,3 +33,191 @@ pub fn ShipClass.from_id(id: str) -> Option<ShipClass> {
     }
     .None
 }
+
+@derive(Copy, Eq, Show)
+pub enum Role { Fighter, Freighter, Miner, Escort }
+
+@derive(Copy, Eq, Show)
+pub enum Size { Small, Medium, Large }
+
+/// What the simulation and the shops know about a class. How it flies is in `ShipStats`.
+pub struct ClassInfo {
+    pub name: str
+    pub role: Role
+    pub size: Size
+    pub price: i64
+    pub hull: f64
+    pub shield: f64
+    /// m³
+    pub cargo: f64
+    /// m/s with the travel drive on.
+    pub travel_speed: f64
+    /// Damage per second in fights that nobody watches.
+    pub dps: f64
+    /// m³ of ore per second.
+    pub mining: f64 = 0.0
+}
+
+/// `CLASSES[class.tag()]`.
+pub const CLASSES: [ClassInfo; 12] = [
+    ClassInfo {
+        name: "Marlin"
+        role: .Fighter
+        size: .Small
+        price: 185_000
+        hull: 600.0
+        shield: 300.0
+        cargo: 60.0
+        travel_speed: 3000.0
+        dps: 42.0
+    },
+    ClassInfo {
+        name: "Mule"
+        role: .Freighter
+        size: .Medium
+        price: 240_000
+        hull: 2200.0
+        shield: 600.0
+        cargo: 2400.0
+        travel_speed: 2200.0
+        dps: 8.0
+    },
+    ClassInfo {
+        name: "Burrow"
+        role: .Miner
+        size: .Medium
+        price: 210_000
+        hull: 2000.0
+        shield: 500.0
+        cargo: 1800.0
+        travel_speed: 2000.0
+        dps: 6.0
+        mining: 7.0
+    },
+    ClassInfo {
+        name: "Jackal"
+        role: .Fighter
+        size: .Small
+        price: 95_000
+        hull: 380.0
+        shield: 120.0
+        cargo: 40.0
+        travel_speed: 2800.0
+        dps: 27.0
+    },
+    ClassInfo {
+        name: "Warden"
+        role: .Escort
+        size: .Medium
+        price: 420_000
+        hull: 3200.0
+        shield: 1500.0
+        cargo: 200.0
+        travel_speed: 2400.0
+        dps: 70.0
+    },
+    ClassInfo {
+        name: "Skiff"
+        role: .Fighter
+        size: .Small
+        price: 18_000
+        hull: 300.0
+        shield: 120.0
+        cargo: 50.0
+        travel_speed: 2600.0
+        dps: 14.0
+    },
+    ClassInfo {
+        name: "Tern"
+        role: .Freighter
+        size: .Small
+        price: 78_000
+        hull: 750.0
+        shield: 260.0
+        cargo: 800.0
+        travel_speed: 2600.0
+        dps: 4.0
+    },
+    ClassInfo {
+        name: "Drover"
+        role: .Freighter
+        size: .Large
+        price: 680_000
+        hull: 6500.0
+        shield: 1800.0
+        cargo: 7200.0
+        travel_speed: 1700.0
+        dps: 20.0
+    },
+    ClassInfo {
+        name: "Quarry"
+        role: .Miner
+        size: .Large
+        price: 560_000
+        hull: 5600.0
+        shield: 1500.0
+        cargo: 5400.0
+        travel_speed: 1600.0
+        dps: 14.0
+        mining: 16.0
+    },
+    ClassInfo {
+        name: "Kestrel"
+        role: .Fighter
+        size: .Small
+        price: 150_000
+        hull: 500.0
+        shield: 280.0
+        cargo: 30.0
+        travel_speed: 3200.0
+        dps: 34.0
+    },
+    ClassInfo {
+        name: "Reaver"
+        role: .Fighter
+        size: .Medium
+        price: 230_000
+        hull: 1500.0
+        shield: 500.0
+        cargo: 600.0
+        travel_speed: 2500.0
+        dps: 50.0
+    },
+    ClassInfo {
+        name: "Bastion"
+        role: .Escort
+        size: .Large
+        price: 2_400_000
+        hull: 16_000.0
+        shield: 6000.0
+        cargo: 800.0
+        travel_speed: 1500.0
+        dps: 240.0
+    },
+]
+
+pub fn ShipClass.name(class: ShipClass) -> str { CLASSES[class.tag()].name.clone() }
+
+/// Built to fight.
+pub fn ShipClass.is_warship(class: ShipClass) -> bool { CLASSES[class.tag()].role is .Fighter | .Escort }
+
+/// What a shipyard needs to build one, about 30 % of the price.
+pub fn ShipClass.materials(class: ShipClass) -> Vec<Amount> {
+    let value = CLASSES[class.tag()].price.to_f64() * 0.3
+    let armed = class.is_warship()
+    let out = [
+        share(.HullParts, value, if armed { 0.45 } else { 0.55 }),
+        share(.Electronics, value, 0.25),
+        share(.DriveCores, value, 0.1),
+        share(.ShieldEmitters, value, 0.1),
+    ]
+    if armed { out.push(share(.WeaponParts, value, 0.1)) }
+    out
+}
+
+priv fn share(ware: Ware, value: f64, part: f64) -> Amount {
+    Amount { ware, units: std.num.max(1, core.roundi(value * part / ware.average().to_f64())) }
+}
+
+/// Seconds a shipyard works on one.
+pub fn ShipClass.build_time(class: ShipClass) -> f64 { 90.0 + CLASSES[class.tag()].price.to_f64() * 0.0009 }

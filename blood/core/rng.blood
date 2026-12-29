@@ -2,7 +2,7 @@ namespace core
 
 /// Godot's random numbers, bit for bit: PCG32 as `RandomNumberGenerator` seeds and samples it (4.6),
 /// so a galaxy from the same seed comes out the same.
-@derive(Copy, Eq)
+@derive(Copy, Eq, Saved)
 pub struct Rng {
     /// Where the sequence stands. Saving this and setting it again continues the sequence.
     pub state: u64
