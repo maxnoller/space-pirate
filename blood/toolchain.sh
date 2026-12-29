@@ -39,4 +39,15 @@ EOF
 	mv "$work/clang" "$root/clang-19"
 fi
 
-echo "export BLOOD_CC='$clang' PATH='$root/$version':\"\$PATH\""
+# The engine links against the SDL 3 library of the system; without its -dev package only the name is missing.
+sdl=$(PATH="$PATH:/sbin:/usr/sbin" ldconfig -p | sed -n 's/.*libSDL3\.so\.0 .*x86-64.* => //p' | head -n 1)
+paths=
+if [ -n "$sdl" ]; then
+	mkdir -p "$root/lib"
+	ln -sfn "$sdl" "$root/lib/libSDL3.so"
+	paths=" LIBRARY_PATH='$root/lib${LIBRARY_PATH:+:$LIBRARY_PATH}'"
+else
+	echo "SDL 3 is missing (Debian: libsdl3-0): the engine cannot be built, everything else can" >&2
+fi
+
+echo "export BLOOD_CC='$clang' PATH='$root/$version':\"\$PATH\"$paths"
