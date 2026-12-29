@@ -43,11 +43,15 @@ const ORE_LOOKS: Dictionary[StringName, Color] = {
 @export var near_min_spacing := 25.0
 @export var near_lod_distance := 1200.0
 @export_group("Far (decorative)")
-@export var far_count := 1600
+@export var far_count := 460
 @export var far_center := Vector3(600, -150, -2800)
-@export var far_radii := Vector3(7000, 800, 4000)
-@export var far_size_range := Vector2(4.0, 90.0)
-@export var far_inner_clear := 1400.0
+@export var far_radii := Vector3(7000, 650, 4000)
+@export var far_size_range := Vector2(10.0, 95.0)
+@export var far_inner_clear := 2000.0
+## Rocks gather in drifts of about this size with empty space between them.
+@export var far_drift_size := 1500.0
+## Picked so that the sky behind the drone range and the planet stays fairly open.
+@export var far_drift_seed := 185
 @export var chunk_size := 3600.0
 @export var far_lod_distance := 4800.0
 @export var far_visibility := 12000.0
@@ -306,13 +310,20 @@ func _spawn_far(rng: RandomNumberGenerator, med_meshes: Array[ArrayMesh], lo_mes
 	var placed := 0
 	var attempts := 0
 	var var_count := med_meshes.size()
-	while placed < far_count and attempts < far_count * 10:
+	var drifts := FastNoiseLite.new()
+	drifts.seed = far_drift_seed
+	drifts.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	drifts.fractal_type = FastNoiseLite.FRACTAL_NONE
+	drifts.frequency = 0.5 / far_drift_size
+	while placed < far_count and attempts < far_count * 40:
 		attempts += 1
 		var u := Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1))
 		if u.length_squared() > 1.0:
 			continue
 		var p := far_center + u * far_radii
 		if p.length() < far_inner_clear:
+			continue
+		if rng.randf() > smoothstep(0.0, 0.5, drifts.get_noise_3dv(p)):
 			continue
 		var size := _random_size(rng, far_size_range)
 		if not _is_clear(p, size):

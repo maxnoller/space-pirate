@@ -106,9 +106,10 @@ scripts/combat/
   combat_effects.gd           Pooled sparks, glows, explosions and scorch decals
 scripts/camera/camera_rig.gd  Cockpit + chase cameras, blend, G-force head motion, boost shake, free look, zoom
 scripts/environment/
-  space_environment.gd        WorldEnvironment (sky shader, AgX tonemap, glow), sun + fill light, planet
+  space_environment.gd        WorldEnvironment (sky shader, AgX tonemap, glow), sun + fill light, stars, planet; galaxy and nebula placement
+  star_field.gd               Star catalogue as one mesh of screen-space points (many faint, few bright)
   planet.gd                   Planet surface + atmosphere shell
-  asteroid_field.gd           Near rocks, MultiMesh far belt, frame budget, debris limits, ore signals
+  asteroid_field.gd           Near rocks, MultiMesh far belt in drifts, frame budget, debris limits, ore signals
   asteroid_body.gd            One rock: hits, digging, cracks, splitting (RigidBody3D, group "asteroids")
   asteroid_volume.gd          Signed distance grid: carve, split, surface nets meshing (pure data, threads)
   asteroid_shape.gd           Outline of a rock variant, shared by volumes and display meshes
@@ -118,11 +119,11 @@ scripts/environment/
   asteroid_debris.gd          GPU-animated chips and dust, rock sounds
   rock_mesh_generator.gd      Light display meshes (noise-displaced icosphere with craters)
   space_station.gd            Primitive station: hub, spindle, rotating ring (AnimatableBody3D), beacons
-  space_dust.gd               Camera-wrapped dust streaks that show speed
+  space_dust.gd               Camera-wrapped dust streaks that show speed (invisible at rest)
   procedural_textures.gd      Runtime hull-panel and noise textures
 scripts/ui/                   HUD (hud.gd, hud_overlay.gd), F1 help (help_overlay.gd), F2 perf (perf_overlay.gd)
 scripts/debug/capture_director.gd   --capture autopilot + screenshots
-shaders/                      Sky, planet, atmosphere, dust, ray-marched exhaust plume, exhaust trail, RCS jets, glow sprite (+ shared noise include)
+shaders/                      Sky, sky bake (galactic band, nebulae), stars, planet, atmosphere, dust, ray-marched exhaust plume, exhaust trail, RCS jets, glow sprite (+ shared noise include)
 tests/                        run_tests.gd (flight and combat tests), inspect_glb.gd (asset dump)
 ```
 
@@ -150,9 +151,13 @@ from inside the cockpit).
   everywhere. On Linux with NVIDIA Vulkan under the default X11/XWayland driver, Adaptive and Mailbox
   fall back to FIFO; under `--display-driver wayland`, Mailbox (`--vsync=mailbox`) is supported.
 - **Startup warmup & static bakes:** `ShaderWarmup` runs behind a brief startup curtain to pre-bake the
-  static procedural sky nebula (`1024×512` linear FP16) and planet surface (`2048×1024` linear FP16) once
+  static sky, i.e. galactic band and nebulae (`3072×1536` linear FP16, 36 MB) and planet surface (`2048×1024` linear FP16) once
   on the GPU, wait for async asteroid `NoiseTexture2D` uploads, and precompile all scene/MultiMesh/trail/UI
   pipelines before gameplay starts.
+- **Sky:** per pixel the sky shader only reads the baked map and adds the sun. Stars are a single mesh
+  (`star_field.gd`, one draw call) of Gaussian points about 2 px wide at any resolution, so they do not flicker
+  when the camera turns. The map's alpha channel holds the dust, which dims the stars behind it. Colors and
+  shapes are in `nebula_bake.gdshader`. Viewport debanding hides 8-bit steps in the dark gradients.
 - **Quality presets (`F3` / `--quality=`):** `High` (default: MSAA 4×, 4096 4-split soft shadows, 6-level
   bicubic glow, 12 km asteroid belt), `Medium` (MSAA 2× + FXAA, 2048 shadows, 4-level linear glow, 10 km),
   `Low` (FXAA, 1024 2-split shadows, 3-level linear glow, 7.5 km).
