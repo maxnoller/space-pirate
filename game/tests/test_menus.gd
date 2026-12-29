@@ -309,7 +309,7 @@ func _test_toggle_latch() -> void:
 func _test_flow() -> void:
 	Game.sim = _make_save()
 	change_scene_to_file(LoadingScreen.MENU_SCENE)
-	await _wait_until(func() -> bool: return current_scene is MainMenu and (current_scene as MainMenu).warmup != null)
+	await _wait_until(_menu_ready)
 	await _frames(5)
 	var menu := current_scene as MainMenu
 	_check(menu != null and root.gui_get_focus_owner() == menu.list.first(), "the main menu opens with the focus on its first entry")
@@ -333,10 +333,10 @@ func _test_flow() -> void:
 	await _frames(10)
 	_check(Game.sim.seed_value == 77 and Game.sim.player_ship().pilot_name == "Test Pilot" and Game.sim.credits == 10000
 		and Game.sim.ships_of(&"player").size() == 2, "the choices of the page reach the simulation")
-	_check(LoadingScreen.current == null, "the loading screen is gone")
+	_check(await _wait_until(func() -> bool: return LoadingScreen.current == null and current_scene.warmup.is_done), "the loading screen goes away")
 	_test_consumers()
 	await _test_pause(current_scene)
-	_check(await _wait_until(func() -> bool: return current_scene is MainMenu and (current_scene as MainMenu).list != null), "the pause menu leads back to the main menu")
+	_check(await _wait_until(_menu_ready), "the pause menu leads back to the main menu")
 	await _frames(10)
 	_check(not paused and Game.sim == null, "nothing of the game keeps running")
 	var entries := (current_scene as MainMenu).list.get_child_count()
@@ -347,6 +347,11 @@ func _test_flow() -> void:
 	(current_scene as MainMenu).queue_free()
 	current_scene = null
 	await _frames(3)
+
+
+func _menu_ready() -> bool:
+	var menu := current_scene as MainMenu
+	return menu != null and menu.warmup != null and menu.warmup.is_done and LoadingScreen.current == null
 
 
 func _make_save() -> GalaxySim:
@@ -664,7 +669,7 @@ func _test_pause(main: Node) -> void:
 func _test_window() -> void:
 	Settings.set_value(&"display/resolution", &"1280x720")
 	await _frames(5)
-	_check(DisplayServer.window_get_size() == Vector2i(1280, 720), "the window takes the chosen size")
+	_check(DisplayServer.window_get_size() == Vector2i(1280, 720) and root.size == Vector2i(1280, 720), "the window takes the chosen size")
 	_check(is_equal_approx(root.content_scale_factor, 0.8), "the interface follows the window size")
 	Settings.set_value(&"accessibility/ui_scale", 125.0)
 	_check(is_equal_approx(root.content_scale_factor, 1.0), "the interface scale makes it larger")

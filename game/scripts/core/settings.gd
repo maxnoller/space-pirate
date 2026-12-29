@@ -637,33 +637,36 @@ static func _apply(key: StringName) -> void:
 			GameInput.release_latches()
 
 
+## Goes through the Window node: on X11 it does not notice a size set on the DisplayServer, and the
+## picture and the interface would keep the old one.
 static func _apply_window() -> void:
-	if DisplayServer.get_name() == "headless" or Engine.is_embedded_in_editor():
+	var window := _root()
+	if window == null or DisplayServer.get_name() == "headless" or Engine.is_embedded_in_editor():
 		return
 	var monitor: int = get_value(&"display/monitor")
-	var screen := monitor if monitor >= 0 and monitor < DisplayServer.get_screen_count() else DisplayServer.window_get_current_screen()
-	var mode := DisplayServer.WINDOW_MODE_WINDOWED
+	var screen := monitor if monitor >= 0 and monitor < DisplayServer.get_screen_count() else window.current_screen
+	var mode := Window.MODE_WINDOWED
 	match get_value(&"display/window_mode"):
 		&"borderless":
-			mode = DisplayServer.WINDOW_MODE_FULLSCREEN
+			mode = Window.MODE_FULLSCREEN
 		&"exclusive":
-			mode = DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN
-	if screen != DisplayServer.window_get_current_screen():
+			mode = Window.MODE_EXCLUSIVE_FULLSCREEN
+	if screen != window.current_screen:
 		# A fullscreen window has to let go of its screen before it can move.
-		if DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_WINDOWED:
-			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
-		DisplayServer.window_set_current_screen(screen)
-	if DisplayServer.window_get_mode() != mode:
-		DisplayServer.window_set_mode(mode)
-	if mode != DisplayServer.WINDOW_MODE_WINDOWED:
+		if window.mode != Window.MODE_WINDOWED:
+			window.mode = Window.MODE_WINDOWED
+		window.current_screen = screen
+	if window.mode != mode:
+		window.mode = mode
+	if mode != Window.MODE_WINDOWED:
 		return
 	var area := DisplayServer.screen_get_usable_rect(screen)
 	var size := _parse_size(get_value(&"display/resolution"))
 	if area.size.x > 0:
 		size = size.min(area.size)
-	if DisplayServer.window_get_size() != size:
-		DisplayServer.window_set_size(size)
-		DisplayServer.window_set_position(area.position + (area.size - size) / 2)
+	if window.size != size:
+		window.size = size
+		window.position = area.position + (area.size - size) / 2
 
 
 static func _parse_size(text: String) -> Vector2i:
