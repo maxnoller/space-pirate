@@ -1,0 +1,33 @@
+namespace engine
+
+test "text is as wide as its letters, whatever the size, and unknown letters show" {
+    provide { std.sys.Host } {
+        // The first bytes of what `bake` writes, without the picture.
+        let f = Font.read(std.sys.Fs.read("engine/data/font_measures.bin")?)?
+        let one = f.width("Marlin", 1.0)
+        assert(one > 2.0 && one < 4.0)
+        assert((f.width("Marlin", 20.0) - one * 20.0).abs() < 0.01)
+        assert(f.width("Ü", 1.0) > f.width("i", 1.0))
+        assert(f.width("–", 1.0) != f.width("?", 1.0))
+        assert(f.width("漢", 1.0) == f.width("?", 1.0))
+    }
+}
+
+test "a canvas splits its shapes where the clip box or the picture changes" {
+    let c = Canvas {}
+    let white = Color { r: 1.0, g: 1.0, b: 1.0 }
+    c.box(0.0, 0.0, 10.0, 10.0, white, 0.0)
+    assert(c.runs.len() == 0)
+    c.clip(.Some([5.0, 5.0, 20.0, 20.0]))
+    c.clip(.Some([6.0, 6.0, 20.0, 20.0]))
+    c.box(0.0, 0.0, 10.0, 10.0, white, 0.0)
+    c.picture(7, 0.0, 0.0, 10.0, 10.0, [0.0, 0.0, 1.0, 1.0], white, 0.0)
+    c.clip(.None)
+    c.box(0.0, 0.0, 10.0, 10.0, white, 0.0)
+    assert(c.runs.len() == 3)
+    assert(c.runs[0].first == 1 && c.runs[0].texture == 0)
+    assert(c.runs[1].first == 2 && c.runs[1].texture == 7)
+    let kept: Option<[f32; 4]> = c.runs[1].clip
+    assert(kept is .Some(k) && k[0] == 6.0)
+    assert(c.runs[2].first == 3 && c.runs[2].clip.is_none())
+}

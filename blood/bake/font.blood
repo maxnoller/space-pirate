@@ -3,9 +3,9 @@ namespace bake
 
 pub const FONT_MAGIC: u32 = 0x314E4653
 
-priv const EM: f32 = 44.0
-priv const RANGE: f32 = 5.0
-priv const ATLAS: u64 = 512
+priv const EM: f32 = 60.0
+priv const RANGE: f32 = 6.8
+priv const ATLAS: u64 = 1024
 
 priv struct Outline { from: (f32, f32), at: (f32, f32), lines: Vec<(f32, f32, f32, f32)> }
 
@@ -65,8 +65,10 @@ pub fn make_font(bytes: Vec<u8>) -> Vec<u8> fails { text.font.Error } {
     let pixels: Vec<u8> = Vec.filled(ATLAS * ATLAS, 0u8)
     let table: Vec<u8> = []
     let count: u32 = 0
+    // Latin-1 for the names of keys on any western keyboard, then dashes, quotes and the ellipsis.
     let codes: Vec<u32> = [c for c in 32u32..127u32]
-    for extra in [0xA0u32, 0xB0u32, 0xB2u32, 0xB3u32, 0xB7u32, 0xD7u32, 0x2013u32, 0x2026u32] { codes.push(extra) }
+    for c in 0xA0u32..0x100u32 { codes.push(c) }
+    for extra in [0x2013u32, 0x2014u32, 0x2018u32, 0x2019u32, 0x201Cu32, 0x201Du32, 0x2026u32] { codes.push(extra) }
     let pen_x: u64 = 1
     let pen_y: u64 = 1
     let row: u64 = 0
@@ -90,6 +92,7 @@ pub fn make_font(bytes: Vec<u8>) -> Vec<u8> fails { text.font.Error } {
             w = std.f32.ceil(hi.0 + RANGE - lo.0).to_u64()
             h = std.f32.ceil(hi.1 + RANGE - lo.1).to_u64()
             if pen_x + w + 1 > ATLAS { pen_x = 1; pen_y = pen_y + row + 1; row = 0 }
+            assert(pen_y + h < ATLAS)
             for y in 0..h { for x in 0..w {
                 let d = distance(lines, lo.0 + x.to_f32() + 0.5, lo.1 + (h - 1 - y).to_f32() + 0.5)
                 pixels[(pen_y + y) * ATLAS + pen_x + x] = (std.f32.clamp(d / RANGE * 0.5 + 0.5, 0.0, 1.0) * 255.0).to_u8()

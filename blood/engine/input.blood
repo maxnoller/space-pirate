@@ -29,7 +29,10 @@ pub enum InputEvent {
     Up { key: Source }
     /// Movement of the mouse: raw counts while it is captured.
     Motion { x: f32, y: f32 }
+    /// Where the mouse is, in pixels of the picture.
     Pointer { x: f32, y: f32 }
+    /// How far the wheel turned, in notches; up is positive. Touchpads turn it in small pieces.
+    Wheel(f32)
     Axis { axis: u32, value: f32 }
     Focus(bool)
 }
@@ -46,6 +49,8 @@ pub struct Input {
     /// How far the mouse moved since the last frame.
     pub motion: math.Vec2 = math.Vec2.ZERO
     pub pointer: math.Vec2 = math.Vec2.ZERO
+    /// Notches the wheel turned since the last frame, for scrolling; for actions it is `WHEEL_UP` and `WHEEL_DOWN`.
+    pub wheel: f32 = 0.0
     /// What was typed since the last frame, while `Window.type_text` is on.
     pub text: str = ""
     pub focused: bool = true
@@ -61,6 +66,7 @@ pub fn Input.next_frame(mut i: Input) {
     i.released.clear()
     i.repeated.clear()
     i.motion = math.Vec2.ZERO
+    i.wheel = 0.0
     i.text = ""
     i.axes_before = i.axes
 }
@@ -82,6 +88,7 @@ pub fn Input.feed(mut i: Input, event: InputEvent) {
         }
         .Motion { x, y } => i.motion = i.motion.add(math.Vec2.new(x, y))
         .Pointer { x, y } => i.pointer = math.Vec2.new(x, y)
+        .Wheel(turn) => i.wheel += turn
         .Axis { axis, value } => {
             if axis >= 6 { return }
             i.axes[axis.to_u64()] = value

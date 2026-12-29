@@ -90,6 +90,9 @@ pub struct Renderer {
     ball: u64
     pub font: Font
     pub canvas: Canvas
+    /// Brightness of the picture and strength of the light around bright things: the player's settings.
+    pub exposure: f32 = 1.0
+    pub bloom: f32 = 0.7
     pub view: View
     pub env: Environment
     planet: Option<Planet>
@@ -107,6 +110,7 @@ pub struct Renderer {
     pub draws: u32
     pub triangles: u64
     format: u32
+    shaders: str
 }
 
 pub fn now() -> u64 needs { sdl.Sdl } { sdl.Sdl.ticks_ns() }
@@ -165,6 +169,14 @@ priv fn make_targets(g: Gpu, width: u32, height: u32, samples: u32) -> Targets n
         depth: g.texture(TextureDesc { format: sdl.D32_FLOAT, width, height, usage: sdl.USE_DEPTH, samples })?,
         output: g.texture(TextureDesc { format: sdl.R8G8B8A8_UNORM, width, height, usage: sdl.USE_COLOR | sdl.USE_SAMPLER })?,
     }
+}
+
+priv fn make_shadow_map(g: Gpu, size: u32) -> u64 needs { sdl.Sdl } fails { GpuError } {
+    g.texture(TextureDesc { format: sdl.D32_FLOAT, width: size, height: size, usage: sdl.USE_SAMPLER | sdl.USE_DEPTH, layers: 4 })?
+}
+
+priv fn Pipelines.release(p: Pipelines, g: Gpu) needs { sdl.Sdl } {
+    for x in [p.solid, p.solid_two, p.rock, p.planet, p.shadow, p.sky, p.star, p.glass, p.air, p.plume, p.trail, p.glow, p.down, p.up, p.finish, p.ui] { sdl.Sdl.release_pipeline(g.device, x) }
 }
 
 priv fn release_targets(g: Gpu, t: Targets) needs { sdl.Sdl } {
@@ -312,15 +324,59 @@ pub fn Renderer.new(g: Gpu, shaders: str, font: [u8], quality: Quality, env: Env
     let r = Renderer {
         gpu: g, quality, geometry: move geometry, blank, pipes: move pipes, targets: make_targets(g, width, height, samples)?,
         data: g.buffer(sdl.BUFFER_STORAGE, DATA_SPACE)?, staging: g.staging(DATA_SPACE, false)?,
-        shadow_map: g.texture(TextureDesc { format: sdl.D32_FLOAT, width: quality.shadow_size, height: quality.shadow_size, usage: sdl.USE_SAMPLER | sdl.USE_DEPTH, layers: 4 })?,
+        shadow_map: make_shadow_map(g, quality.shadow_size)?,
         nebula, sky_light, surface, stars, star_count, models: [], ball: 0, font: Font.load(g, font)?, canvas: Canvas {},
         view: View.new(camera, env, width, height, quality.shadow_size), env, planet: .None, time: 0.0,
         lists: Vec.filled(DATA_SPACE.to_u64() / 4, 0.0f32), used: 0, batches: Vec.with_capacity(256), placed: Vec.with_capacity(4096), plumes: [], trails: [], glows: [], frame: Vec.with_capacity(256),
-        timing: Timing { lists: 0, upload: 0, record: 0, acquire: 0, submit: 0, card: 0 }, draws: 0, triangles: 0, format,
+        timing: Timing { lists: 0, upload: 0, record: 0, acquire: 0, submit: 0, card: 0 }, draws: 0, triangles: 0, format, shaders: shaders.clone(),
     }
     r.ball = r.add_model(ball_pack(96, 192), false)?
     r
 }
+
+/// Changes shadows, edge smoothing and detail while running. The sky and the planet stay as they were made.
+pub fn Renderer.set_quality(mut r: Renderer, q: Quality) needs { sdl.Sdl, std.sys.Fs } fails { GpuError, std.sys.IoError } {
+    let g = r.gpu
+    let old = r.quality
+    if q.samples == old.samples && q.shadow_size == old.shadow_size { r.quality.lod_pixels = q.lod_pixels; return }
+    let _ = sdl.Sdl.wait_idle(g.device)
+    if q.samples != old.samples {
+        let samples: u32 = if q.samples >= 4 { 2 } else { 0 }
+        let pipes = make_pipelines(g, r.shaders, samples, r.format)?
+        let targets = make_targets(g, r.targets.width, r.targets.height, samples)?
+        r.pipes.release(g)
+        release_targets(g, r.targets)
+        r.pipes = move pipes
+        r.targets = move targets
+    }
+    if q.shadow_size != old.shadow_size {
+        let map = make_shadow_map(g, q.shadow_size)?
+        sdl.Sdl.release_texture(g.device, r.shadow_map)
+        r.shadow_map = map
+    }
+    r.quality = Quality { sky_width: old.sky_width, planet_width: old.planet_width, ..q }
+}
+
+/// Changes the size of the picture when there is no window that says it.
+pub fn Renderer.resize(mut r: Renderer, width: u32, height: u32) needs { sdl.Sdl } fails { GpuError } {
+    if width == r.targets.width && height == r.targets.height { return }
+    let _ = sdl.Sdl.wait_idle(r.gpu.device)
+    let targets = make_targets(r.gpu, width, height, if r.quality.samples >= 4 { 2 } else { 0 })?
+    release_targets(r.gpu, r.targets)
+    r.targets = move targets
+}
+
+/// Gives a picture to the card, for `Canvas.picture`. `drop_picture` takes it back.
+pub fn Renderer.add_picture(r: Renderer, picture: image.Image) -> u64 needs { sdl.Sdl } fails { GpuError } {
+    let texture = r.gpu.texture(TextureDesc { format: sdl.R8G8B8A8_UNORM, width: picture.w, height: picture.h })?
+    let upload = r.gpu.begin_upload(picture.pixels)?
+    upload.to_texture(0, sdl.TextureRegion { texture, level: 0, layer: 0, x: 0, y: 0, z: 0, w: picture.w, h: picture.h, d: 1 })
+    r.gpu.end_upload(upload)?
+    texture
+}
+
+/// Not used by frames from now on; the card finishes the ones it has.
+pub fn Renderer.drop_picture(r: Renderer, texture: u64) needs { sdl.Sdl } { sdl.Sdl.release_texture(r.gpu.device, texture) }
 
 /// Makes room for `count` models that are filled in later; the numbers from the returned one on stand for them.
 pub fn Renderer.new_models(mut r: Renderer, count: u64) -> u64 {
@@ -348,7 +404,7 @@ pub fn Renderer.begin(mut r: Renderer, camera: Camera, planet: Option<Planet>, t
     r.plumes.clear()
     r.trails.clear()
     r.glows.clear()
-    r.canvas.data.clear()
+    r.canvas.clear()
 }
 
 priv fn place(v: View, o: Object, error: [f32; 4], radius: f32, lod_pixels: f32) -> Placed {
@@ -488,6 +544,32 @@ priv fn append(mut r: Renderer, more: [f32], stride: u64) -> u32 fails { GpuErro
     let _ = room.copy_from(more)
     r.used = at + more.len()
     first.to_u32()
+}
+
+priv fn edge(at: f32, from: i32, to: i32) -> i32 { std.num.clamp(std.f32.round(at).to_i32(), from, to) }
+
+/// The flat shapes, one draw call per run.
+priv fn draw_canvas(r: Renderer, pass: u64, ui_first: u32) needs { sdl.Sdl } {
+    let (width, height) = (r.targets.width.to_i32(), r.targets.height.to_i32())
+    let run = Run { first: 0, texture: 0, clip: .None }
+    let bound: u64 = std.u64.MAX
+    for i in 0..r.canvas.runs.len() + 1 {
+        let next = if i < r.canvas.runs.len() { r.canvas.runs[i] } else { Run { first: (r.canvas.data.len() / 16).to_u32(), ..run } }
+        if next.first > run.first {
+            let texture = if run.texture == 0 { r.font.texture } else { run.texture }
+            if texture != bound { sdl.Sdl.bind_fragment_samplers(pass, 0, [sdl.TextureBinding { texture, sampler: r.gpu.linear }], 1) }
+            bound = texture
+            let area = if run.clip is .Some(c) {
+                let (x, y) = (edge(c[0], 0, width), edge(c[1], 0, height))
+                sdl.Rect { x, y, w: edge(c[0] + c[2], x, width) - x, h: edge(c[1] + c[3], y, height) - y }
+            } else { sdl.Rect { x: 0, y: 0, w: width, h: height } }
+            if area.w > 0 && area.h > 0 {
+                sdl.Sdl.set_scissor(pass, area)
+                sdl.Sdl.draw(pass, 4, next.first - run.first, 0, ui_first + run.first)
+            }
+        }
+        run = next
+    }
 }
 
 /// Sends the frame to the card and shows it. With `wait`, returns after the card has finished: for
@@ -661,13 +743,12 @@ pub fn Renderer.end(mut r: Renderer, wait: bool) needs { sdl.Sdl } fails { GpuEr
     let pass = sdl.Sdl.begin_color_pass(commands, [color_target(target, sdl.DISCARD, sdl.STORE)], 1, 0)
     sdl.Sdl.bind_pipeline(pass, r.pipes.finish)
     sdl.Sdl.bind_fragment_samplers(pass, 0, [sdl.TextureBinding { texture: r.targets.hdr, sampler: g.linear }, sdl.TextureBinding { texture: r.targets.bloom[0], sampler: g.linear }], 2)
-    sdl.Sdl.push_fragment(commands, 0, [0.7, 1.0, r.time, 0.0], 16)
+    sdl.Sdl.push_fragment(commands, 0, [r.bloom, r.exposure, r.time, 0.0], 16)
     sdl.Sdl.draw(pass, 3, 1, 0, 0)
     if r.canvas.data.len() > 0 {
         sdl.Sdl.bind_pipeline(pass, r.pipes.ui)
         sdl.Sdl.bind_vertex_storage(pass, 0, [r.geometry.vertices, r.data], 2)
-        sdl.Sdl.bind_fragment_samplers(pass, 0, [sdl.TextureBinding { texture: r.font.texture, sampler: g.linear }], 1)
-        sdl.Sdl.draw(pass, 4, (r.canvas.data.len() / 16).to_u32(), 0, ui_first)
+        draw_canvas(r, pass, ui_first)
     }
     sdl.Sdl.end_pass(pass)
     let t4 = thread_time()
@@ -684,12 +765,35 @@ pub fn Renderer.end(mut r: Renderer, wait: bool) needs { sdl.Sdl } fails { GpuEr
 
 /// The last picture drawn without a window.
 pub fn Renderer.picture(r: Renderer) -> image.Image needs { sdl.Sdl } fails { GpuError } {
+    let commands = checked(sdl.Sdl.acquire_commands(r.gpu.device), "commands")?
+    read_back(r.gpu, commands, r.targets.output, r.targets.width, r.targets.height)?
+}
+
+/// The last frame's scene in a smaller size, without the flat drawing on it: for the list of saved games.
+pub fn Renderer.snapshot(r: Renderer, width: u32, height: u32) -> image.Image needs { sdl.Sdl } fails { GpuError } {
     let g = r.gpu
-    let (w, h) = (r.targets.width, r.targets.height)
-    let staging = g.staging(w * h * 4, true)?
+    let small = g.texture(TextureDesc { format: r.format, width, height, usage: sdl.USE_COLOR | sdl.USE_SAMPLER })?
+    defer sdl.Sdl.release_texture(g.device, small)
     let commands = checked(sdl.Sdl.acquire_commands(g.device), "commands")?
+    fill(g, commands, r.pipes.finish, small, 0, [sdl.TextureBinding { texture: r.targets.hdr, sampler: g.linear }, sdl.TextureBinding { texture: r.targets.bloom[0], sampler: g.linear }],
+        [r.bloom, 1.0, r.time, 0.0])
+    let out = read_back(g, commands, small, width, height)?
+    if r.format != sdl.R8G8B8A8_UNORM {
+        // Windows want blue first.
+        for i in 0..(width * height).to_u64() {
+            let blue = out.pixels[i * 4]
+            out.pixels[i * 4] = out.pixels[i * 4 + 2]
+            out.pixels[i * 4 + 2] = blue
+        }
+    }
+    out
+}
+
+/// Ends the commands with a copy of a texture and waits for it.
+priv fn read_back(g: Gpu, commands: u64, texture: u64, w: u32, h: u32) -> image.Image needs { sdl.Sdl } fails { GpuError } {
+    let staging = g.staging(w * h * 4, true)?
     let pass = sdl.Sdl.begin_copy(commands)
-    sdl.Sdl.download_texture(pass, sdl.TextureRegion { texture: r.targets.output, level: 0, layer: 0, x: 0, y: 0, z: 0, w, h, d: 1 },
+    sdl.Sdl.download_texture(pass, sdl.TextureRegion { texture, level: 0, layer: 0, x: 0, y: 0, z: 0, w, h, d: 1 },
         sdl.TextureTransfer { buffer: staging, offset: 0, pixels_per_row: 0, rows_per_layer: 0 })
     sdl.Sdl.end_copy(pass)
     let fence = checked(sdl.Sdl.submit_with_fence(commands), "submit")?
@@ -711,8 +815,7 @@ pub fn Renderer.close(move r: Renderer) needs { sdl.Sdl } {
     for t in [r.blank[0], r.blank[2], r.shadow_map, r.nebula, r.sky_light, r.surface, r.font.texture] { sdl.Sdl.release_texture(g.device, t) }
     for b in [r.geometry.vertices, r.geometry.indices, r.data, r.stars] { sdl.Sdl.release_buffer(g.device, b) }
     sdl.Sdl.release_transfer(g.device, r.staging)
-    let p = r.pipes
-    for x in [p.solid, p.solid_two, p.rock, p.planet, p.shadow, p.sky, p.star, p.glass, p.air, p.plume, p.trail, p.glow, p.down, p.up, p.finish, p.ui] { sdl.Sdl.release_pipeline(g.device, x) }
+    r.pipes.release(g)
     for s in [g.linear, g.nearest, g.material, g.sky, g.shadow] { sdl.Sdl.release_sampler(g.device, s) }
     if g.window != 0 { sdl.Sdl.release_window(g.device, g.window) }
     sdl.Sdl.destroy_device(g.device)

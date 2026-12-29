@@ -282,6 +282,8 @@ pub const MAILBOX: u32 = 2
     pub nanos: i64
 }
 
+@repr(C) @derive(Copy) pub struct Rect { pub x: i32, pub y: i32, pub w: i32, pub h: i32 }
+
 pub shareable extern service Sdl {
     fn init(flags: u32) -> bool = "SDL_Init"
     fn quit() = "SDL_Quit"
@@ -388,6 +390,7 @@ pub shareable extern service Sdl {
     fn begin_depth_pass(commands: u64, no_colors: u64, count: u32, depth: DepthTarget) -> u64 = "SDL_BeginGPURenderPass"
     fn end_pass(pass: u64) = "SDL_EndGPURenderPass"
     fn bind_pipeline(pass: u64, pipeline: u64) = "SDL_BindGPUGraphicsPipeline"
+    fn set_scissor(pass: u64, area: Rect) = "SDL_SetGPUScissor"
     fn bind_index_buffer(pass: u64, binding: BufferBinding, size: u32) = "SDL_BindGPUIndexBuffer"
     fn bind_vertex_storage(pass: u64, first: u32, @ptr buffers: [u64], count: u32) = "SDL_BindGPUVertexStorageBuffers"
     fn bind_vertex_samplers(pass: u64, first: u32, @ptr bindings: [TextureBinding], count: u32) = "SDL_BindGPUVertexSamplers"
