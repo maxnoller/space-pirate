@@ -26,6 +26,9 @@ pub struct Shell {
     coming: Option<Coming> = .None
     /// Pictures of the loading screen since `coming`.
     covered: u32 = 0
+    /// The new game waits for its rocks: since when (`engine.now`), and how many meshes were missing at most.
+    arrived: u64 = 0
+    missing: u64 = 0
     /// What was to be seen before the pause menu opened, for the next save.
     view: Option<image.Image> = .None
     focused: bool = true
@@ -34,6 +37,7 @@ pub struct Shell {
 }
 
 priv const PICTURE: (u32, u32) = (560, 315)
+priv const LONGEST_WAIT: u64 = 10_000_000_000
 
 /// `folder`: where settings and saves live.
 pub fn Shell.new(folder: str, sounds_folder: str, window: Option<engine.WindowSettings>, move shapes: Vec<u8>, library: shapes.Library, mut r: engine.Renderer, mut l: engine.Loader,
@@ -62,7 +66,7 @@ pub fn Shell.fly_at_once(mut s: Shell) needs { std.sys.Clock } {
 pub fn Shell.frame_limit(s: Shell) -> u32 { if s.window is .Some(w) { w.frame_limit } else { s.menus.settings.window().frame_limit } }
 
 /// Draws a menu or the loading screen, if there is one.
-pub fn Shell.frame(mut s: Shell, mut f: Flight, mut scene: Scene, mut n: Noises, mut r: engine.Renderer, mut window: engine.Window, mut sounds: engine.Sounds,
+pub fn Shell.frame(mut s: Shell, mut f: Flight, mut scene: Scene, mut rocks: Rocks, mut n: Noises, mut r: engine.Renderer, mut window: engine.Window, mut sounds: engine.Sounds,
     i: engine.Input, l: engine.Loader, dt: f32) -> bool needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { engine.GpuError } {
     if s.focused != i.focused { s.focused = i.focused; s.menus.settings.set_volumes(mut sounds, s.focused) }
     s.follow_settings(mut f, mut r, mut window, mut sounds)
@@ -72,18 +76,21 @@ pub fn Shell.frame(mut s: Shell, mut f: Flight, mut scene: Scene, mut n: Noises,
         s.carry_out(mut f, mut n, mut window, mut sounds)
         return s.menus.is_loading()
     }
-    s.behind(mut f, mut scene, mut r, dt)
+    s.behind(mut f, mut scene, mut rocks, mut r, dt)
     n.update(mut sounds, false, false, dt)
     if s.flying { f.exhaust.sound(mut sounds, n.hum, false) }
     let (w, h) = (r.width().to_f32(), r.height().to_f32())
     if loading {
-        let share = 1.0 - l.waiting.to_f32() / std.num.max(l.total, 1).to_f32()
-        s.menus.loading_frame(i, w, h, dt, if s.coming.is_some() { "Building the galaxy" } else { "Reading ships, stations and sounds" }, share)
+        let step = if s.coming.is_some() { "Building the galaxy" } else if l.waiting == 0 && s.flying { "Shaping asteroids" } else { "Reading ships, stations and sounds" }
+        s.menus.loading_frame(i, w, h, dt, step, s.loaded(l, rocks))
         if s.coming.is_some() {
             // Two pictures, so that the screen is covered before the program stops for a moment.
             s.covered += 1
             if s.covered > 2 { s.arrive(mut f, mut scene, mut n, mut window, mut sounds)? }
-        } else if l.waiting == 0 { s.menus.end_loading() }
+        } else {
+            // Rather a few rocks too late than nothing at all.
+            if l.waiting == 0 && (!s.flying || engine.now() - s.arrived > LONGEST_WAIT || rocks.waiting == 0 && !rocks.is_behind() && !r.is_shaping()) { s.menus.end_loading() }
+        }
     } else {
         s.menus.fetch_picture(mut r)
         s.menus.frame(i, w, h, dt)
@@ -99,9 +106,18 @@ pub fn Shell.frame(mut s: Shell, mut f: Flight, mut scene: Scene, mut n: Noises,
     true
 }
 
+/// How much of what the loading screen waits for is there.
+priv fn Shell.loaded(mut s: Shell, l: engine.Loader, rocks: Rocks) -> f32 {
+    if s.coming.is_some() { return 0.0 }
+    let files = 1.0 - l.waiting.to_f32() / std.num.max(l.total, 1).to_f32()
+    if !s.flying { return files }
+    s.missing = std.num.max(s.missing, rocks.waiting)
+    std.f32.min(files, 1.0 - rocks.waiting.to_f32() / std.num.max(s.missing, 1).to_f32())
+}
+
 /// The picture behind the menu: the game as it stands, or the cruise of the main menu.
-priv fn Shell.behind(mut s: Shell, mut f: Flight, mut scene: Scene, mut r: engine.Renderer, dt: f32) {
-    if s.flying { f.draw(mut r, mut scene, false, true, 0.0); return }
+priv fn Shell.behind(mut s: Shell, mut f: Flight, mut scene: Scene, mut rocks: Rocks, mut r: engine.Renderer, dt: f32) {
+    if s.flying { f.draw(mut r, mut scene, mut rocks, false, true, 0.0); return }
     if !s.lit { r.set_sky(Backdrop.environment(), math.Quat.IDENTITY); s.lit = true }
     s.backdrop.draw(mut r, s.marlin, s.nozzles, s.menus.page() == .Some(.Main), s.menus.u.calm, dt)
 }
@@ -110,12 +126,17 @@ priv fn Shell.behind(mut s: Shell, mut f: Flight, mut scene: Scene, mut r: engin
 priv fn Shell.arrive(mut s: Shell, mut f: Flight, mut scene: Scene, mut n: Noises, mut window: engine.Window, mut sounds: engine.Sounds) needs { engine.sdl.Sdl } fails { engine.GpuError } {
     let .Some(coming) = std.mem.replace(mut s.coming, .None) else { return }
     let galaxy = match move coming { .New(b) => { s.menus.saved_at = .None; b.galaxy() }, .Saved(g) => g }
+    let measured = f.hud.perf.is_on
     f = Flight.new(move galaxy, s.shapes) catch { shapes.Malformed { .. } => { fail engine.GpuError { what: "shapes.bin is damaged" } } }
     f.begin_as(s.menus.settings)
     f.follow(s.menus.settings)
+    if measured { f.hud.perf.toggle() }
+    // The rocks of the old game go before the next picture.
+    f.new_sector = true
     scene.clear()
     s.silence(mut n, mut sounds)
     s.flying = true
+    s.arrived = engine.now()
     window.capture(true)
 }
 
@@ -156,6 +177,7 @@ priv fn Shell.carry_out(mut s: Shell, mut f: Flight, mut n: Noises, mut window: 
 priv fn Shell.expect(mut s: Shell, move coming: Coming, title: str) needs { std.sys.Clock } {
     s.coming = .Some(move coming)
     s.covered = 0
+    s.missing = 0
     s.menus.close()
     s.menus.start_loading(title)
 }

@@ -1,0 +1,117 @@
+/// The performance display (F2): how long pictures take and what they consist of. After `perf_overlay.gd`.
+namespace game
+
+priv const KEPT: u64 = 240
+priv const BARS: u64 = 160
+/// Seconds between two readings; numbers that change with every picture cannot be read.
+priv const READ_TIME: f32 = 0.25
+/// Milliseconds at the top of the graph.
+priv const GRAPH_TOP: f32 = 24.0
+
+priv const PERF_GOOD: engine.Color = engine.Color { r: 0.45, g: 1.0, b: 0.6, a: 0.95 }
+priv const PERF_SLOW: engine.Color = engine.Color { r: 1.0, g: 0.72, b: 0.25, a: 0.95 }
+priv const PERF_BAD: engine.Color = engine.Color { r: 1.0, g: 0.35, b: 0.32, a: 0.95 }
+
+pub struct Perf {
+    pub is_on: bool = false
+    /// Milliseconds of the last pictures, the newest last.
+    times: Vec<f32> = []
+    wait: f32 = 0.0
+    /// Milliseconds of the main thread's work and of its waiting for the card or the screen, since the last reading.
+    work: f32 = 0.0
+    waited: f32 = 0.0
+    pictures: f32 = 0.0
+    lines: Vec<(str, str)> = []
+    low: f32 = 0.0
+}
+
+pub fn Perf.toggle(mut p: Perf) {
+    p.is_on = !p.is_on
+    p.times.clear()
+    p.lines.clear()
+    p.wait = 0.0
+}
+
+/// Average, one in a hundred is slower than this, slowest, and the average of the slowest hundredth.
+pub fn spread_of(times: [f32]) -> (f32, f32, f32, f32) {
+    let sorted: Vec<f32> = [t for t in times]
+    sorted.sort_by_key(|t: f32| -> u32 { (t * 1000.0).to_u32() })
+    let n = sorted.len()
+    let sum: f32 = 0.0
+    for t in sorted { sum = sum + t }
+    let few = std.num.max((n + 99) / 100, 1)
+    let slow: f32 = 0.0
+    for i in n - few..n { slow = slow + sorted[i] }
+    (sum / n.to_f32(), sorted[std.num.min(n * 99 / 100, n - 1)], sorted[n - 1], slow / few.to_f32())
+}
+
+/// With two digits after the point.
+priv fn digits(x: f32) -> str {
+    let n = (x * 100.0).round().to_u32()
+    "${n / 100}.${n / 10 % 10}${n % 10}"
+}
+priv fn ms(x: f32) -> str { "${digits(x)} ms" }
+
+/// Once per picture. `frame`: seconds since the last one; `work`: nanoseconds the main thread worked for it.
+pub fn Perf.count(mut p: Perf, r: engine.Renderer, frame: f32, work: u64, screen: str) {
+    if !p.is_on { return }
+    if p.times.len() >= KEPT { let _ = p.times.try_remove(0) }
+    p.times.push(frame * 1000.0)
+    p.work = p.work + work.to_f32() / 1.0e6
+    p.waited = p.waited + r.timing.waited.to_f32() / 1.0e6
+    p.pictures = p.pictures + 1.0
+    p.wait = p.wait - frame
+    if p.wait > 0.0 { return }
+    p.wait = READ_TIME
+    let (average, rare, most, slow) = spread_of(p.times)
+    p.low = slow
+    p.lines = [
+        ("FPS", "${(1000.0 / std.f32.max(average, 0.001)).round().to_i32()}   lowest 1%: ${(1000.0 / std.f32.max(slow, 0.001)).round().to_i32()}")
+        ("FRAME", "${ms(average)}   99%: ${digits(rare)}   max: ${digits(most)}")
+        ("WORK", "${ms(p.work / p.pictures)}   waiting: ${ms(p.waited / p.pictures)}")
+        ("DRAWS", "${r.draws}   triangles: ${r.triangles / 1000}k")
+        ("SCREEN", "${r.width()} x ${r.height()}   $screen")
+    ]
+    p.work = 0.0
+    p.waited = 0.0
+    p.pictures = 0.0
+}
+
+priv fn perf_color(ms: f32) -> engine.Color { if ms <= 7.0 { PERF_GOOD } else if ms <= 16.7 { PERF_SLOW } else { PERF_BAD } }
+
+/// In the corner at the top right.
+pub fn Perf.draw(p: Perf, mut c: engine.Canvas, r: engine.Renderer) {
+    if !p.is_on || r.height() < 120 { return }
+    let ui = r.height().to_f32() / 1080.0
+    let (pad, line, graph) = (12.0 * ui, 19.0 * ui, 56.0 * ui)
+    let (w, h) = (350.0 * ui, pad * 2.0 + line * 5.0 + graph + 14.0 * ui)
+    let (x, y) = (r.width().to_f32() - w - 18.0 * ui, 16.0 * ui)
+    let thin = std.f32.max(ui, 1.0)
+    let border = engine.Color { r: 0.55, g: 0.95, b: 1.0, a: 0.45 }
+    c.box(x, y, w, h, engine.Color { r: 0.01, g: 0.035, b: 0.065, a: 0.78 }, 0.0)
+    c.frame(x, y, w, h, thin, border)
+    let (left, wide, bottom) = (x + pad, w - pad * 2.0, y + h - pad)
+    c.box(left, bottom - graph, wide, graph, engine.Color { r: 0.0, g: 0.015, b: 0.03, a: 0.85 }, 0.0)
+    c.frame(left, bottom - graph, wide, graph, thin, faded(border, 0.28))
+    let bar = wide / BARS.to_f32()
+    let count = std.num.min(p.times.len(), BARS)
+    for i in 0..count {
+        let t = p.times[p.times.len() - count + i]
+        let high = std.f32.clamp(t / GRAPH_TOP, 0.02, 1.0) * graph
+        c.box(left + (BARS - count + i).to_f32() * bar, bottom - high, std.f32.max(bar - 0.5, 1.0), high, perf_color(t), 0.0)
+    }
+    let small = std.f32.max((10.5 * ui).floor(), 9.0)
+    for (rate, color) in [(165.0f32, PERF_GOOD), (60.0f32, PERF_SLOW)] {
+        let at = bottom - 1000.0 / rate / GRAPH_TOP * graph
+        c.box(left, at, wide, 1.0, faded(color, 0.3), 0.0)
+        let _ = c.text(r.font, left + 3.0 * ui, at - 2.0 * ui, small, faded(color, 0.6), "${rate.to_i32()} Hz")
+    }
+    let size = std.f32.max((14.0 * ui).floor(), 10.0)
+    for i in 0..p.lines.len() {
+        let (name, text) = p.lines[i]
+        let color = if i == 0 { perf_color(p.low) } else { engine.Color { r: 0.82, g: 0.96, b: 1.0, a: if i < 3 { 0.95 } else { 0.7 } } }
+        let top = y + pad + size + line * i.to_f32()
+        let _ = c.text(r.font, left, top, size, engine.Color { r: 0.55, g: 0.85, b: 0.95, a: 0.65 }, name)
+        let _ = c.text(r.font, left + 62.0 * ui, top, size, color, text)
+    }
+}

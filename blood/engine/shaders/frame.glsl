@@ -20,7 +20,7 @@ layout(std140, set = FRAME_SET, binding = 0) uniform Frame {
 	vec4 ambient;          // rgb, w = share of the sky's light
 	vec4 viewport;         // w, h, 1/w, 1/h
 	vec4 sky_turn[3];      // rows: a direction in the world to one in the galaxy map
-	vec4 lamp_count;       // x
+	vec4 lamp_count;       // x, y = where the looks of rocks begin in the frame's data
 	vec4 lamps[16];        // two each: place and 1 / range, colour and falloff
 };
 const float PI = 3.14159265;

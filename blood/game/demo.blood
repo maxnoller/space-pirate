@@ -32,6 +32,25 @@ pub fn Flight.stage(mut f: Flight, scene: str) {
                 f.session.world.add_station(0, data.STATION_TYPES[k], math.Vec3.new(900.0 - (k / 4).to_f32() * 900.0, 13700.0 + (k / 4).to_f32() * 350.0, ((k % 4).to_f32() - 1.5) * (750.0 + (k / 4).to_f32() * 250.0)))
             }
         }
+        // In front of a rock with ore, seen from the side. `mining` digs with the guns, `cannon` heats and cracks it,
+        // `breaking` goes on until it falls apart.
+        "mining" | "cannon" | "breaking" => {
+            let best: Option<world.RockPlan> = .None
+            for plan in f.session.world.belt.waiting {
+                if plan.vein is .None { continue }
+                if best is .Some(b) { if (b.size - 20.0).abs() <= (plan.size - 20.0).abs() { continue } }
+                best = .Some(plan)
+            }
+            let .Some(plan) = best else { return }
+            // From the sunny side.
+            let size = plan.size.to_f32()
+            let way = core.normalized(math.Vec3.new(0.8, 0.25, 0.75))
+            f.put(plan.position, way.scale(size * 1.3 + 60.0))
+            let from = plan.position.add(core.normalized(math.Vec3.new(1.0, 0.45, 0.1)).scale(size * (if scene == "mining" { 2.1 } else { 2.9 })))
+            f.staged = .Some(Shot { position: place_of(from), rotation: core.look_rotation(plan.position.sub(from), math.Vec3.Y) })
+        }
+        // Over the rocks of the first sector.
+        "belt" => f.put(f.session.world.belt.waiting[0].position, math.Vec3.new(500.0, 160.0, 700.0))
         // Free space above the sector.
         "travel" => f.put(math.Vec3.new(0.0, 9000.0, 0.0), math.Vec3.new(0.0, 0.0, 8000.0))
         "station" | "dock" | "docked" => {
@@ -63,8 +82,13 @@ pub fn Flight.stage(mut f: Flight, scene: str) {
 /// What the hands do at a time, and the keys that are pressed.
 pub fn Flight.act(mut f: Flight, scene: str, time: f64) -> session.Hands {
     let first = f.steps.count == 0
+    if f.staged is .Some(_) { f.camera.directed = f.staged; f.camera.glide = 0.0 }
     match scene {
         "range" => session.Hands { fire: time > 0.5, fire_cannon: time > 1.0 && time < 2.6 }
+        "mining" => session.Hands { fire: true }
+        "cannon" => session.Hands { fire_cannon: time % 1.4 < 1.2 }
+        "breaking" => session.Hands { fire: true, fire_cannon: time % 1.4 < 1.2 }
+        "belt" => session.Hands {}
         "dock" | "docked" => {
             if first { f.session.press_dock() }
             if scene == "docked" && f.session.player.autopilot is .None && f.session.player.docking is .Granted { .. } { f.session.press_dock() }

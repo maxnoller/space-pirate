@@ -25,7 +25,6 @@ pub struct Scene {
     stations: Vec<StationArt>
     gate: u64
     drone: u64
-    rocks: [u64; 8]
     far: Vec<FarShip> = []
     group: Vec<engine.Object> = []
     time: f64 = 0.0
@@ -45,7 +44,7 @@ pub fn Scene.new(mut r: engine.Renderer, library: shapes.Library) -> Scene {
         for wheel in shape.wheels { wheels.push(r.model("${shape.model}/${wheel.name}")) }
         stations.push(StationArt { body: r.model(shape.model), wheels })
     }
-    Scene { ships, stations, gate: r.model("gate"), drone: r.model("drone"), rocks: sector.rock_models(mut r) }
+    Scene { ships, stations, gate: r.model("gate"), drone: r.model("drone") }
 }
 
 /// Forgets what belonged to the last sector.
@@ -216,6 +215,3 @@ priv fn Scene.draw_far(mut s: Scene, mut r: engine.Renderer, g: session.Session,
 
 /// Where a ship outside the world is drawn.
 pub fn Scene.far_place(s: Scene, id: u32) -> Option<math.Vec3> { if s.far.find({ x => x.id == id }) is .Some(x) { .Some(x.at) } else { .None } }
-
-/// The asteroids, until they come from the world.
-pub fn Scene.draw_rocks(mut s: Scene, mut r: engine.Renderer, belt: [sector.Rock]) { sector.draw_belt(mut r, belt, s.rocks, s.time.to_f32(), mut s.group) }

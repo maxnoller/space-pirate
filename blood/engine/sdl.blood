@@ -399,6 +399,7 @@ pub shareable extern service Sdl {
     fn bind_vertex_storage(pass: u64, first: u32, @ptr buffers: [u64], count: u32) = "SDL_BindGPUVertexStorageBuffers"
     fn bind_vertex_samplers(pass: u64, first: u32, @ptr bindings: [TextureBinding], count: u32) = "SDL_BindGPUVertexSamplers"
     fn bind_fragment_samplers(pass: u64, first: u32, @ptr bindings: [TextureBinding], count: u32) = "SDL_BindGPUFragmentSamplers"
+    fn bind_fragment_storage(pass: u64, first: u32, @ptr buffers: [u64], count: u32) = "SDL_BindGPUFragmentStorageBuffers"
     fn push_vertex(commands: u64, slot: u32, @ptr data: [f32], size: u32) = "SDL_PushGPUVertexUniformData"
     fn push_fragment(commands: u64, slot: u32, @ptr data: [f32], size: u32) = "SDL_PushGPUFragmentUniformData"
     fn draw(pass: u64, vertices: u32, instances: u32, first_vertex: u32, first_instance: u32) = "SDL_DrawGPUPrimitives"

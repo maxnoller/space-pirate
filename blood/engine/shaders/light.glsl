@@ -34,7 +34,7 @@ vec3 shade(vec3 p, vec3 geometry_normal, vec3 n, vec3 albedo, float metal, float
 	vec3 v = -normalize(p);
 	float depth = dot(p, cam_z.xyz);
 	rough = clamp(rough, 0.045, 1.0);
-	vec3 f0 = mix(vec3(0.08 * gloss), albedo, metal);
+	vec3 f0 = mix(vec3(0.16 * gloss * gloss), albedo, metal);
 	vec3 diffuse = albedo * (1.0 - metal);
 #ifdef NO_SHADOW
 	float shadow = 1.0;
@@ -43,7 +43,9 @@ vec3 shade(vec3 p, vec3 geometry_normal, vec3 n, vec3 albedo, float metal, float
 #endif
 	vec3 light = sun_color.rgb * shadow;
 	vec3 sum = light * (diffuse * max(dot(n, sun_dir.xyz), 0.0) + PI * specular(n, v, sun_dir.xyz, rough, f0));
-	sum += fill_color.rgb * (diffuse * max(dot(n, fill_dir.xyz), 0.0) + PI * specular(n, v, fill_dir.xyz, rough, f0));
+	// It throws no shadows, but a surface that faces away from it gets nothing, however its bumps stand.
+	sum += fill_color.rgb * smoothstep(-0.15, 0.1, dot(geometry_normal, fill_dir.xyz)) * (diffuse * max(dot(n, fill_dir.xyz), 0.0)
+		+ smoothstep(0.0, 0.4, dot(n, v)) * PI * specular(n, v, fill_dir.xyz, rough, f0));   // no glints on bumps seen from behind
 	if (coat > 0.0) sum += light * PI * coat * specular(geometry_normal, v, sun_dir.xyz, 0.3, vec3(0.04));
 	for (int i = 0; i < int(lamp_count.x); i++) {
 		vec3 to = lamps[i * 2].xyz - p;

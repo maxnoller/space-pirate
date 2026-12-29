@@ -64,12 +64,12 @@ priv const NO_GLYPH: u8 = 255
 
 /// From shape `first` on: draw only inside `clip` (x, y, width, height), and pictures out of `texture`;
 /// 0 is the font.
-@derive(Copy) pub struct Run { pub first: u32, pub texture: u64, pub clip: Option<[f32; 4]> }
+@derive(Copy) pub struct CanvasRun { pub first: u32, pub texture: u64, pub clip: Option<[f32; 4]> }
 
 pub struct Canvas {
     pub data: Vec<f32> = []
     /// Empty: everything belongs together.
-    pub runs: Vec<Run> = []
+    pub runs: Vec<CanvasRun> = []
 }
 
 pub fn Canvas.clear(mut c: Canvas) {
@@ -84,7 +84,7 @@ priv fn Canvas.run(mut c: Canvas, texture: u64, clip: Option<[f32; 4]>) {
     let first = (c.data.len() / 16).to_u32()
     let n = c.runs.len()
     if n > 0 && c.runs[n - 1].first == first { c.runs.truncate(n - 1) }
-    c.runs.push(Run { first, texture, clip })
+    c.runs.push(CanvasRun { first, texture, clip })
 }
 
 @inline priv fn put(mut c: Canvas, a: [f32; 4], b: [f32; 4], color: Color, d: [f32; 4]) {
