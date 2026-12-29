@@ -1,0 +1,369 @@
+/// The pages around the game: which one is open, the questions they ask, and what they want from the program.
+///
+/// The program that owns the game calls `frame` while `is_open`, carries out `wishes`, applies
+/// `settings.changed` and shows `told` to the pilot. Everything else happens in here.
+namespace ui
+
+@derive(Copy, Eq, Show, std.EnumTag)
+pub enum Page { Main, NewGame, Load, Save, Settings, Controls, Credits, Pause }
+
+/// What only the owner of the game can do.
+pub enum Wish {
+    /// Begin this game.
+    Start(Begin)
+    /// Go on with the saved game of this slot: `Menus.load_game` reads it.
+    Load(str)
+    /// Save the running game: `Menus.save_game`.
+    Save { slot: str, title: str }
+    /// The menu is closed, the game goes on.
+    Resume
+    /// Back to the main menu.
+    Leave
+    Quit
+    /// Let the player hear this volume, or feel the vibration.
+    Sample(Setting)
+}
+
+/// What the open question is about.
+enum Ask {
+    /// Something went wrong; there is only one answer.
+    Notice
+    Trial
+    ResetPage
+    ResetBindings
+    Listen { action: u64, slot: u64 }
+    Conflict { action: u64, slot: u64, to: engine.Source }
+    Name
+    Overwrite(str)
+    Delete(str)
+    Load(str)
+    Leave { quit: bool }
+}
+
+struct Question { ask: Ask, dialog: Dialog }
+
+pub struct Menus {
+    pub u: Ui
+    pub settings: Settings = Settings.new()
+    pub actions: engine.Actions
+    pub machine: Machine = Machine {}
+    pub saves: Saves
+    /// For the owner to take.
+    pub wishes: Vec<Wish> = []
+    /// Short messages for the pilot.
+    pub told: Vec<str> = []
+    /// The game that is paused.
+    pub facts: Option<Facts> = .None
+    /// Its time when it was last saved.
+    pub saved_at: Option<f64> = .None
+
+    stack: Vec<Page> = []
+    question: Option<Question> = .None
+    /// Seconds since the page opened, and frames since the question did.
+    shown: f32 = 0.0
+    asked: u64 = 0
+    needle: NeedleList = NeedleList {}
+    /// 0..1: how far the veil is lifted to show what a setting does to the picture.
+    peek: f32 = 0.0
+
+    tab: SettingPage = .Display
+    noticed: Setting = .WindowMode
+    /// Changed, and the player should hear it once they let go.
+    sample: Option<Setting> = .None
+    unsaved: f32 = 0.0
+    search: str = ""
+    keys: BindingView = BindingView {}
+
+    draft: Draft = Draft {}
+    /// The selected save, and its picture on the card.
+    slot: str = ""
+    picture: Shown = Shown {}
+    name: str = ""
+    /// Follows once the game is saved.
+    after: Option<Wish> = .None
+    since_save: f64 = 0.0
+
+    loading: Loading = Loading {}
+}
+
+/// `folder`: where settings and saves live. Reads the settings; the owner applies them.
+pub fn Menus.new(move font: engine.Font, move actions: engine.Actions, folder: str) -> Menus needs { std.sys.Fs } {
+    let m = Menus { u: Ui.new(move font), actions: move actions, saves: Saves.new(std.path.join(folder, "saves")) }
+    m.settings.load(mut m.actions, folder)
+    m.adopt()
+    m
+}
+
+priv fn Menus.folder(m: Menus) -> str { std.path.parent(m.saves.folder) ?? "." }
+
+// --- Pages ----------------------------------------------------------------------------------------------------
+
+pub fn Menus.is_open(m: Menus) -> bool { m.stack.len() > 0 }
+pub fn Menus.page(m: Menus) -> Option<Page> { if m.stack.len() == 0 { .None } else { .Some(m.stack[m.stack.len() - 1]) } }
+/// The main menu lies at the bottom, not a paused game.
+pub fn Menus.is_main(m: Menus) -> bool { m.stack.len() > 0 && m.stack[0] == .Main }
+
+/// Shows the main menu and nothing else.
+pub fn Menus.open_main(mut m: Menus) needs { std.sys.Clock, std.sys.Fs } {
+    m.facts = .None
+    m.saved_at = .None
+    m.saves.refresh()
+    m.stack = []
+    m.push(.Main)
+}
+
+/// Stops the game for the pause menu.
+pub fn Menus.open_pause(mut m: Menus, g: sim.Galaxy) needs { std.sys.Clock, std.sys.Fs } {
+    m.facts = .Some(facts(g))
+    m.saves.refresh()
+    m.stack = []
+    m.push(.Pause)
+}
+
+pub fn Menus.close(mut m: Menus) { m.stack = []; m.question = .None; m.actions.release_all() }
+
+pub fn Menus.push(mut m: Menus, page: Page) {
+    m.stack.push(page)
+    m.u.open_page(page.tag() + 1, true)
+    m.shown = 0.0
+    m.needle = NeedleList {}
+    match page {
+        .Settings => { m.notice_first(); m.keys.stale = true }
+        .Load | .Save => m.pick_save(0)
+        .Controls => m.keys.stale = true
+        .NewGame => m.draft = Draft { difficulty: m.settings.pick(.Difficulty), seed: m.draft.seed.clone() }
+        _ => {}
+    }
+}
+
+/// One page back. The pause menu gives way to the game; the main menu stays.
+pub fn Menus.back(mut m: Menus) {
+    if m.stack.len() <= 1 {
+        if m.page() == .Some(.Pause) { m.close(); m.wishes.push(.Resume) }
+        return
+    }
+    m.stack.truncate(m.stack.len() - 1)
+    let page = m.stack[m.stack.len() - 1]
+    m.u.open_page(page.tag() + 1, false)
+    m.shown = 0.0
+    m.needle = NeedleList {}
+}
+
+/// Takes over the settings that concern the menus themselves.
+fn Menus.adopt(mut m: Menus) {
+    m.u.percent = m.settings.get(.UiScale).to_f32()
+    m.u.vision = m.settings.vision()
+    m.u.calm = m.settings.on(.ReducedMotion)
+}
+
+/// Draws the open page and lets the player use it.
+pub fn Menus.frame(mut m: Menus, i: engine.Input, width: f32, height: f32, dt: f32) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
+    // The scale follows when its slider is let go: it would run away under the mouse.
+    if !m.u.down { m.adopt() }
+    let writing = m.u.typing
+    let back = !writing && m.pauses(i)
+    m.u.begin(i, width, height, dt, back)
+    let listens = m.question is .Some(q) && q.ask is .Listen { .. }
+    if listens { m.u.nav = .None }
+    m.shown += dt
+    if m.keys.playstation != i.playstation { m.keys.playstation = i.playstation; m.keys.stale = true }
+
+    if m.page() is .Some(page) {
+        m.veil(page)
+        // With the veil lifted, text needs an edge of its own.
+        m.u.on_picture = m.peek > 0.15
+        m.u.alpha = if m.u.calm { 1.0 } else { std.f32.min(0.25 + m.shown / 0.12, 1.0) }
+        match page {
+            .Main => m.main_page()
+            .NewGame => m.new_game_page()
+            .Load | .Save => m.saves_page(page == .Save)
+            .Settings => m.settings_page()
+            .Controls => m.controls_page()
+            .Credits => m.credits_page()
+            .Pause => m.pause_page()
+        }
+        if m.u.take(.Back) && page != .Main { m.u.play(.Back); m.back() }
+        m.u.alpha = 1.0
+        m.u.on_picture = false
+    }
+    m.ask_away()
+    if listens { m.listen(i) }
+    m.u.end()
+
+    if m.sample is .Some(k) && !m.u.down { m.sample = .None; m.wishes.push(.Sample(k)) }
+    m.keep_settings(dt)
+}
+
+/// A key for the pause menu was pressed, whatever the player bound it to.
+pub fn Menus.pauses(m: Menus, i: engine.Input) -> bool {
+    let .Some(id) = m.actions.find("pause_menu") else { return false }
+    m.actions.pressed(i, id)
+}
+
+/// Writes changed settings half a second after the last change, and when the menu closes.
+priv fn Menus.keep_settings(mut m: Menus, dt: f32) needs { std.sys.Fs } {
+    if !m.settings.dirty { m.unsaved = 0.0; return }
+    if m.settings.changed.len() > 0 || m.settings.bindings_changed { m.unsaved = 0.0 }
+    m.unsaved += dt
+    if m.unsaved > 0.5 || !m.is_open() { m.write_settings() }
+}
+
+/// At once; also for the end of the program.
+pub fn Menus.write_settings(mut m: Menus) needs { std.sys.Fs } {
+    let folder = m.folder()
+    m.settings.save(m.actions, folder) catch {
+        std.sys.IoError { .. } => {
+            m.settings.dirty = false
+            m.fail_with("The settings were not saved", "The file cannot be written: ${std.path.join(folder, "settings.toml")}")
+        }
+    }
+}
+
+// --- What pages share -----------------------------------------------------------------------------------------
+
+/// Darkens what lies behind the page.
+priv fn Menus.veil(mut m: Menus, page: Page) {
+    let s = m.u.screen
+    let bare = page == .Settings && m.tab == .Display && m.noticed == .Brightness
+    let goal = if bare { 1.0f32 } else { 0.0 }
+    m.peek += (goal - m.peek) * (if m.u.calm { 1.0 } else { 1.0 - std.f32.exp(-9.0 * m.u.dt) })
+    if page == .Main {
+        m.u.fade(Rect.new(0.0, 0.0, s.w * 0.28, s.h), faded(BG, 0.90), faded(BG, 0.60), false)
+        m.u.fade(Rect.new(s.w * 0.28, 0.0, s.w * 0.34, s.h), faded(BG, 0.60), faded(BG, 0.0), false)
+        return
+    }
+    let full: f32 = if page == .Pause { 0.80 } else { 0.92 }
+    m.u.fill(s, faded(BG, full + (0.45 - full) * m.peek), 0.0)
+}
+
+/// Where a page has its content and its buttons.
+@derive(Copy) struct Sheet { body: Rect, foot: Rect }
+
+fn Menus.sheet(mut m: Menus, title: str) -> Sheet {
+    let s = m.u.screen
+    let side = std.f32.max(48.0, (s.w - 1480.0) * 0.5)
+    let all = Rect.new(side, 36.0, s.w - side * 2.0, s.h - 36.0 - 28.0)
+    m.u.label(all.cut_top(54.0, 18.0), title, TITLE, TEXT, .Left)
+    let foot = all.cut_bottom(BUTTON, 14.0)
+    m.u.rule(foot.x, foot.y - 14.0, foot.w, LINE)
+    let _ = all.cut_bottom(0.0, 14.0)
+    Sheet { body: all, foot }
+}
+
+/// The way back, and a line of help in the middle.
+fn Menus.footer(mut m: Menus, foot: Rect, help: str) {
+    if m.u.quiet_button(Rect { w: 130.0, ..foot }, "Back") { m.back() }
+    if help != "" { m.u.label(foot.inset(340.0, 0.0), help, SMALL, TEXT_DIM, .Middle) }
+}
+
+/// Names and values below each other; returns where they end.
+fn Ui.fact(mut u: Ui, x: f32, y: f32, w: f32, name: str, value: str) -> f32 {
+    u.label(Rect.new(x, y, 124.0, 30.0), name, 16.0, TEXT_DIM, .Left)
+    u.label(Rect.new(x + 130.0, y, w - 130.0, 30.0), value, 16.0, TEXT, .Left)
+    y + 31.0
+}
+
+// --- Questions ------------------------------------------------------------------------------------------------
+
+fn Menus.ask(mut m: Menus, move ask: Ask, move dialog: Dialog) {
+    m.question = .Some(Question { ask: move ask, dialog: move dialog })
+    m.asked = 0
+    // It starts at its safe answer, also right after another question.
+    m.u.focus[1] = 0
+}
+
+fn Menus.fail_with(mut m: Menus, title: str, why: str) {
+    m.u.play(.Error)
+    m.ask(.Notice, Dialog { title: title.clone(), text: why.clone(), buttons: [("Close", .Normal)] })
+}
+
+priv fn Menus.ask_away(mut m: Menus) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
+    let .Some(q) = std.mem.replace(mut m.question, .None) else { return }
+    m.asked += 1
+    let answer = m.u.dialog(mut q.dialog)
+    let .Some(n) = answer else { m.question = .Some(move q); return }
+    let last = n + 1 == q.dialog.buttons.len()
+    match q.ask {
+        .Notice | .Listen { .. } => {}
+        .Trial => { if n == 0 { m.settings.keep() } else { m.settings.revert() } }
+        .ResetPage => { if n == 0 { m.reset_tab() } }
+        .ResetBindings => { if n == 0 { m.reset_bindings() } }
+        .Conflict { action, slot, to } => { if n == 0 { m.bind(action, slot, to, true) } else if n == 1 { m.bind(action, slot, to, false) } }
+        .Name => {
+            if n == 0 {
+                let title = (q.dialog.field ?? "").trim()
+                let slot = m.saves.new_slot()
+                m.wishes.push(.Save { slot, title: if title == "" { m.suggestion() } else { title } })
+            }
+        }
+        .Overwrite(slot) => { if n == 0 { m.wishes.push(.Save { title: m.title_of(slot), slot: slot.clone() }) } }
+        .Delete(slot) => { if n == 0 { m.delete_save(slot) } }
+        .Load(slot) => { if n == 0 { m.wishes.push(.Load(slot.clone())) } }
+        .Leave { quit } => {
+            let go: Wish = if quit { .Quit } else { .Leave }
+            if n == 0 && q.dialog.buttons.len() == 3 {
+                m.after = .Some(move go)
+                m.wishes.push(.Save { slot: m.saves.new_slot(), title: m.suggestion() })
+            } else if !last { m.wishes.push(move go) }
+        }
+    }
+}
+
+// --- The running game -----------------------------------------------------------------------------------------
+
+/// Writes the game, tells the pilot, and does what was to happen after it.
+pub fn Menus.save_game(mut m: Menus, g: sim.Galaxy, picture: Option<image.Image>, slot: str, title: str) needs { std.sys.Clock, std.sys.Fs } {
+    let after = std.mem.replace(mut m.after, .None)
+    let trouble: Option<str> = .None
+    m.saves.write(slot, title, g, picture) catch { std.sys.IoError { .. } => { trouble = .Some("The file cannot be written: ${m.saves.path(slot)}") } }
+    m.since_save = 0.0
+    if trouble is .Some(why) {
+        // In flight a line has to do; a question would take the stick out of the pilot's hands.
+        if m.is_open() { m.fail_with("The game was not saved", why) } else { m.told.push("THE GAME WAS NOT SAVED") }
+        return
+    }
+    m.saved_at = .Some(g.time)
+    if m.facts.is_some() { m.facts = .Some(facts(g)) }
+    m.told.push(if slot.starts_with("autosave_") { "AUTOSAVED" } else { "GAME SAVED" })
+    if m.page() == .Some(.Save) { m.back() }
+    if after is .Some(wish) { m.wishes.push(move wish) }
+}
+
+pub fn Menus.quick_save(mut m: Menus, g: sim.Galaxy, picture: Option<image.Image>) needs { std.sys.Clock, std.sys.Fs } {
+    m.save_game(g, picture, QUICK, title_for(QUICK))
+}
+
+/// Overwrites the oldest of the automatic saves.
+pub fn Menus.autosave(mut m: Menus, g: sim.Galaxy, picture: Option<image.Image>) needs { std.sys.Clock, std.sys.Fs } {
+    m.saves.refresh()
+    let slot = m.saves.auto_slot()
+    m.save_game(g, picture, slot, title_for(slot))
+}
+
+/// Counts the time in flight; true when the next automatic save is due.
+pub fn Menus.is_autosave_due(mut m: Menus, passed: f64) -> bool {
+    m.since_save += passed
+    let every = m.settings.autosave()
+    every > 0.0 && m.since_save >= every
+}
+
+/// Asks for the quick save, if there is one.
+pub fn Menus.quick_load(mut m: Menus) needs { std.sys.Clock, std.sys.Fs } {
+    m.saves.refresh()
+    if m.saves.find(QUICK).is_some() { m.wishes.push(.Load(QUICK)) } else { m.told.push("NO QUICK SAVE YET") }
+}
+
+/// The game of a slot. If it cannot be read the player learns why.
+pub fn Menus.load_game(mut m: Menus, slot: str) -> Option<sim.Galaxy> needs { std.sys.Fs } {
+    let trouble = ""
+    let game: Option<sim.Galaxy> = .None
+    let g = m.saves.read(slot) catch {
+        sim.Unreadable { why } => {
+            if m.is_open() { m.fail_with("The game could not be loaded", "$why.") } else { m.told.push("THE GAME COULD NOT BE LOADED") }
+            return .None
+        }
+    }
+    m.saved_at = .Some(g.time)
+    m.since_save = 0.0
+    .Some(move g)
+}

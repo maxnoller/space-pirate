@@ -1,0 +1,165 @@
+/// Every setting on pages of rows. Changes apply at once; a card explains the row the player looks at. A change that
+/// can leave a black screen returns by itself unless it is confirmed.
+namespace ui
+
+priv const ROW: f32 = 46.0
+priv const TRIAL_SECONDS: f32 = 10.0
+
+fn Menus.settings_page(mut m: Menus) needs { engine.sdl.Sdl } {
+    let sheet = m.sheet("Settings")
+    let body = sheet.body
+    let nav = body.cut_left(190.0, 28.0)
+    let wanted = m.tab
+    for p in SETTING_PAGES {
+        let box = nav.cut_top(BUTTON, 2.0)
+        if p == m.tab { m.u.start_here() }
+        let before = m.u.nav
+        let clicked = m.u.nav_entry(box, p.label(), p == m.tab)
+        // With keys the page follows the focus, so that one can leaf through them.
+        if clicked || !m.u.by_pointer && !m.u.is_covered() && m.u.focused() == id(p.label()) && before != .Accept { wanted = p }
+    }
+    if m.tab == .Bindings { m.bindings_list(body) } else {
+        m.info_card(body.cut_right(290.0, 28.0))
+        m.settings_list(body)
+    }
+    let foot = sheet.foot
+    let all = foot.cut_right(m.u.button_width("Reset this page", 160.0), 12.0)
+    let reset = m.u.button(all, "Reset this page", .Normal)
+    let keys = m.tab == .Bindings
+    m.footer(sheet.foot, if m.u.on_pad { if keys { "LB / RB  change page      X  clear field      B  back" } else { "LB / RB  change page      X  default      B  back" } }
+        else if keys { "Page Up / Page Down  change page      Delete  clear field      Esc  back" } else { "Page Up / Page Down  change page      Delete  default      Esc  back" })
+    if reset {
+        if m.tab == .Bindings { m.ask(.ResetBindings, Dialog { title: "Reset all bindings?", text: "Every action returns to its default keys and buttons.", buttons: [("Reset", .Danger), ("Cancel", .Normal)] }) }
+        else { m.ask(.ResetPage, Dialog { title: "Reset this page?", text: "Every setting on the page ${m.tab.label()} returns to its default.", buttons: [("Reset", .Danger), ("Cancel", .Normal)] }) }
+    }
+    let at = m.tab.tag()
+    let turn: u64 = if m.u.take(.PageNext) { 1 } else if m.u.take(.PageBefore) { 6 } else { 0 }
+    if turn > 0 {
+        wanted = SETTING_PAGES[(at + turn) % 7]
+        m.u.play(.Click)
+        m.u.set_focus(id(wanted.label()))
+    }
+    if wanted != m.tab { m.show_tab(wanted) }
+}
+
+pub fn Menus.show_tab(mut m: Menus, tab: SettingPage) {
+    m.tab = tab
+    m.u.rewind(id("settings"))
+    m.u.rewind(id("bindings"))
+    m.notice_first()
+}
+
+fn Menus.notice_first(mut m: Menus) {
+    for n in 0..COUNT { if DEFS[n].page == m.tab && !DEFS[n].hidden { m.noticed = DEFS[n].setting; return } }
+}
+
+fn Menus.reset_tab(mut m: Menus) {
+    // Risky ones count at once: the player has just said so.
+    m.settings.reset_page(m.tab)
+}
+
+priv fn Menus.settings_list(mut m: Menus, view: Rect) {
+    let a = m.u.begin_scroll(id("settings"), view)
+    let list = a.body
+    let y = list.y
+    let last = COUNT
+    for n in 0..COUNT {
+        if DEFS[n].page != m.tab || DEFS[n].hidden { continue }
+        if last == COUNT || DEFS[last].section != DEFS[n].section {
+            if last != COUNT { y += 12.0 }
+            m.u.section(Rect.new(list.x + 14.0, y, list.w - 14.0, 28.0), DEFS[n].section)
+            y += 34.0
+        }
+        last = n
+        let row = Rect.new(list.x, y, list.w, ROW)
+        y += ROW + 2.0
+        if m.u.is_near(row) { m.setting_row(DEFS[n].setting, row) }
+    }
+    m.u.end_scroll(a, y)
+}
+
+/// What a setting's control is known by.
+pub fn setting_id(k: Setting) -> u64 { nth(id("setting"), k.tag()) }
+
+priv fn Menus.setting_row(mut m: Menus, k: Setting, row: Rect) {
+    let d = DEFS[k.tag()]
+    let one = setting_id(k)
+    let chosen = m.u.focused() == one && !m.u.by_pointer && !m.u.is_covered()
+    if chosen || m.u.is_over(row) { m.noticed = k }
+    if m.noticed == k {
+        m.u.fill(row, faded(FILL_HOVER, 0.07), 0.0)
+        m.u.fill(Rect { w: 3.0, ..row }, NEEDLE, 0.0)
+    }
+    let idle = m.settings.idle_reason(k) != ""
+    let wide = std.f32.clamp(row.w * 0.5, 260.0, 340.0)
+    let rest = row.inset(14.0, 0.0)
+    let box = rest.cut_right(wide, 10.0).inset(0.0, 3.0)
+    let reset = rest.cut_right(28.0, 6.0)
+    m.u.label(rest, d.label, BODY, if idle { faded(TEXT_DIM, 0.6) } else { TEXT }, .Left)
+    let usual = m.settings.is_usual(k)
+    let was = m.settings.get(k)
+    let value = was
+    if !usual && m.u.icon_button(nth(one, 3), reset.centered(28.0, 28.0), .Reset, "Back to ${k.text(d.usual, m.machine)}") { value = d.usual }
+    if chosen && !usual && m.u.take(.Clear) { value = d.usual; m.u.play(.Tick) }
+
+    let count = d.count()
+    match d.kind {
+        .Switch => { let on = value != 0.0; let _ = m.u.switch(one, Rect { x: box.right() - 122.0, w: 122.0, ..box }, mut on, d.label, true); value = if on { 1.0 } else { 0.0 } }
+        .Range => {
+            let line = box
+            let number = line.cut_right(62.0, 8.0)
+            let _ = m.u.slider(one, line, mut value, d.low, d.high, d.step, d.usual, d.label, true)
+            m.u.label(number, k.text(value, m.machine), BODY, if idle { TEXT_DIM } else { ACCENT }, .Right)
+        }
+        .Choice => { let i = value.to_u64(); let _ = m.u.stepper(one, box, d.picks[i].label, mut i, count, d.label, true); value = m.beyond_custom(k, i, was) }
+        .Monitor | .Size => {
+            let values = m.settings.choices(k, m.machine)
+            let names = [k.text(v, m.machine) for v in values]
+            let i = values.find_index(|v: f64| -> bool { v == was }) ?? 0
+            if m.u.dropdown(one, box, names, mut i, d.label, true) { value = values[i] }
+        }
+    }
+    if value != was { m.change(k, value) }
+}
+
+/// Custom is where single options lead, not something to choose.
+priv fn Menus.beyond_custom(m: Menus, k: Setting, i: u64, was: f64) -> f64 { if k == .Preset && i == 3 { was } else { i.to_f64() } }
+
+priv fn Menus.change(mut m: Menus, k: Setting, value: f64) {
+    if RISKY.any(|r: Setting| -> bool { r == k }) {
+        m.settings.try_out(k)
+        m.settings.set(k, value)
+        m.ask(.Trial, Dialog {
+            title: "Keep this display setting?", text: "The previous setting returns in %d seconds.", buttons: [("Keep", .Primary), ("Revert", .Normal)], seconds: TRIAL_SECONDS
+        })
+        return
+    }
+    m.settings.set(k, value)
+    if DEFS[k.tag()].section == "Volume" || k == .Vibration { m.sample = .Some(k) }
+}
+
+/// Explains the row the player looks at.
+priv fn Menus.info_card(mut m: Menus, column: Rect) {
+    let k = m.noticed
+    let d = DEFS[k.tag()]
+    let w = column.w - 36.0
+    let idle = m.settings.idle_reason(k)
+    let costs = d.page == .Display || d.page == .Graphics
+    let title = m.u.paragraph_height(w, d.label, HEADING)
+    let help = m.u.paragraph_height(w, d.help, 16.0)
+    let reason = if idle == "" { 0.0 } else { m.u.paragraph_height(w, idle, 16.0) + 10.0 }
+    let box = Rect { h: 16.0 + title + 8.0 + help + 14.0 + reason + (if costs { 88.0 } else { 0.0 }) + 24.0 + 14.0, ..column }
+    m.u.panel(box, PANEL, LINE)
+    let (x, y) = (box.x + 18.0, box.y + 16.0)
+    y += m.u.paragraph(x, y, w, d.label, HEADING, TEXT) + 8.0
+    y += m.u.paragraph(x, y, w, d.help, 16.0, TEXT_DIM) + 14.0
+    if idle != "" { let warn = m.u.warn(); y += m.u.paragraph(x, y, w, idle, 16.0, warn) + 10.0 }
+    if costs {
+        let names: [str; 4] = ["None", "Low", "Medium", "High"]
+        m.u.label(Rect.new(x, y, w, 20.0), "Cost in frame rate", SMALL, TEXT_DIM, .Left)
+        m.u.label(Rect.new(x, y, w, 20.0), names[d.cost], SMALL, TEXT, .Right)
+        m.u.gauge(Rect.new(x, y + 28.0, w, 30.0), d.cost.to_f32() / 3.0, 3, 6)
+        y += 88.0
+    }
+    m.u.label(Rect.new(x, y, w, 24.0), "Default: ${k.text(d.usual, m.machine)}", SMALL, TEXT_DIM, .Left)
+}

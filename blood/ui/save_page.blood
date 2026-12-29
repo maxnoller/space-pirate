@@ -1,0 +1,143 @@
+/// Load and save: the list of saved games and a card about the selected one.
+namespace ui
+
+/// The picture of the selected save on the graphics card.
+struct Shown { slot: str = "", texture: u64 = 0, looked: bool = false }
+
+priv const TALL: f32 = 62.0
+
+/// Fetches the picture of the selected save. Call before `frame`, with the renderer that draws it.
+pub fn Menus.fetch_picture(mut m: Menus, mut r: engine.Renderer) needs { engine.sdl.Sdl, std.sys.Fs } {
+    let page = m.page()
+    let wanted = if page == .Some(.Load) || page == .Some(.Save) { m.slot.clone() } else { "" }
+    if m.picture.slot == wanted && m.picture.looked { return }
+    if m.picture.texture != 0 { r.drop_picture(m.picture.texture) }
+    m.picture = Shown { slot: wanted.clone(), looked: true }
+    if wanted == "" { return }
+    if m.saves.picture(wanted) is .Some(p) { m.picture.texture = r.add_picture(p) catch { engine.GpuError { .. } => 0 } }
+}
+
+/// Selects the save at this place of the list.
+fn Menus.pick_save(mut m: Menus, at: u64) {
+    m.slot = if m.saves.list.len() == 0 { "" } else { m.saves.list[std.num.min(at, m.saves.list.len() - 1)].slot.clone() }
+}
+
+fn Menus.suggestion(m: Menus) -> str {
+    let sector = if m.facts is .Some(f) { f.sector.clone() } else { "" }
+    m.saves.suggestion(sector)
+}
+
+fn Menus.title_of(m: Menus, slot: str) -> str { if m.saves.find(slot) is .Some(i) { m.saves.list[i].title.clone() } else { title_for(slot) } }
+
+fn Menus.delete_save(mut m: Menus, slot: str) needs { std.sys.Clock, std.sys.Fs } {
+    let at = m.saves.find(slot) ?? 0
+    m.saves.remove(slot) catch { std.sys.IoError { .. } => { m.fail_with("The game was not deleted", "The file cannot be removed: ${m.saves.path(slot)}") } }
+    m.pick_save(at)
+    m.picture.looked = false
+}
+
+pub fn save_id(slot: str) -> u64 { nth(id("save"), id(slot)) }
+
+fn Menus.saves_page(mut m: Menus, saving: bool) {
+    let sheet = m.sheet(if saving { "Save game" } else { "Load game" })
+    let body = sheet.body
+    let card = body.cut_right(std.f32.min(500.0, body.w * 0.42), 32.0)
+    let act = false
+    if saving {
+        if m.u.button_as(id("New save"), body.cut_top(BUTTON, 14.0), "New save...", .Normal, true, .Click) {
+            m.ask(.Name, Dialog { title: "Name of the save", text: "", buttons: [("Save", .Primary), ("Cancel", .Normal)], field: .Some(m.suggestion()) })
+        }
+    }
+    if m.saves.list.len() == 0 { m.u.label(body.cut_top(40.0, 0.0), "No saved games yet.", BODY, TEXT_DIM, .Left) }
+    let a = m.u.begin_scroll(id("saves"), body)
+    for i in 0..m.saves.list.len() {
+        let row = Rect.new(a.body.x, a.body.y + (TALL + 2.0) * i.to_f32(), a.body.w, TALL)
+        if m.u.is_near(row) && m.save_row(i, row, saving) { act = true }
+    }
+    m.u.end_scroll(a, a.body.y + (TALL + 2.0) * m.saves.list.len().to_f32())
+    let at = m.saves.find(m.slot)
+    if at is .Some(i) { m.save_card(card, i) }
+
+    let written = at is .Some(i) && m.saves.list[i].kind != .Manual
+    let foot = sheet.foot
+    let main = foot.cut_right(150.0, 12.0)
+    if m.u.button_as(id("act on save"), main, if saving { "Overwrite" } else { "Load" }, .Primary, at.is_some() && !(saving && written), .Confirm) { act = true }
+    if m.u.button_as(id("Delete"), foot.cut_right(110.0, 12.0), "Delete", .Danger, at.is_some(), .Click) || at.is_some() && m.u.take(.Clear) {
+        m.ask(.Delete(m.slot.clone()), Dialog { title: "Delete \"${m.title_of(m.slot)}\"?", text: "This cannot be undone.", buttons: [("Delete", .Danger), ("Cancel", .Normal)] })
+        act = false
+    }
+    m.footer(sheet.foot, if saving && written { "Quick saves and autosaves are written by the game." } else { "" })
+    if act && at.is_some() { if saving { if !written { m.ask_overwrite() } } else { m.ask_load() } }
+}
+
+/// True if it was chosen: by a second click, or by Enter.
+priv fn Menus.save_row(mut m: Menus, i: u64, row: Rect, saving: bool) -> bool {
+    let one = save_id(m.saves.list[i].slot)
+    let current = m.saves.list[i].slot == m.slot
+    if current && !saving { m.u.start_here() }
+    let t = m.u.touch(one, row, true)
+    m.u.note(.Row, m.saves.list[i].title, row, one, true, false)
+    let by_keys = t.focused && !m.u.by_pointer
+    let act = t.clicked && current
+    if (t.clicked || by_keys && !m.u.is_covered()) && !current { m.slot = m.saves.list[i].slot.clone(); if t.clicked { m.u.play(.Click) } }
+    if !m.u.is_seen(row) { return act }
+    if current { m.u.fill(row, faded(FILL_HOVER, 0.11), 0.0); m.u.fill(Rect { w: 3.0, ..row }, NEEDLE, 0.0) }
+    else if t.over || by_keys { m.u.fill(row, faded(FILL_HOVER, 0.07), 0.0) }
+    else { m.u.fill(row, faded(FILL, 0.03), 0.0) }
+    let inner = row.inset(18.0, 7.0)
+    let right = inner.cut_right(190.0, 14.0)
+    m.u.label(inner.cut_top(26.0, 0.0), m.saves.list[i].title, BODY, TEXT, .Left)
+    m.u.label(inner, m.saves.list[i].facts.sector, SMALL, TEXT_DIM, .Left)
+    m.u.label(right.cut_top(26.0, 0.0), credits(m.saves.list[i].facts.credits), BODY, TEXT, .Right)
+    m.u.label(right, m.saves.list[i].date, SMALL, TEXT_DIM, .Right)
+    m.u.focus_ring(t, row)
+    act
+}
+
+priv fn Menus.save_card(mut m: Menus, card: Rect, i: u64) {
+    let rest = card.inset(18.0, 18.0)
+    // The picture gives way on small screens, the facts do not.
+    let below = 54.0 + 31.0 * 6.0
+    let tall = std.f32.min(rest.w * 9.0 / 16.0, std.f32.max(rest.h - below, 0.0))
+    m.u.panel(Rect { h: 36.0 + below + (if tall > 60.0 { tall } else { -12.0 }), ..card }, PANEL, LINE)
+    if tall > 60.0 {
+        let wide = tall * 16.0 / 9.0
+        let frame = rest.cut_top(tall, 12.0)
+        let box = Rect.new(frame.x + (frame.w - wide) * 0.5, frame.y, wide, tall)
+        if m.picture.texture != 0 && m.picture.slot == m.slot { m.u.picture(m.picture.texture, box, [0.0, 0.0, 1.0, 1.0]) }
+        else { m.u.fill(box, WELL, CORNER); m.u.label(box, "No picture", SMALL, TEXT_DIM, .Middle) }
+        m.u.outline(box, LINE, 1.0, CORNER)
+    }
+    m.u.label(rest.cut_top(32.0, 10.0), m.saves.list[i].title, HEADING, TEXT, .Left)
+    let y = m.game_facts(rest.x, rest.y, rest.w, m.saves.list[i].facts, false)
+    let _ = m.u.fact(rest.x, y, rest.w, "Saved", m.saves.list[i].date)
+}
+
+/// What a game is known by; returns where the list ends.
+fn Menus.game_facts(mut m: Menus, x: f32, top: f32, w: f32, f: Facts, ship: bool) -> f32 {
+    let y = m.u.fact(x, top, w, "Pilot", if f.pilot == "" { "–" } else { f.pilot })
+    if ship { y = m.u.fact(x, y, w, "Ship", f.ship) }
+    y = m.u.fact(x, y, w, "Sector", f.sector)
+    y = m.u.fact(x, y, w, "Credits", credits(f.credits))
+    y = m.u.fact(x, y, w, "Time played", duration(f.played))
+    m.u.fact(x, y, w, "Difficulty", difficulty_name(f.difficulty))
+}
+
+priv fn Menus.ask_overwrite(mut m: Menus) {
+    m.ask(.Overwrite(m.slot.clone()), Dialog { title: "Overwrite \"${m.title_of(m.slot)}\"?", text: "The game saved there is lost.", buttons: [("Overwrite", .Danger), ("Cancel", .Normal)] })
+}
+
+/// Loads at once from the main menu; over a running game only after a warning.
+priv fn Menus.ask_load(mut m: Menus) {
+    let warning = m.progress_warning()
+    if warning == "" { m.wishes.push(.Load(m.slot.clone())); return }
+    m.ask(.Load(m.slot.clone()), Dialog { title: "Load \"${m.title_of(m.slot)}\"?", text: warning, buttons: [("Load", .Primary), ("Cancel", .Normal)] })
+}
+
+/// What leaving the running game would cost; nothing if there is none or it is saved.
+fn Menus.progress_warning(m: Menus) -> str {
+    let .Some(f) = m.facts else { return "" }
+    let .Some(at) = m.saved_at else { return "This game has not been saved. Your progress will be lost." }
+    let since = f.played - at
+    if since < 5.0 { "" } else if since < 60.0 { "Your progress since the last save (less than a minute) will be lost." } else { "Your progress since the last save (${duration(since)}) will be lost." }
+}
