@@ -216,7 +216,7 @@ static func diplomacy(sim: GalaxySim) -> void:
 				if a in pair and b in pair:
 					base = pair[2]
 			var value := float(sim.relations[a][b])
-			set_relation(sim, a, b, value + (base - value) * 0.12 + sim.rng.randf_range(-0.12, 0.12))
+			set_relation(sim, a, b, value + (base - value) * 0.1 + sim.rng.randf_range(-0.08, 0.08))
 
 
 static func _lawful() -> Array[StringName]:
@@ -232,6 +232,9 @@ static func update_wars(sim: GalaxySim, seconds: float) -> void:
 	for sector: SectorState in sim.sectors.values():
 		if not sector.core:
 			_contest(sim, sector, seconds / 60.0)
+	for faction: StringName in sim.treasuries:
+		# Taxes and upkeep: a rich faction spends more, a broke one recovers within a day.
+		sim.treasuries[faction] = int(sim.treasuries[faction]) + int((TREASURY - int(sim.treasuries[faction])) * 0.004)
 	if sim.due(&"fleets", 600.0):
 		_send_fleets(sim)
 

@@ -4,13 +4,17 @@ extends RefCounted
 ## Ships in the loaded sector (`in_world`) only get their targets here; the 3D world does the shooting.
 
 const WEAPON_RANGE := 2500.0
-const SENSOR_RANGE := 14000.0
+const SENSOR_RANGE := 9000.0
+const LURK_RANGE := 5500.0  # raiders run dark: patrols see them only this close, or after a distress call
+const RAID_RANGE := 13000.0
+const CALL_TIME := 20.0  # until a distress call has patrols on their way
 const SCAN_INTERVAL := 3.0
 const ALARM_TIME := 60.0
 const RETREAT_HULL := 0.35
 const BOUNTY_SHARE := 0.06
 const GRACE_PERIOD := 1200.0  # pirates leave a new player alone this long
 const EVASION := {"S": 0.55, "M": 0.85, "L": 1.0}
+const WARSHIP_EVASION := 0.4  # they dodge, turn away to recharge, break off
 
 
 static func wants_out(ship: ShipState) -> bool:
@@ -38,26 +42,37 @@ static func look_around(sim: GalaxySim, ship: ShipState) -> bool:
 		return false
 	var raiding := order == &"raid"
 	var hostile := sim.hostile_map(ship.owner)
-	var reach := SENSOR_RANGE
-	if order == &"patrol" and sim.time - sim.sectors[ship.sector_id].alarm_time < ALARM_TIME:
-		reach = 1.0e6
+	var reach := RAID_RANGE if raiding else SENSOR_RANGE
+	if order == &"patrol":
+		var since := sim.time - sim.sectors[ship.sector_id].alarm_time
+		if since > CALL_TIME and since < ALARM_TIME:
+			reach = 25000.0
 	var spare_player := raiding and (sim.time < GRACE_PERIOD or (sim.difficulty == &"easy" and ship.id % 2 == 0))
+	var alarmed := reach > SENSOR_RANGE
 	var best: ShipState = null
 	var best_distance := reach * reach
+	var guards := 0
 	for other: ShipState in sim._sector_ships[ship.sector_id]:
 		if other.docked_at >= 0 or not hostile[other.owner]:
 			continue
 		var distance := ship.pos.distance_squared_to(other.pos)
 		if distance >= best_distance or other.sector_id != ship.sector_id:
 			continue
+		if not raiding and order != &"hold" and other.owner != GalaxySim.PLAYER and not GameData.is_combat_ship(other.ship_class) \
+				and not GameData.FACTIONS[other.owner].has("pirate"):
+			continue  # even at war, warships leave the enemy's freighters alone
+		if not raiding and not alarmed and distance > LURK_RANGE * LURK_RANGE and not other.orders.is_empty() \
+				and other.orders[0].type == &"raid":
+			continue
 		if raiding and GameData.is_combat_ship(other.ship_class) and other.owner != GalaxySim.PLAYER:
+			guards += 1
 			continue
 		if spare_player and other.owner == GalaxySim.PLAYER:
 			continue
 		best = other
 		best_distance = distance
-	if best == null:
-		return false
+	if best == null or guards >= 3:
+		return false  # nobody robs a freighter in front of a fleet
 	SimShips.set_task(sim, ship, &"attack", best.id, best.pos)
 	return true
 
@@ -74,6 +89,9 @@ static func fight(sim: GalaxySim, ship: ShipState, left: float) -> bool:
 	var way := target.pos - ship.pos
 	var distance := way.length()
 	if distance > WEAPON_RANGE:
+		if target.task.kind == &"flee" and ship.orders[0].type != &"attack" and GameData.is_combat_ship(target.ship_class):
+			ship.next_scan = ship.clock + 20.0  # driven off, that will do
+			return false
 		var hit_lately := ship.clock - ship.attacked_at < SimShips.HIT_SLOWS_FOR
 		var speed := float(ship.def().travel_speed) if distance > 6000.0 and not hit_lately else SimShips.CHASE_SPEED
 		var step := minf(speed * left, distance - WEAPON_RANGE * 0.8)
@@ -86,7 +104,8 @@ static func fight(sim: GalaxySim, ship: ShipState, left: float) -> bool:
 	if target.in_world:
 		return true  # a real ship can only be hurt by real shots
 	var damage := float(GameData.SHIP_WORK[ship.ship_class].dps) * (0.7 + 0.12 * ship.pilot_skill) * left \
-		* sim.rng.randf_range(0.5, 1.3) * float(EVASION[target.def().size])
+		* sim.rng.randf_range(0.5, 1.3) * float(EVASION[target.def().size]) \
+		* (WARSHIP_EVASION if GameData.is_combat_ship(target.ship_class) else 1.0)
 	hit(sim, target, damage, ship)
 	return true
 
@@ -118,10 +137,17 @@ static func attacked(sim: GalaxySim, ship: ShipState, attacker: ShipState) -> vo
 		return
 	if ship.in_world:
 		ship.clock = maxf(ship.clock, sim.time)
+	if not ship.orders.is_empty() and ship.orders[0].type == &"raid" and GameData.is_combat_ship(attacker.ship_class):
+		ship.plan.lie_low = true  # raiders want freight, not a fair fight
+		if ship.task.kind == &"gate":
+			ship.wake = ship.clock
+		else:
+			run_away(sim, ship)
+		return
 	if GameData.is_combat_ship(ship.ship_class) and not wants_out(ship):
 		if ship.task.kind != &"attack" and can_attack(ship, attacker):
 			SimShips.set_task(sim, ship, &"attack", attacker.id, attacker.pos)
-	elif ship.task.kind == &"dock":
+	elif ship.task.kind == &"dock" or (ship.task.kind == &"gate" and ship.pos.distance_squared_to(ship.task.pos) < 9.0e6):
 		if not ship.task.has("landing"):
 			ship.wake = ship.clock  # already heading for shelter, skip the rest of the run-up
 	else:
@@ -140,6 +166,8 @@ static func run_away(sim: GalaxySim, ship: ShipState) -> void:
 		if best.is_empty() or ship.pos.distance_squared_to(gate.pos) < ship.pos.distance_squared_to(best.pos):
 			best = gate
 	SimShips.set_task(sim, ship, &"flee", -1, best.get("pos", Vector3.ZERO))
+	if not best.is_empty():
+		ship.task.gate = best.to
 
 
 ## Everything that follows from a loss. The ship is already out of the lists.

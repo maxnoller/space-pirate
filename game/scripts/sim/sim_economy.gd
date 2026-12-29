@@ -4,6 +4,8 @@ extends RefCounted
 ## Static functions on a GalaxySim, which holds all state.
 
 const HOURS_STORED := 2.0
+## Company stations are smaller, so that less of the player's money lies on their shelves.
+const COMPANY_HOURS_STORED := 1.0
 ## Share of the gap to its budget a faction station closes per hour, from and to the faction's treasury.
 const BUDGET_PULL := 0.8
 const BUILD_TIME := 420.0
@@ -15,6 +17,7 @@ static func set_up_market(sim: GalaxySim, s: StationState) -> void:
 	var def := s.def()
 	s.capacity = {}
 	var fill := {}
+	var hours := COMPANY_HOURS_STORED if s.owner == GalaxySim.PLAYER else HOURS_STORED
 	if def.has("trader"):
 		for ware: StringName in GameData.WARES:
 			var legal := GameData.is_legal(ware)
@@ -22,7 +25,7 @@ static func set_up_market(sim: GalaxySim, s: StationState) -> void:
 				s.capacity[ware] = float(roundi(400000.0 / float(GameData.WARES[ware].avg)))
 	for side: Dictionary in [def.produces, def.consumes]:
 		for ware: StringName in side:
-			s.capacity[ware] = maxf(maxf(float(side[ware]) * HOURS_STORED, 200.0), float(s.capacity.get(ware, 0.0)))
+			s.capacity[ware] = maxf(maxf(float(side[ware]) * hours, 200.0), float(s.capacity.get(ware, 0.0)))
 	var storage: Dictionary = def.get("storage", {})
 	for ware: StringName in storage:
 		s.capacity[ware] = storage[ware]
@@ -31,8 +34,17 @@ static func set_up_market(sim: GalaxySim, s: StationState) -> void:
 		s.capacity.merge(GameData.BLACK_MARKET)
 	for ware: StringName in s.capacity:
 		s.stock[ware] = floorf(s.capacity[ware] * float(fill.get(ware, 0.5)) * sim.rng.randf_range(0.7, 1.2))
-	s.budget = 1500000 if s.owner != GalaxySim.PLAYER else 250000
+	s.budget = working_capital(s.type) if s.owner == GalaxySim.PLAYER else (6000000 if def.has("trader") else 1500000)
 	s.credits = s.budget
+
+
+## Credits a company station needs to keep its shelves of raw material filled.
+static func working_capital(type: StringName) -> int:
+	var total := 0.0
+	var consumes: Dictionary = GameData.STATION_TYPES[type].consumes
+	for ware: StringName in consumes:
+		total += maxf(float(consumes[ware]) * COMPANY_HOURS_STORED, 200.0) * float(GameData.WARES[ware].avg)
+	return maxi(ceili(total * 1.2 / 10000.0) * 10000, 50000)
 
 
 static func update_station(sim: GalaxySim, s: StationState) -> void:
@@ -61,10 +73,11 @@ static func _produce(s: StationState, def: Dictionary, hours: float) -> void:
 		# People and shipyards use up each ware on its own; what is missing is simply missed.
 		var met := 0.0
 		for ware: StringName in consumes:
-			var want := float(consumes[ware]) * hours
 			var have := float(stock.get(ware, 0.0))
+			# Plenty is used up faster than the last crate; this keeps shelves away from both ends.
+			var want := float(consumes[ware]) * hours * (0.5 + have / float(s.capacity[ware]))
 			stock[ware] = maxf(have - want, 0.0)
-			met += 1.0 if have >= want else have / want
+			met += 1.0 if have >= want else have / maxf(want, 1.0e-9)
 		s.efficiency = met / maxf(consumes.size(), 1.0)
 		return
 	var share := 1.0  # limited by the scarcest input and by free space
@@ -73,7 +86,11 @@ static func _produce(s: StationState, def: Dictionary, hours: float) -> void:
 	var room := 0.0
 	for ware: StringName in produces:
 		room = maxf(room, (float(s.capacity[ware]) - float(stock.get(ware, 0.0))) / (float(produces[ware]) * hours))
-	share = clampf(minf(share, room), 0.0, 1.0)
+	var fill := 1.0
+	for ware: StringName in produces:
+		fill = minf(fill, float(stock.get(ware, 0.0)) / float(s.capacity[ware]))
+	# Nobody works at full speed for a full store.
+	share = clampf(minf(minf(share, room), (1.0 - fill) * 2.5), 0.0, 1.0)
 	s.efficiency = lerpf(s.efficiency, share, minf(hours * 6.0, 1.0))
 	if share <= 0.0:
 		return
@@ -162,6 +179,8 @@ static func _construct(sim: GalaxySim, s: StationState) -> void:
 		s.reserved_in.clear()
 		s.reserved_out.clear()
 		sim.market_changed()
+		if s.owner == GalaxySim.PLAYER and s.credits < s.budget / 2:
+			sim.message.emit(&"company", "%s needs working capital: transfer about %d Cr" % [s.name, s.budget - s.credits])
 		sim.station_built.emit(s)
 		SimMissions.on_station_built(sim, s)
 		sim.message.emit(&"company" if s.owner == GalaxySim.PLAYER else &"info",

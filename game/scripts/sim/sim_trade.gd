@@ -4,7 +4,7 @@ extends RefCounted
 ## tick, so ships queue up in `GalaxySim.trade_jobs` and one ware is searched per tick.
 
 ## Seconds of docking and loading that a run costs on top of flying.
-const HANDLING := 95.0
+const HANDLING := 112.0
 
 
 # --- Reservations ----------------------------------------------------------------------------
@@ -51,7 +51,9 @@ static func picked_up(sim: GalaxySim, ship: ShipState, amount: int, cost: int) -
 
 static func enqueue(sim: GalaxySim, ship: ShipState) -> void:
 	ship.plan.searching = true
-	sim.trade_jobs.append({ship = ship.id, ware = 0, score = 0.0, deal = {}})
+	# An NPC looks at every other ware only: half the work, and not everybody finds the same bargain.
+	var is_player := ship.owner == GalaxySim.PLAYER
+	sim.trade_jobs.append({ship = ship.id, ware = 0 if is_player else sim.rng.randi() % 2, step = 1 if is_player else 2, score = 0.0, deal = {}})
 
 
 static func process(sim: GalaxySim, budget: int) -> void:
@@ -64,7 +66,7 @@ static func process(sim: GalaxySim, budget: int) -> void:
 		var wares := GameData.WARES.keys()
 		budget -= 1
 		_search_ware(sim, ship, job, wares[job.ware])
-		job.ware += 1
+		job.ware += int(job.step)
 		if int(job.ware) >= wares.size():
 			sim.trade_jobs.pop_front()
 			ship.plan.erase("searching")
@@ -72,16 +74,17 @@ static func process(sim: GalaxySim, budget: int) -> void:
 
 
 ## Compares all sellers and buyers of one ware for this ship and keeps the best run in the job.
+## This is the most expensive function of the simulation, hence the inlined prices and early exits.
 static func _search_ware(sim: GalaxySim, ship: ShipState, job: Dictionary, ware: StringName) -> void:
 	var order := ship.orders[0]
 	var is_player := ship.owner == GalaxySim.PLAYER
 	if order.has("wares") and not order.wares.is_empty() and not order.wares.has(ware):
 		return
-	var pirate: bool = GameData.FACTIONS[ship.owner].has("pirate")
-	if not GameData.is_legal(ware) and not pirate and not order.get("contraband", false):
+	var info: Dictionary = GameData.WARES[ware]
+	if info.has("illegal") and not GameData.FACTIONS[ship.owner].has("pirate") and not order.get("contraband", false):
 		return
 	var def := ship.def()
-	var hold := int(ship.cargo_free() / float(GameData.WARES[ware].volume))
+	var hold := int(ship.cargo_free() / float(info.volume))
 	if hold <= 0:
 		return
 	var speed := float(def.travel_speed)
@@ -90,54 +93,82 @@ static func _search_ware(sim: GalaxySim, ship: ShipState, job: Dictionary, ware:
 	var home := int(order.get("home", -1))
 	var hops := sim.hops_from(home if home >= 0 else ship.sector_id)
 	var max_jumps := int(order.get("max_jumps", 3))
-	# The buyers once, in flat arrays: they are compared with every seller.
+	var high := float(info.max)
+	var slope := high - float(info.min)
+
+	var sellers: Array[StationState] = []
+	var costs := PackedInt32Array()
+	var amounts := PackedInt32Array()
+	var lowest := 1 << 30
+	for s: StationState in sim.sellers_of(ware):
+		if hostile[s.owner] or hops.get(s.sector_id, 99) > max_jumps:
+			continue
+		# What others have reserved counts as gone, so the price is the one this ship will meet.
+		var stock: float = s.stock[ware] - s.reserved_out.get(ware, 0)
+		var cost := roundi(high - slope * maxf(stock, 0.0) / float(s.capacity[ware]))
+		var have := mini(int(stock), hold)
+		if is_player:
+			have = mini(have, int(sim.credits / cost))
+		if have > 0:
+			sellers.append(s)
+			costs.append(cost)
+			amounts.append(have)
+			lowest = mini(lowest, cost)
+	if sellers.is_empty():
+		return
+
 	var buyers: Array[StationState] = []
 	var prices := PackedInt32Array()
 	var rooms := PackedInt32Array()
+	var drops := PackedFloat32Array()
 	var top_price := 0
 	for b: StationState in sim.buyers_of(ware):
-		if hostile[b.owner] or int(hops.get(b.sector_id, 99)) > max_jumps:
+		if hostile[b.owner] or hops.get(b.sector_id, 99) > max_jumps:
 			continue
-		var room := b.room(ware) - int(b.reserved_in.get(ware, 0))
-		if room <= 0:
+		var stock: float = b.stock[ware] + b.reserved_in.get(ware, 0)
+		var capacity: float = b.capacity[ware]
+		if stock >= capacity:
 			continue
-		var price := b.price(ware)
-		buyers.append(b)
-		prices.append(price)
-		rooms.append(mini(room, int(b.credits / price)))
-		top_price = maxi(top_price, price)
-	if buyers.is_empty():
-		return
-	var min_profit := int(order.get("min_profit", 200))
+		var price := roundi(high - slope * stock / capacity)
+		if price <= lowest and only < 0:
+			continue
+		var room := mini(int(capacity - stock), int(b.funds_for(ware) / price))
+		if room > 0:
+			buyers.append(b)
+			prices.append(price)
+			rooms.append(room)
+			drops.append(slope / capacity)
+			top_price = maxi(top_price, price)
+
+	# Faction freighters leave small change to others, big ones more than small ones.
+	var min_profit := int(order.get("min_profit", 200 if is_player else 500 + int(float(def.cargo) * 1.7)))
 	var best := float(job.score)
-	for s: StationState in sim.sellers_of(ware):
-		if hostile[s.owner] or int(hops.get(s.sector_id, 99)) > max_jumps:
-			continue
-		var cost := s.price(ware)
+	for j in sellers.size():
+		var s := sellers[j]
+		var cost := costs[j]
+		var have := amounts[j]
 		var supply := only >= 0 and s.id != only
-		if cost >= top_price and not supply:
+		if not supply and (top_price - cost) * have / HANDLING <= best:
 			continue
-		var have := mini(s.units(ware) - int(s.reserved_out.get(ware, 0)), hold)
-		if is_player:
-			have = mini(have, int(sim.credits / cost))
-		if have <= 0:
-			continue
-		var fetch := travel_time(sim, speed, ship.sector_id, ship.pos, s.sector_id, s.pos)
+		var rise := slope / float(s.capacity[ware])  # how much one unit moves the price
+		var before := HANDLING + travel_time(sim, speed, ship.sector_id, ship.pos, s.sector_id, s.pos)
 		for i in buyers.size():
-			var b := buyers[i]
-			if b == s or (supply and b.id != only):
-				continue
 			var margin := prices[i] - cost
-			if only >= 0:
-				margin = maxi(margin, 1) + 4  # the station needs it, even if the run itself earns little
-			elif margin <= 0:
+			if margin <= 0 and only < 0:
 				continue
 			var amount := mini(have, rooms[i])
-			var gain := margin * amount
-			if amount <= 0 or (gain < min_profit and only < 0) or gain / (fetch + HANDLING) <= best:
+			if only >= 0:
+				if supply and buyers[i].id != only:
+					continue
+				margin = maxi(margin, 1) + 4  # the station needs it, even if the run itself earns little
+			else:
+				amount = mini(amount, maxi(int(margin / (rise + drops[i])), 1))  # more would only spoil the price
+			var gain := amount * (margin - amount * 0.5 * (rise + drops[i])) if only < 0 else float(margin * amount)
+			if gain / before <= best or (gain < min_profit and only < 0):
 				continue
-			var score := gain / (fetch + HANDLING + travel_time(sim, speed, s.sector_id, s.pos, b.sector_id, b.pos))
-			if score > best:
+			var b := buyers[i]
+			var score := gain / (before + travel_time(sim, speed, s.sector_id, s.pos, b.sector_id, b.pos))
+			if score > best and b != s:
 				best = score
 				job.score = score
 				job.deal = {ware = ware, amount = amount, from = s.id, to = b.id, stage = 0, cost = 0}
@@ -155,7 +186,7 @@ static func find_buyer(sim: GalaxySim, ship: ShipState, ware: StringName, max_ju
 		if hostile[b.owner] or int(hops.get(b.sector_id, 99)) > max_jumps:
 			continue
 		var price := b.price(ware)
-		var fits := mini(mini(amount, b.room(ware) - int(b.reserved_in.get(ware, 0))), int(b.credits / price))
+		var fits := mini(mini(amount, b.room(ware) - int(b.reserved_in.get(ware, 0))), int(b.funds_for(ware) / price))
 		if fits <= 0:
 			continue
 		var score := fits * price / (HANDLING + travel_time(sim, speed, ship.sector_id, ship.pos, b.sector_id, b.pos))
@@ -184,6 +215,7 @@ static func best_trades(sim: GalaxySim, options: Dictionary) -> Array[Dictionary
 	var worst := 0.0
 	for ware: StringName in ([options.ware] if options.has("ware") else GameData.WARES.keys()):
 		var hold := int(float(ship.def().cargo) / float(GameData.WARES[ware].volume))
+		var slope := float(GameData.WARES[ware].max) - float(GameData.WARES[ware].min)
 		var buyers: Array[StationState] = []
 		var prices := PackedInt32Array()
 		var top_price := 0
@@ -202,8 +234,12 @@ static func best_trades(sim: GalaxySim, options: Dictionary) -> Array[Dictionary
 			var fetch := travel_time(sim, speed, ship.sector_id, ship.pos, s.sector_id, s.pos)
 			for i in buyers.size():
 				var b := buyers[i]
-				var amount := mini(have, mini(b.room(ware), int(b.credits / prices[i])))
-				var profit := (prices[i] - cost) * amount
+				if prices[i] <= cost:
+					continue
+				var amount := mini(have, mini(b.room(ware), int(b.funds_for(ware) / prices[i])))
+				var slip := slope / float(s.capacity[ware]) + slope / float(b.capacity[ware])
+				amount = mini(amount, maxi(int((prices[i] - cost) / slip), 1))
+				var profit := (b.bulk_price(ware, amount, false) - s.bulk_price(ware, amount, true)) * amount
 				if b == s or profit <= 0 or profit / (fetch + HANDLING) <= worst:
 					continue
 				var seconds := fetch + HANDLING + travel_time(sim, speed, s.sector_id, s.pos, b.sector_id, b.pos)
@@ -221,6 +257,27 @@ static func best_trades(sim: GalaxySim, options: Dictionary) -> Array[Dictionary
 
 static func _better_trade(a: Dictionary, b: Dictionary) -> bool:
 	return a.per_hour > b.per_hour
+
+
+## Adds one value to the history of one ware; the wares take turns, so no tick has to look at every shelf.
+static func log_next_price(sim: GalaxySim) -> void:
+	var wares := GameData.WARES.keys()
+	var ware: StringName = wares[sim._price_cursor % wares.size()]
+	sim._price_cursor = (sim._price_cursor + 1) % wares.size()
+	var lawful := GameData.is_legal(ware)
+	var sum := 0
+	var count := 0
+	for station in sim._station_ring:
+		if station.trades(ware) and (not lawful or not GameData.FACTIONS[station.owner].has("pirate")):
+			sum += station.price(ware)
+			count += 1
+	if count == 0:
+		return
+	var values: PackedInt32Array = sim.price_log.get(ware, PackedInt32Array())
+	values.append(roundi(float(sum) / count))
+	if values.size() > GalaxySim.PRICES_KEPT:
+		values = values.slice(values.size() - GalaxySim.PRICES_KEPT)
+	sim.price_log[ware] = values
 
 
 static func price_range(sim: GalaxySim, ware: StringName) -> Dictionary:
