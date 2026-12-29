@@ -5,8 +5,8 @@ namespace ui
 /// Values are kept as numbers: a switch is 0 or 1, a choice the place of its option, a size width * 10000 + height.
 @derive(Copy, Eq, Show, std.EnumTag)
 pub enum Setting {
-    WindowMode, Monitor, WindowSize, Sync, FrameLimit, RenderScale, Brightness, FovCockpit, FovChase
-    Preset, Smoothing, Filtering, Shadows, Glow, ModelDetail, AsteroidDistance, Dust
+    WindowMode, Monitor, WindowSize, Sync, FrameLimit, RenderScale, Sharpness, Brightness, FovCockpit, FovChase
+    Preset, Smoothing, Filtering, Shadows, Glow, ModelDetail, AsteroidDistance, AsteroidDetail, Dust
     Master, Music, Effects, Engines, Interface, Voice, MuteUnfocused
     MouseSensitivity, SteeringCircle, MouseDeadzone, MouseCurve, MouseInvertPitch, MouseInvertYaw, LookSensitivity
     PadSteerDeadzone, PadMoveDeadzone, PadCurve, PadInvertPitch, PadInvertYaw, Vibration
@@ -14,7 +14,7 @@ pub enum Setting {
     UiScale, ColorVision, Subtitles, ReducedFlashing, ReducedMotion, BoostMode, FreeLookMode
 }
 
-const COUNT: u64 = 55
+const COUNT: u64 = 57
 
 @derive(Copy, Eq, Show, std.EnumTag)
 pub enum SettingPage { Display, Graphics, Audio, Controls, Bindings, Gameplay, Accessibility }
@@ -71,10 +71,12 @@ pub fn Def.count(d: Def) -> u64 {
 
 priv const NONE: Pick = Pick {}
 priv const STEPS: [Pick; 8] = [Pick { code: "low", label: "Low" }, Pick { code: "medium", label: "Medium" }, Pick { code: "high", label: "High" }, NONE, NONE, NONE, NONE, NONE]
+priv const OFF_STEPS: [Pick; 8] = [Pick { code: "off", label: "Off" }, Pick { code: "low", label: "Low" }, Pick { code: "medium", label: "Medium" }, Pick { code: "high", label: "High" }, NONE, NONE, NONE, NONE]
+priv const FAR_STEPS: [Pick; 8] = [Pick { code: "low", label: "Low" }, Pick { code: "medium", label: "Medium" }, Pick { code: "high", label: "High" }, Pick { code: "ultra", label: "Ultra" }, NONE, NONE, NONE, NONE]
 priv const HOLD: [Pick; 8] = [Pick { code: "hold", label: "Hold" }, Pick { code: "toggle", label: "Press to toggle" }, NONE, NONE, NONE, NONE, NONE, NONE]
 
 /// In the order of `Setting`.
-pub const DEFS: [Def; 55] = [
+pub const DEFS: [Def; 57] = [
     Def { setting: .WindowMode, page: .Display, section: "Window", code: "window_mode", label: "Window mode", kind: .Choice, usual: 0.0,
         picks: [Pick { code: "windowed", label: "Windowed" }, Pick { code: "borderless", label: "Borderless" }, Pick { code: "exclusive", label: "Exclusive fullscreen" }, NONE, NONE, NONE, NONE, NONE],
         help: "Borderless covers the screen and switches quickly to other programs. Exclusive fullscreen can lower input delay." },
@@ -91,6 +93,8 @@ pub const DEFS: [Def; 55] = [
         help: "Upper limit in frames per second. A limit just below the refresh rate keeps the graphics card cool and quiet." },
     Def { setting: .RenderScale, page: .Display, section: "Picture", code: "render_scale", label: "Render scale", low: 50.0, high: 150.0, cost: 3,
         help: "Resolution of the 3D picture relative to the screen. Text and menus always stay sharp." },
+    Def { setting: .Sharpness, page: .Display, section: "Picture", code: "sharpness", label: "Sharpness", usual: 80.0,
+        help: "Strength of the sharpening when a render scale below 100 % is enlarged to the screen." },
     Def { setting: .Brightness, page: .Display, section: "Picture", code: "brightness", label: "Brightness", low: 60.0, high: 150.0,
         help: "Brightness of the 3D picture. Unlit hulls should be barely visible against the sky." },
     Def { setting: .FovCockpit, page: .Display, section: "Picture", code: "fov_cockpit", label: "Field of view, cockpit", usual: 76.0, low: 60.0, high: 100.0, step: 1.0, unit: .Degrees, cost: 1,
@@ -107,16 +111,16 @@ pub const DEFS: [Def; 55] = [
     Def { setting: .Filtering, page: .Graphics, section: "Edges", code: "filtering", label: "Texture filtering", kind: .Choice, usual: 3.0, cost: 1,
         picks: [Pick { code: "off", label: "Off" }, Pick { code: "2x", label: "2x" }, Pick { code: "4x", label: "4x" }, Pick { code: "8x", label: "8x" }, Pick { code: "16x", label: "16x" }, NONE, NONE, NONE],
         help: "Keeps hull markings sharp when seen at a shallow angle." },
-    Def { setting: .Shadows, page: .Graphics, section: "Light", code: "shadows", label: "Shadows", kind: .Choice, usual: 2.0, cost: 2, picks: STEPS,
+    Def { setting: .Shadows, page: .Graphics, section: "Light", code: "shadows", label: "Shadows", kind: .Choice, usual: 3.0, cost: 2, picks: OFF_STEPS,
         help: "Sharpness of the shadows cast by the sun." },
-    Def { setting: .Glow, page: .Graphics, section: "Light", code: "glow", label: "Glow", kind: .Choice, usual: 2.0, cost: 0,
-        picks: [Pick { code: "off", label: "Off" }, Pick { code: "low", label: "Subtle" }, Pick { code: "high", label: "Full" }, NONE, NONE, NONE, NONE, NONE],
-        help: "Light that bleeds from engines, weapons and the sun." },
+    Def { setting: .Glow, page: .Graphics, section: "Light", code: "glow", label: "Glow", kind: .Choice, usual: 3.0, cost: 1, picks: OFF_STEPS,
+        help: "Light that bleeds from engines, weapons and the sun. Higher steps spread wider and smoother." },
     Def { setting: .ModelDetail, page: .Graphics, section: "World", code: "model_detail", label: "Model detail", kind: .Choice, usual: 2.0, cost: 2, picks: STEPS,
-        help: "How early distant ships, stations and asteroids switch to simpler shapes." },
-    Def { setting: .AsteroidDistance, page: .Graphics, section: "World", code: "asteroid_distance", label: "Asteroid view distance", kind: .Choice, usual: 2.0, cost: 2, hidden: true,
-        picks: [Pick { code: "low", label: "Low" }, Pick { code: "medium", label: "Medium" }, Pick { code: "high", label: "High" }, Pick { code: "ultra", label: "Ultra" }, NONE, NONE, NONE, NONE],
+        help: "How early distant ships and stations switch to simpler shapes." },
+    Def { setting: .AsteroidDistance, page: .Graphics, section: "World", code: "asteroid_distance", label: "Asteroid view distance", kind: .Choice, usual: 2.0, cost: 2, picks: FAR_STEPS,
         help: "How far away asteroid belts are drawn: 7.5, 10, 12 or 18 kilometres." },
+    Def { setting: .AsteroidDetail, page: .Graphics, section: "World", code: "asteroid_detail", label: "Asteroid detail", kind: .Choice, usual: 2.0, cost: 2, picks: FAR_STEPS,
+        help: "How far away asteroids keep their detailed shape." },
     Def { setting: .Dust, page: .Graphics, section: "World", code: "dust", label: "Space dust", kind: .Choice, usual: 3.0, cost: 1,
         picks: [Pick { code: "off", label: "Off" }, Pick { code: "low", label: "Low" }, Pick { code: "medium", label: "Medium" }, Pick { code: "high", label: "High" }, NONE, NONE, NONE, NONE],
         help: "Fine particles that show your speed and direction." },
@@ -197,9 +201,9 @@ pub const DEFS: [Def; 55] = [
 ]
 
 /// What the presets Low, Medium and High set. The rest is taste.
-priv const PRESETS: [(Setting, [f64; 3]); 6] = [
-    (.Smoothing, [0.0, 1.0, 1.0]), (.Filtering, [1.0, 2.0, 3.0]), (.Shadows, [0.0, 1.0, 2.0]), (.ModelDetail, [0.0, 1.0, 2.0]),
-    (.AsteroidDistance, [0.0, 1.0, 2.0]), (.Dust, [1.0, 2.0, 3.0]),
+priv const PRESETS: [(Setting, [f64; 3]); 8] = [
+    (.Smoothing, [0.0, 1.0, 1.0]), (.Filtering, [1.0, 2.0, 3.0]), (.Shadows, [1.0, 2.0, 3.0]), (.Glow, [1.0, 2.0, 3.0]), (.ModelDetail, [0.0, 1.0, 2.0]),
+    (.AsteroidDistance, [0.0, 1.0, 2.0]), (.AsteroidDetail, [0.0, 1.0, 2.0]), (.Dust, [1.0, 2.0, 3.0]),
 ]
 priv const CUSTOM: f64 = 3.0
 
@@ -346,6 +350,7 @@ pub fn Settings.choices(s: Settings, k: Setting, machine: Machine) -> Vec<f64> {
 pub fn Settings.idle_reason(s: Settings, k: Setting) -> str {
     match k {
         .WindowSize => if s.pick(.WindowMode) == 1 { "Borderless uses the resolution of the monitor." } else { "" }
+        .Sharpness => if s.get(.RenderScale) >= 100.0 { "Only used with a render scale below 100 %." } else { "" }
         .HeadMotion | .CameraShake | .SpeedEffect => if s.on(.ReducedMotion) { "Switched off by Reduce motion on the Accessibility page." } else { "" }
         _ => ""
     }
@@ -363,17 +368,27 @@ pub fn Settings.window(s: Settings) -> engine.WindowSettings {
 }
 
 pub fn Settings.quality(s: Settings) -> engine.Quality {
-    let shadows: [u32; 3] = [1024, 1536, 2048]
-    let errors: [f32; 3] = [2.2, 1.3, 0.7]
+    let shadows: [u32; 4] = [0, 1024, 1536, 2048]
+    let errors: [f32; 4] = [2.2, 1.3, 0.7, 0.35]
     let filters: [f32; 5] = [1.0, 2.0, 4.0, 8.0, 16.0]
     engine.Quality {
-        shadow_size: shadows[s.pick(.Shadows)], samples: if s.pick(.Smoothing) == 0 { 1 } else { 4 }, lod_pixels: errors[s.pick(.ModelDetail)],
-        anisotropy: filters[s.pick(.Filtering)], scale: s.share(.RenderScale),
+        shadow_size: shadows[s.pick(.Shadows)], samples: if s.pick(.Smoothing) == 0 { 1 } else { 4 }, lod_pixels: errors[s.pick(.ModelDetail)], rock_pixels: errors[s.pick(.AsteroidDetail)],
+        anisotropy: filters[s.pick(.Filtering)], scale: s.share(.RenderScale), sharpness: s.share(.Sharpness),
     }
 }
 
 pub fn Settings.exposure(s: Settings) -> f32 { s.share(.Brightness) }
-pub fn Settings.bloom(s: Settings) -> f32 { let steps: [f32; 3] = [0.0, 0.35, 0.7]; steps[s.pick(.Glow)] }
+/// How much each step of the bloom adds, for `Renderer.bloom_steps`: higher settings spread wider.
+pub fn Settings.bloom(s: Settings) -> [f32; 7] {
+    match s.pick(.Glow) {
+        0 => [0.0; 7]
+        1 => [0.0, 0.5, 0.9, 0.7, 0.0, 0.0, 0.0]
+        2 => [0.0, 0.4, 0.9, 1.0, 0.65, 0.0, 0.0]
+        _ => [0.0, 0.4, 0.9, 1.0, 0.7, 0.4, 0.2]
+    }
+}
+/// How far away asteroids are drawn, in metres.
+pub fn Settings.asteroid_distance(s: Settings) -> f32 { let steps: [f32; 4] = [7500.0, 10000.0, 12000.0, 18000.0]; steps[s.pick(.AsteroidDistance)] }
 /// Seconds between automatic saves; 0: never.
 pub fn Settings.autosave(s: Settings) -> f64 { let minutes: [f64; 5] = [0.0, 5.0, 10.0, 15.0, 30.0]; minutes[s.pick(.Autosave)] * 60.0 }
 pub fn Settings.vision(s: Settings) -> Vision { match s.pick(.ColorVision) { 0 => .Standard, 1 => .Deuteranopia, 2 => .Protanopia, _ => .Tritanopia } }

@@ -108,12 +108,12 @@ A frame costs 20 to 160 us with 89 stations and 420 ships at 1920x1080, one with
 
 One line in `DEFS` makes an option: its name in the file, its page, texts, range, default. `settings.toml` holds only what differs from the
 defaults. Unknown and broken lines are left out. A new option needs a reader: `Flight.follow` in `game/shell.blood` for
-the flight, `Settings.quality` for the renderer. Options without one are `hidden`: asteroid distance, voice, subtitles.
+the flight, `Settings.quality` for the renderer. Options without one are `hidden`: voice, subtitles.
 
 A change of window mode, monitor or window size asks "Keep this display setting?" and returns by itself after ten seconds; until then the file
 has the old value.
 
-Left out from the Godot version, because the engine has nothing like it: upscaler, sharpness, smoothing after the picture, sky
+Left out from the Godot version, because the engine has nothing like it: a choice of upscalers, smoothing after the picture, sky
 reflections, adaptive vsync, output device.
 
 ## Tests and pictures

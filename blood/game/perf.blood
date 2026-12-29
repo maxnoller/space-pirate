@@ -53,7 +53,7 @@ priv fn digits(x: f32) -> str {
 priv fn ms(x: f32) -> str { "${digits(x)} ms" }
 
 /// Once per picture. `frame`: seconds since the last one; `work`: nanoseconds the main thread worked for it.
-pub fn Perf.count(mut p: Perf, r: engine.Renderer, frame: f32, work: u64, screen: str) {
+pub fn Perf.count(mut p: Perf, r: engine.Renderer, frame: f32, work: u64, screen: str, preset: str) {
     if !p.is_on { return }
     if p.times.len() >= KEPT { let _ = p.times.try_remove(0) }
     p.times.push(frame * 1000.0)
@@ -71,6 +71,7 @@ pub fn Perf.count(mut p: Perf, r: engine.Renderer, frame: f32, work: u64, screen
         ("WORK", "${ms(p.work / p.pictures)}   waiting: ${ms(p.waited / p.pictures)}")
         ("DRAWS", "${r.draws}   triangles: ${r.triangles / 1000}k")
         ("SCREEN", "${r.width()} x ${r.height()}   $screen")
+        ("QUALITY", "$preset   render scale: ${(r.quality.scale * 100.0).round().to_i32()} %")
     ]
     p.work = 0.0
     p.waited = 0.0
@@ -84,7 +85,7 @@ pub fn Perf.draw(p: Perf, mut c: engine.Canvas, r: engine.Renderer) {
     if !p.is_on || r.height() < 120 { return }
     let ui = r.height().to_f32() / 1080.0
     let (pad, line, graph) = (12.0 * ui, 19.0 * ui, 56.0 * ui)
-    let (w, h) = (350.0 * ui, pad * 2.0 + line * 5.0 + graph + 14.0 * ui)
+    let (w, h) = (350.0 * ui, pad * 2.0 + line * 6.0 + graph + 14.0 * ui)
     let (x, y) = (r.width().to_f32() - w - 18.0 * ui, 16.0 * ui)
     let thin = std.f32.max(ui, 1.0)
     let border = engine.Color { r: 0.55, g: 0.95, b: 1.0, a: 0.45 }
@@ -112,6 +113,6 @@ pub fn Perf.draw(p: Perf, mut c: engine.Canvas, r: engine.Renderer) {
         let color = if i == 0 { perf_color(p.low) } else { engine.Color { r: 0.82, g: 0.96, b: 1.0, a: if i < 3 { 0.95 } else { 0.7 } } }
         let top = y + pad + size + line * i.to_f32()
         let _ = c.text(r.font, left, top, size, engine.Color { r: 0.55, g: 0.85, b: 0.95, a: 0.65 }, name)
-        let _ = c.text(r.font, left + 62.0 * ui, top, size, color, text)
+        let _ = c.text(r.font, left + 72.0 * ui, top, size, color, text)
     }
 }

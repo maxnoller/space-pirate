@@ -65,7 +65,6 @@ priv const MOST_CLOUDS: u64 = 160
 /// Chunks made anew in one picture, about 0.1 ms each.
 priv const MOST_CHUNKS: u64 = 8
 /// Metres.
-priv const FAR_ROCKS: f32 = 12000.0
 priv const LUMPS_SEEN: f32 = 1500.0
 priv const ORE_SEEN: f32 = 900.0
 /// How far off the levels of a ball are, from 5,120 triangles down to 80, for a rock of the size 1.
@@ -74,6 +73,8 @@ priv const BALL_ERRORS: [f32; 4] = [0.014, 0.05, 0.16, 0.3]
 priv const PAINTS: [f32; 4] = [0.7, 0.92, 1.14, 1.0]
 
 pub struct Rocks {
+    /// How far away rocks are drawn, in metres.
+    pub far: f32 = 12000.0
     meshes: Vec<Mesh> = []
     shown: Vec<ShownRock> = []
     chips: Vec<Chip> = []
@@ -399,7 +400,7 @@ pub fn Rocks.draw(mut s: Rocks, mut r: engine.Renderer, w: world.World, fraction
             for plan in w.belt.waiting { if plan.kind.seed == seed { s.group.push(planned(plan)) } }
             for far in w.belt.far {
                 if far.plan.kind.seed != seed || far.is_real || w.belt.waiting.any({ p => p.position == far.plan.position }) { continue }
-                if place_of(far.plan.position).sub(r.view.camera.position).length().to_f32() < FAR_ROCKS { s.group.push(planned(far.plan)) }
+                if place_of(far.plan.position).sub(r.view.camera.position).length().to_f32() < s.far { s.group.push(planned(far.plan)) }
             }
         }
         if !s.group.is_empty() { r.draw(s.meshes[m].model, .Rock, s.group) }

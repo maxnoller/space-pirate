@@ -26,7 +26,7 @@ test "every setting has a page, a description, a name of its own and a default t
     }
     // Nothing in the game uses these yet.
     let hidden = [d.setting for d in DEFS if d.hidden]
-    assert hidden == [.AsteroidDistance, .Voice, .Subtitles]
+    assert hidden == [.Voice, .Subtitles]
 }
 
 test "changed settings survive the file, and the file names nothing else" {
@@ -71,11 +71,11 @@ test "bindings survive the file" {
 test "a preset sets the single options, and they decide its name" {
     let s = Settings.new()
     s.set(.Preset, 0.0)
-    assert s.pick(.Smoothing) == 0 && s.pick(.Shadows) == 0 && s.pick(.ModelDetail) == 0
+    assert s.pick(.Smoothing) == 0 && s.pick(.Shadows) == 1 && s.pick(.Glow) == 1 && s.pick(.ModelDetail) == 0
     assert s.changed.contains(.Shadows)
-    s.set(.Shadows, 2.0)
-    assert s.pick(.Preset) == 3
     s.set(.Shadows, 0.0)
+    assert s.pick(.Preset) == 3
+    s.set(.Shadows, 1.0)
     assert s.pick(.Preset) == 0
 }
 
@@ -104,7 +104,20 @@ test "the engine gets what the player chose" {
     s.set(.Preset, 0.0)
     s.set(.RenderScale, 75.0)
     let q = s.quality()
-    assert q.samples == 1 && q.shadow_size == 1024 && q.scale == 0.75 && q.anisotropy == 2.0
+    assert q.samples == 1 && q.shadow_size == 1024 && q.scale == 0.75 && q.anisotropy == 2.0 && q.sharpness == 0.8
+    assert q.rock_pixels == q.lod_pixels && s.asteroid_distance() == 7500.0 && s.bloom()[4] == 0.0
+    // Rocks have steps of their own; without shadows there is no map.
+    s.set(.AsteroidDetail, 3.0)
+    s.set(.AsteroidDistance, 3.0)
+    s.set(.Shadows, 0.0)
+    s.set(.Glow, 0.0)
+    let q = s.quality()
+    assert q.rock_pixels < q.lod_pixels && s.asteroid_distance() == 18000.0 && q.shadow_size == 0
+    assert !s.bloom().any(|x: f32| -> bool { x > 0.0 })
+    // The slider does nothing where nothing is enlarged.
+    assert s.idle_reason(.Sharpness) == ""
+    s.set(.RenderScale, 100.0)
+    assert s.idle_reason(.Sharpness) != ""
     s.set(.Autosave, 1.0)
     assert s.autosave() == 300.0
 }

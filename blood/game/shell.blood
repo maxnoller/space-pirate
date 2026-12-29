@@ -73,7 +73,7 @@ pub fn Shell.frame_limit(s: Shell) -> u32 { if s.window is .Some(w) { w.frame_li
 pub fn Shell.frame(mut s: Shell, mut f: Flight, mut scene: Scene, mut rocks: Rocks, mut n: Noises, mut r: engine.Renderer, mut window: engine.Window, mut sounds: engine.Sounds,
     i: engine.Input, l: engine.Loader, dt: f32) -> bool needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { engine.GpuError } {
     if s.focused != i.focused { s.focused = i.focused; s.menus.settings.set_volumes(mut sounds, s.focused) }
-    s.follow_settings(mut f, mut r, mut window, mut sounds)
+    s.follow_settings(mut f, mut rocks, mut r, mut window, mut sounds)
     let loading = s.menus.is_loading()
     if !loading && !s.menus.is_open() {
         s.chimes.update(mut sounds, std.mem.take(mut s.menus.u.sounds), false, dt)
@@ -241,10 +241,11 @@ priv const SOUTH_BUTTON: u32 = 0
 priv fn Shell.say(mut s: Shell, mut f: Flight, text: str) { if s.is_reading() { s.screens.tell(text, true) } else { f.hud.say(text.upper()) } }
 
 /// Hands what changed in the settings to everybody who uses them.
-priv fn Shell.follow_settings(mut s: Shell, mut f: Flight, mut r: engine.Renderer, mut window: engine.Window, mut sounds: engine.Sounds) needs { engine.sdl.Sdl, std.sys.Fs, std.sys.Stdio } {
+priv fn Shell.follow_settings(mut s: Shell, mut f: Flight, mut rocks: Rocks, mut r: engine.Renderer, mut window: engine.Window, mut sounds: engine.Sounds) needs { engine.sdl.Sdl, std.sys.Fs, std.sys.Stdio } {
     if s.menus.settings.changed.is_empty() && !s.menus.settings.bindings_changed { return }
     r.exposure = s.menus.settings.exposure()
-    r.bloom = s.menus.settings.bloom()
+    r.bloom_steps = s.menus.settings.bloom()
+    rocks.far = s.menus.settings.asteroid_distance()
     r.set_quality(s.menus.settings.quality()) catch {
         engine.GpuError { what } => std.sys.Stdio.eprintln("the picture's quality stays as it was: $what")
         std.sys.IoError { .. } => std.sys.Stdio.eprintln("the picture's quality stays as it was: a shader is missing")
@@ -261,6 +262,9 @@ priv fn Shell.follow_settings(mut s: Shell, mut f: Flight, mut r: engine.Rendere
     s.menus.settings.changed.clear()
     s.menus.settings.bindings_changed = false
 }
+
+/// The name of the chosen quality.
+pub fn Shell.preset(s: Shell) -> str { let k = ui.Setting.Preset; k.text(s.menus.settings.get(k), s.menus.machine) }
 
 /// Why the game cannot be saved right now, or nothing.
 priv fn Flight.save_trouble(f: Flight) -> str {
