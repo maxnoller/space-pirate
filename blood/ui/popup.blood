@@ -1,0 +1,176 @@
+/// What lies above the page: open lists, explanations, questions.
+namespace ui
+
+/// The open list of a `dropdown`.
+pub struct Popup {
+    owner: u64 = 0
+    names: Vec<str> = []
+    current: u64 = 0
+    anchor: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    /// Chosen, for the owner to fetch.
+    picked: Option<u64> = .None
+    picked_for: u64 = 0
+}
+
+priv const LINE_HEIGHT: f32 = 38.0
+
+/// A choice among many: opens a list. Returns true if another one was chosen.
+pub fn Ui.dropdown(mut u: Ui, id: u64, box: Rect, names: [str], mut index: u64, name: str, enabled: bool) -> bool {
+    let t = u.touch(id, box, enabled)
+    u.note(.Choice, name, box, id, enabled, false)
+    let before = index
+    if u.popup.picked is .Some(i) && u.popup.picked_for == id {
+        index = i
+        u.popup.picked = .None
+    }
+    if t.clicked && names.len() > 0 {
+        u.play(.Click)
+        u.popup = Popup { owner: id, names: names.to_vec(), current: index, anchor: box }
+        let list = nth(id, 1)
+        let i = u.scroll_slot(list, box)
+        u.scrolls[i].goal = std.f32.max(LINE_HEIGHT * (index.to_f32() - 3.0), 0.0)
+        u.scrolls[i].at = u.scrolls[i].goal
+        u.scrolls[i].inside = LINE_HEIGHT * names.len().to_f32()
+    }
+    if u.is_seen(box) {
+        let k = if enabled { 1.0 } else { 0.4 }
+        let lit = t.over || u.popup.owner == id
+        u.panel(box, dimmed(if lit { FILL_HOVER } else { FILL }, k), dimmed(if lit { LINE_STRONG } else { LINE }, k))
+        if index < names.len() { u.label(Rect { x: box.x + 14.0, w: box.w - 50.0, ..box }, names[index], BODY, dimmed(TEXT, k), .Left) }
+        u.icon(.Down, math.Vec2.new(box.right() - 20.0, box.middle().y), 16.0, faded(TEXT, 0.8 * k))
+        u.focus_ring(t, box)
+    }
+    index != before
+}
+
+fn Ui.draw_popup(mut u: Ui) {
+    if u.popup.owner == 0 { return }
+    u.raise()
+    u.set_clip(u.screen)
+    let p = std.mem.replace(mut u.popup, Popup {})
+    let count = p.names.len()
+    let tall = std.f32.min(LINE_HEIGHT * count.to_f32(), LINE_HEIGHT * 9.5)
+    let widest = p.anchor.w
+    for n in p.names { widest = std.f32.max(widest, u.width(n, BODY) + 70.0) }
+    let below = u.screen.h - p.anchor.bottom() - 20.0
+    let y = if below >= tall + 12.0 || below > p.anchor.y { p.anchor.bottom() + 4.0 } else { p.anchor.y - tall - 16.0 }
+    let box = Rect.new(std.f32.min(p.anchor.x, u.screen.w - widest - 8.0), y, widest, std.f32.min(tall, std.f32.max(below, p.anchor.y - 20.0)) + 12.0)
+    u.shade(box, 14.0, engine.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.45 })
+    u.panel(box, faded(PANEL, 1.0), LINE_STRONG)
+    let keep = true
+    let a = u.begin_scroll(nth(p.owner, 1), box.inset(6.0, 6.0))
+    for i in 0..count {
+        let line = Rect.new(a.body.x, a.body.y + LINE_HEIGHT * i.to_f32(), a.body.w, LINE_HEIGHT)
+        if !u.is_near(line) { continue }
+        if i == p.current { u.start_here() }
+        let one = nth(p.owner, i + 10)
+        let t = u.touch(one, line, true)
+        u.note(.Row, p.names[i], line, one, true, false)
+        if t.over || t.focused { u.fill(line, faded(ACCENT, 0.18), 2.0) }
+        if i == p.current { u.fill(Rect.new(line.x + 9.0, line.middle().y - 3.0, 6.0, 6.0), NEEDLE, 3.0) }
+        u.label(Rect { x: line.x + 26.0, w: line.w - 32.0, ..line }, p.names[i], BODY, if t.over || t.focused { WHITE } else { TEXT }, .Left)
+        if t.clicked {
+            keep = false
+            p.picked = .Some(i)
+            p.picked_for = p.owner
+        }
+    }
+    u.end_scroll(a, a.body.y + LINE_HEIGHT * count.to_f32())
+    if u.take(.Back) || u.is_live() && u.press && !box.contains(u.pointer) { keep = false; u.play(.Back) }
+    if !keep { p.owner = 0 }
+    u.popup = move p
+    u.lower()
+}
+
+/// An explanation that appears when the mouse rests on something.
+pub struct Tip { id: u64 = 0, text: str = "", box: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, rested: f32 = 0.0, seen: bool = false }
+
+pub fn Ui.explain(mut u: Ui, id: u64, box: Rect, over: bool, text: str) {
+    if !over || text == "" { return }
+    if u.tip.id != id { u.tip = Tip { id, text: text.clone() } }
+    u.tip.box = box
+    u.tip.seen = true
+}
+
+fn Ui.draw_tip(mut u: Ui) {
+    if !u.tip.seen { u.tip.id = 0; return }
+    u.tip.seen = false
+    u.tip.rested = if u.press { 0.0 } else { u.tip.rested + u.dt }
+    if u.tip.id == 0 || u.tip.rested < 0.45 { return }
+    let text = std.mem.take(mut u.tip.text)
+    let w = std.f32.min(u.width(text, 16.0), 340.0)
+    let h = u.paragraph_height(w + 1.0, text, 16.0)
+    let x = std.f32.clamp(u.tip.box.middle().x - w * 0.5 - 12.0, 8.0, u.screen.w - w - 32.0)
+    let y = if u.tip.box.bottom() + h + 24.0 < u.screen.h { u.tip.box.bottom() + 6.0 } else { u.tip.box.y - h - 22.0 }
+    let box = Rect.new(x, y, w + 24.0, h + 16.0)
+    u.set_clip(u.screen)
+    u.shade(box, 8.0, engine.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.4 })
+    u.panel(box, engine.Color { r: 0.075, g: 0.092, b: 0.108 }, LINE_STRONG)
+    let _ = u.paragraph(box.x + 12.0, box.y + 8.0, w + 1.0, text, 16.0, TEXT)
+    u.tip.text = move text
+}
+
+/// A question over the page. While it is open nothing behind it reacts. The last button is the safe one: Esc and B
+/// choose it.
+pub struct Dialog {
+    pub title: str
+    /// `%d` stands for the seconds left.
+    pub text: str
+    pub buttons: Vec<(str, Style)>
+    /// Chooses the last button by itself after this time; 0: never.
+    pub seconds: f32 = 0.0
+    /// A line of text to enter, at most `most` letters.
+    pub field: Option<str> = .None
+    pub most: u64 = 40
+}
+
+/// Draws the question and returns the button that was pressed.
+pub fn Ui.dialog(mut u: Ui, mut d: Dialog) -> Option<u64> {
+    u.raise()
+    let outer = u.clip
+    u.set_clip(u.screen)
+    let count = d.buttons.len()
+    let timed = d.seconds > 0.0
+    let out: Option<u64> = .None
+    if timed {
+        d.seconds -= u.dt
+        if d.seconds <= 0.0 { out = .Some(count - 1) }
+    }
+    let left = std.f32.ceil(std.f32.max(d.seconds, 0.0)).to_i64()
+    let counted = if timed { d.text.replace("%d", "$left") } else { "" }
+    let text = if timed { counted } else { d.text.clone() }
+    u.fill(u.screen, engine.Color { r: 0.0, g: 0.005, b: 0.01, a: 0.72 }, 0.0)
+    let widths = 0.0f32
+    for (name, _) in d.buttons { widths += u.button_width(name, 120.0) + 10.0 }
+    let w = std.f32.max(520.0, widths + 46.0)
+    let inner = w - 56.0
+    let writing = d.field.is_some()
+    let words = if text == "" { 0.0 } else { u.paragraph_height(inner, text, BODY) + 20.0 }
+    let h = 28.0 + 30.0 + 14.0 + words + (if writing { BUTTON + 20.0 } else { 0.0 }) + BUTTON + 28.0
+    let box = u.screen.centered(w, h)
+    u.shade(box, 24.0, engine.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.5 })
+    u.panel(box, faded(PANEL, 1.0), LINE_STRONG)
+    u.note(.Panel, d.title, box, 0, true, false)
+    let rest = box.inset(28.0, 28.0)
+    u.label(rest.cut_top(30.0, 14.0), d.title, HEADING, TEXT, .Left)
+    if text != "" { let _ = u.paragraph(rest.x, rest.y, inner, text, BODY, TEXT_DIM); let _ = rest.cut_top(words, 0.0) }
+    if std.mem.take(mut d.field) is .Some(line) {
+        let written = line.clone()
+        u.start_here()
+        let done = u.field(id("dialog field"), rest.cut_top(BUTTON, 20.0), mut written, "", d.most, true)
+        if done.entered { out = .Some(0) }
+        d.field = .Some(move written)
+    }
+    let x = rest.right() - widths + 10.0
+    for i in 0..count {
+        let (name, style) = (d.buttons[i].0.clone(), d.buttons[i].1)
+        let bw = u.button_width(name, 120.0)
+        if !writing && i + 1 == count { u.start_here() }
+        if u.button_as(nth(id("dialog"), i), Rect.new(x, rest.bottom() - BUTTON, bw, BUTTON), name, style, true, if i + 1 == count { .Back } else { .Click }) { out = .Some(i) }
+        x += bw + 10.0
+    }
+    if u.take(.Back) { out = .Some(count - 1); u.play(.Back) }
+    u.set_clip(outer)
+    u.lower()
+    out
+}

@@ -1,0 +1,595 @@
+/// The state between two pictures and what every widget is made of: input, focus, layers, scrolling, drawing.
+///
+/// The interface is drawn anew every frame: a page calls widget functions with boxes, they draw themselves and
+/// return what the player did. Only what must last is kept here, by the widget's id: focus, scroll positions, the
+/// open list, the text cursor. Whatever is not in view is not called at all or returns before it draws.
+///
+///     u.begin(input, width, height, dt)
+///     if u.button(box, "Back", .Normal) { ... }
+///     u.end()
+namespace ui
+
+/// For the owner to play.
+@derive(Copy, Eq, Show, std.EnumTag) pub enum Sound { Hover, Click, Back, Tick, Confirm, Error }
+
+/// What a key or button means for the interface. The first one interested takes it.
+@derive(Copy, Eq, Show)
+pub enum Nav { None, Up, Down, Left, Right, Next, Before, Accept, Back, PageNext, PageBefore, First, Last, Clear }
+
+/// A key that edits text.
+@derive(Copy, Eq) pub enum Edit { None, Left, Right, Home, End, Backspace, Delete, All, Copy, Paste, Cut }
+
+/// Something the focus can stop at.
+@derive(Copy) struct Stop { id: u64, box: Rect, area: u64, seen: bool, wanted: bool }
+
+@derive(Copy) struct Scroll { id: u64, at: f32 = 0.0, goal: f32 = 0.0, inside: f32 = 0.0, view: Rect }
+
+/// Where the focus was when a page was left.
+@derive(Copy) struct Memory { page: u64, focus: u64 }
+
+@derive(Copy, Eq, Show) pub enum NoteKind { Text, Button, Switch, Slider, Choice, Field, Row, Tab, Panel }
+
+/// What a test sees of the picture; kept only while `Ui.watch` is on.
+pub struct Note {
+    pub kind: NoteKind
+    pub text: str
+    pub box: Rect
+    /// The part of the screen it could appear in.
+    pub clip: Rect
+    pub layer: u64
+    pub id: u64
+    pub enabled: bool
+    /// The text did not fit and was shortened.
+    pub cut: bool
+}
+
+pub struct Ui {
+    pub canvas: engine.Canvas = engine.Canvas {}
+    pub font: engine.Font
+    /// Pixels per unit.
+    pub scale: f32 = 1.0
+    /// The player's interface scale in percent.
+    pub percent: f32 = 100.0
+    /// The screen in units.
+    pub screen: Rect = Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 }
+    pub vision: Vision = .Standard
+    /// Nothing moves or fades by itself.
+    pub calm: bool = false
+    pub time: f64 = 0.0
+    pub dt: f32 = 0.0
+    /// What to play, for the owner to take.
+    pub sounds: Vec<Sound> = []
+    pub watch: bool = false
+    pub notes: Vec<Note> = []
+    /// Everything drawn is this opaque.
+    pub alpha: f32 = 1.0
+    /// Text gets a dark edge, for pages without a panel behind them.
+    pub on_picture: bool = false
+
+    pub pointer: math.Vec2 = math.Vec2.new(-1.0, -1.0)
+    /// The mouse was the last thing used: no focus frame, but reactions to where it points.
+    pub by_pointer: bool = true
+    pub on_pad: bool = false
+    /// The left button went down, went up, is down; the right button went down.
+    pub press: bool = false
+    pub release: bool = false
+    pub down: bool = false
+    pub press_right: bool = false
+    wheel: f32 = 0.0
+    turn: f32 = 0.0
+    pub nav: Nav = .None
+    pub edit: Edit = .None
+    pub shift: bool = false
+    /// The space bar was what pressed.
+    space: bool = false
+    pub typed: str = ""
+    /// A held button or stick repeats like a key.
+    held_nav: Nav = .None
+    held_left: f32 = 0.0
+
+    /// Widgets on the highest layer get the input; dialogs and lists open one above the page.
+    layer: u64 = 0
+    highest: u64 = 0
+    top: u64 = 0
+    /// The focused widget of each layer.
+    focus: [u64; 6] = [0; 6]
+    focus_box: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    stops: Vec<Stop> = []
+    prefer: bool = false
+    page: u64 = 0
+    pages: Vec<Memory> = []
+    /// Pressed with the mouse and not let go yet.
+    active: u64 = 0
+    hot: u64 = 0
+    hot_next: u64 = 0
+    quiet: bool = false
+
+    pub clip: Rect = Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 }
+    area: u64 = 0
+    scrolls: Vec<Scroll> = []
+    wheel_area: u64 = 0
+    grab: f32 = 0.0
+
+    popup: Popup = Popup {}
+    tip: Tip = Tip {}
+    pub caret: Caret = Caret {}
+    /// A text field has the focus: the window should send text.
+    pub typing: bool = false
+    typing_next: bool = false
+    /// For the clipboard: what to put there, and that its text is wanted.
+    pub copied: str = ""
+    pub wants_paste: bool = false
+}
+
+pub fn Ui.new(move font: engine.Font) -> Ui { Ui { font: move font } }
+
+// --- Ids ----------------------------------------------------------------------------------------------------
+
+/// A number for a name: what the state of a widget is kept by.
+@overflow(wrap) pub fn id(name: str) -> u64 {
+    let h: u64 = 14695981039346656037
+    for i in 0..name.len() { h = (h ^ name.byte(i).to_u64()) * 1099511628211 }
+    h
+}
+
+/// The same widget in row `n` of a list.
+@overflow(wrap) pub fn nth(base: u64, n: u64) -> u64 { (base ^ (n + 0x9E3779B97F4A7C15)) * 0xBF58476D1CE4E5B9 }
+
+// --- A frame ------------------------------------------------------------------------------------------------
+
+/// Layouts never get less room than this, however large the interface scale.
+priv const LEAST: math.Vec2 = math.Vec2.new(1200.0, 675.0)
+
+/// Pixels per unit for a picture of this size. Small windows show a little more than their share, for legibility.
+pub fn unit_scale(width: f32, height: f32, percent: f32) -> f32 {
+    std.f32.clamp(std.f32.max(height / 1080.0, 0.8) * percent / 100.0, 0.25, std.f32.max(std.f32.min(width / LEAST.x, height / LEAST.y), 0.25))
+}
+
+priv const KEY_NAVS: [(u32, Nav); 15] = [(82, .Up), (81, .Down), (80, .Left), (79, .Right), (40, .Accept), (88, .Accept), (44, .Accept), (41, .Back),
+    (78, .PageNext), (75, .PageBefore), (74, .First), (77, .Last), (76, .Clear), (42, .Clear), (43, .Next)]
+priv const PAD_NAVS: [(u32, Nav); 9] = [(11, .Up), (12, .Down), (13, .Left), (14, .Right), (0, .Accept), (1, .Back), (2, .Clear), (9, .PageBefore), (10, .PageNext)]
+
+/// Begins a picture of this many pixels. `back` says that a key bound to the pause menu was pressed.
+pub fn Ui.begin(mut u: Ui, i: engine.Input, width: f32, height: f32, dt: f32, back: bool) {
+    u.canvas.clear()
+    if u.watch { u.notes.clear() }
+    u.scale = unit_scale(width, height, u.percent)
+    u.screen = Rect.new(0.0, 0.0, width / u.scale, height / u.scale)
+    u.clip = u.screen
+    u.time += dt.to_f64()
+    u.dt = dt
+    u.alpha = 1.0
+    u.on_picture = false
+    u.layer = 0
+    u.highest = 0
+    u.area = 0
+    u.stops.clear()
+    u.prefer = false
+    u.wheel_area = 0
+    u.hot_next = 0
+    u.typing_next = false
+    u.wants_paste = false
+
+    let at = i.pointer.scale(1.0 / u.scale)
+    if (i.motion.x != 0.0 || i.motion.y != 0.0) && (at.x != u.pointer.x || at.y != u.pointer.y) { u.by_pointer = true }
+    u.pointer = at
+    u.press = false
+    u.release = false
+    u.press_right = false
+    u.down = false
+    u.wheel = i.wheel
+    u.on_pad = i.on_pad
+    u.nav = .None
+    u.edit = .None
+    u.shift = false
+    let control = false
+    for h in i.held {
+        if h.key == .Mouse(engine.MOUSE_LEFT) { u.down = true }
+        if h.key == .Key(225) { u.shift = true }
+        if h.key == .Key(224) || h.key == .Key(227) { control = true }
+    }
+    for h in i.pressed {
+        if h.key == .Mouse(engine.MOUSE_LEFT) { u.press = true; u.by_pointer = true }
+        if h.key == .Mouse(engine.MOUSE_RIGHT) { u.press_right = true; u.by_pointer = true }
+        if h.key is .Pad(n) { for (code, nav) in PAD_NAVS { if code == n { u.nav = nav } } }
+    }
+    for h in i.released { if h.key == .Mouse(engine.MOUSE_LEFT) { u.release = true } }
+    if !u.down && !u.release && !u.press { u.active = 0 }
+    for (code, nav) in KEY_NAVS { if i.typed(.Key(code)) { u.nav = nav } }
+    u.space = i.typed(.Key(44))
+    if u.nav == .Next && u.shift { u.nav = .Before }
+    if back && u.nav == .None { u.nav = .Back }
+    // Buttons and the left stick repeat while held.
+    let held = held_direction(i)
+    if held == .None || held != u.held_nav {
+        u.held_left = 0.42
+        if held != .None && u.nav == .None { u.nav = held }
+    } else {
+        u.held_left -= dt
+        if u.held_left <= 0.0 { u.held_left = 0.085; u.nav = held }
+    }
+    u.held_nav = held
+    u.turn = pushed_axis(i.axes[3])
+
+    u.edit = if i.typed(.Key(80)) { .Left } else if i.typed(.Key(79)) { .Right } else if i.typed(.Key(74)) { .Home } else if i.typed(.Key(77)) { .End }
+        else if i.typed(.Key(42)) { .Backspace } else if i.typed(.Key(76)) { .Delete } else if !control { .None }
+        else if i.typed(.Label(97)) { .All } else if i.typed(.Label(99)) { .Copy } else if i.typed(.Label(118)) { .Paste } else if i.typed(.Label(120)) { .Cut } else { .None }
+    u.typed = if control { "" } else { i.text.clone() }
+    if u.nav != .None { u.by_pointer = false }
+}
+
+priv fn pushed_axis(v: f32) -> f32 { if std.f32.abs(v) < 0.25 { 0.0 } else { v } }
+
+priv fn held_direction(i: engine.Input) -> Nav {
+    for h in i.held { if h.key is .Pad(n) && n >= 11 && n <= 14 { return PAD_NAVS[(n - 11).to_u64()].1 } }
+    let (x, y) = (i.axes[0], i.axes[1])
+    if std.f32.max(std.f32.abs(x), std.f32.abs(y)) < 0.55 { return .None }
+    if std.f32.abs(x) > std.f32.abs(y) { if x > 0.0 { .Right } else { .Left } } else if y > 0.0 { .Down } else { .Up }
+}
+
+/// Draws what lies above everything and lets keys and wheel do what no widget wanted.
+pub fn Ui.end(mut u: Ui) {
+    u.draw_popup()
+    u.draw_tip()
+    u.top = u.highest
+    u.move_focus()
+    u.scroll()
+    if u.hot_next != u.hot {
+        u.hot = u.hot_next
+        if u.hot != 0 && u.by_pointer { u.sounds.push(.Hover) }
+    }
+    u.typing = u.typing_next
+}
+
+/// A page begins. `fresh`: it was opened, and does not come back into view: the focus starts at its beginning.
+pub fn Ui.open_page(mut u: Ui, page: u64, fresh: bool) {
+    let old = u.page
+    let focus = u.focus[0]
+    u.pages.retain(|m: Memory| -> bool { m.page != old })
+    u.pages.push(Memory { page: old, focus })
+    u.page = page
+    u.focus[0] = 0
+    if !fresh { for m in u.pages { if m.page == page { u.focus[0] = m.focus } } }
+    u.focus_box = Rect.new(0.0, 0.0, 0.0, 0.0)
+    if fresh { u.scrolls.clear() }
+    u.popup.owner = 0
+    u.tip.id = 0
+    u.active = 0
+}
+
+/// Takes a key for the caller, if it is this one and nobody above wants it.
+pub fn Ui.take(mut u: Ui, nav: Nav) -> bool {
+    if u.nav != nav || u.layer != u.top { return false }
+    u.nav = .None
+    true
+}
+
+pub fn Ui.play(mut u: Ui, s: Sound) { u.sounds.push(s) }
+
+// --- Layers -------------------------------------------------------------------------------------------------
+
+/// What follows lies above everything so far and takes all input, until `lower`.
+pub fn Ui.raise(mut u: Ui) {
+    u.layer += 1
+    if u.layer > u.highest { u.highest = u.layer }
+    if u.layer > u.top { u.focus[u.layer] = 0 }
+}
+
+pub fn Ui.lower(mut u: Ui) { u.layer -= 1 }
+
+/// This layer has the player's attention.
+pub fn Ui.is_live(u: Ui) -> bool { u.layer == u.top }
+
+/// A dialog or a list lies above the page.
+pub fn Ui.is_covered(u: Ui) -> bool { u.top > 0 }
+
+// --- Touching -----------------------------------------------------------------------------------------------
+
+/// What the player does to a widget in this frame.
+@derive(Copy) pub struct Touch { pub id: u64, pub over: bool, pub held: bool, pub clicked: bool, pub focused: bool }
+
+/// The mouse points at this box and nothing lies above it.
+pub fn Ui.is_over(u: Ui, box: Rect) -> bool {
+    u.by_pointer && u.layer == u.top && u.clip.contains(u.pointer) && box.contains(u.pointer) && (u.active == 0 || u.press)
+}
+
+/// Makes a box react to mouse, keys and gamepad.
+pub fn Ui.touch(mut u: Ui, id: u64, box: Rect, enabled: bool) -> Touch {
+    let off = Touch { id, over: false, held: false, clicked: false, focused: false }
+    if !enabled || u.layer != u.top { return off }
+    let seen = u.clip.meet(box)
+    u.stops.push(Stop { id, box, area: u.area, seen: seen.w * seen.h >= box.w * box.h * 0.5, wanted: u.prefer })
+    u.prefer = false
+    let inside = u.by_pointer && u.clip.contains(u.pointer) && box.contains(u.pointer)
+    if inside && u.press {
+        u.active = id
+        u.focus[u.layer] = id
+    }
+    let over = inside && (u.active == 0 || u.active == id)
+    if over { u.hot_next = id }
+    let focused = u.focus[u.layer] == id
+    if focused { u.focus_box = box }
+    let clicked = inside && u.release && u.active == id || focused && u.take(.Accept)
+    Touch { id, over, held: u.active == id && u.down, clicked, focused }
+}
+
+/// The next widget gets the focus when the page opens.
+pub fn Ui.start_here(mut u: Ui) { u.prefer = true }
+
+pub fn Ui.set_focus(mut u: Ui, id: u64) { u.focus[u.layer] = id }
+pub fn Ui.focused(u: Ui) -> u64 { u.focus[u.layer] }
+
+/// Draws the frame of a focused widget, if keys or a gamepad are used.
+pub fn Ui.focus_ring(mut u: Ui, t: Touch, box: Rect) {
+    if t.focused && !u.by_pointer { u.outline(box.inset(-3.0, -3.0), ACCENT, 2.0, CORNER + 2.0) }
+}
+
+priv fn gap(a0: f32, a1: f32, b0: f32, b1: f32) -> f32 { std.f32.max(std.f32.max(b0 - a1, a0 - b1), 0.0) }
+
+/// The stop that lies in this direction, if any.
+fn Ui.neighbour(u: Ui, from: Stop, nav: Nav) -> Option<Stop> {
+    let best: Option<Stop> = .None
+    let least = std.f32.INFINITY
+    let a = from.box
+    for s in u.stops {
+        if s.id == from.id { continue }
+        // What a scroll area hides can be reached from inside it only.
+        if !s.seen && s.area != from.area { continue }
+        let b = s.box
+        let (ahead, aside) = match nav {
+            .Up => (a.middle().y - b.middle().y, gap(a.x, a.right(), b.x, b.right()))
+            .Down => (b.middle().y - a.middle().y, gap(a.x, a.right(), b.x, b.right()))
+            .Left => (a.middle().x - b.middle().x, gap(a.y, a.bottom(), b.y, b.bottom()))
+            _ => (b.middle().x - a.middle().x, gap(a.y, a.bottom(), b.y, b.bottom()))
+        }
+        let flat = nav == .Up || nav == .Down
+        // Must begin beyond the middle, or neighbours in a row would count as above each other.
+        let beyond = match nav {
+            .Up => b.bottom() <= a.middle().y + 1.0
+            .Down => b.y >= a.middle().y - 1.0
+            .Left => b.right() <= a.middle().x + 1.0
+            _ => b.x >= a.middle().x - 1.0
+        }
+        if !beyond || ahead <= 0.0 { continue }
+        let off = if flat { std.f32.abs(b.x - a.x).min(std.f32.abs(b.middle().x - a.middle().x)) } else { std.f32.abs(b.middle().y - a.middle().y) }
+        let cost = ahead + aside * 3.0 + off * 0.2 + (if s.area == from.area { 0.0 } else { 40.0 })
+        if cost < least { least = cost; best = .Some(s) }
+    }
+    best
+}
+
+/// Moves the focus after the frame, and gives it to somebody if its owner is gone.
+fn Ui.move_focus(mut u: Ui) {
+    if u.stops.len() == 0 { return }
+    // A layer that opened or closed in this frame has not told its stops to the right one yet.
+    if u.layer != 0 { return }
+    let focus = u.focus[u.top]
+    let now: Option<Stop> = .None
+    for s in u.stops { if s.id == focus { now = .Some(s) } }
+    let next = now
+    if now is .Some(from) {
+        match u.nav {
+            .Up | .Down | .Left | .Right => { if u.neighbour(from, u.nav) is .Some(s) { next = .Some(s) } }
+            .Next | .Before => {
+                let i: u64 = 0
+                for k in 0..u.stops.len() { if u.stops[k].id == focus { i = k } }
+                let n = u.stops.len()
+                next = .Some(u.stops[(i + (if u.nav == .Next { 1 } else { n - 1 })) % n])
+            }
+            .First => { for s in u.stops { if s.area == from.area { next = .Some(s); break } } }
+            .Last => { for s in u.stops { if s.area == from.area { next = .Some(s) } } }
+            _ => {}
+        }
+        if next is .Some(s) && s.id != focus {
+            u.nav = .None
+            u.focus[u.top] = s.id
+            u.focus_box = s.box
+            u.tip.id = 0
+            u.sounds.push(.Hover)
+            u.reveal(s)
+        }
+        return
+    }
+    let wanted: Option<Stop> = .None
+    if focus == 0 { for s in u.stops { if s.wanted { wanted = .Some(s); break } } }
+    else {
+        // The nearest to where it was.
+        let least = std.f32.INFINITY
+        let at = u.focus_box.middle()
+        for s in u.stops {
+            let d = s.box.middle().sub(at).length()
+            if d < least { least = d; wanted = .Some(s) }
+        }
+    }
+    if wanted.is_none() { wanted = .Some(u.stops[0]) }
+    if wanted is .Some(s) {
+        u.focus[u.top] = s.id
+        u.focus_box = s.box
+    }
+}
+
+// --- Scrolling ----------------------------------------------------------------------------------------------
+
+/// A box with more in it than fits. Place things from `body` on, which moves; skip those `Ui.is_near` denies.
+@derive(Copy) pub struct Area { pub id: u64, pub body: Rect, view: Rect, clip: Rect, outer: u64 }
+
+pub const BAR: f32 = 14.0
+priv const NOTCH: f32 = 96.0
+
+fn Ui.scroll_slot(mut u: Ui, id: u64, view: Rect) -> u64 {
+    for i in 0..u.scrolls.len() { if u.scrolls[i].id == id { return i } }
+    u.scrolls.push(Scroll { id, view })
+    u.scrolls.len() - 1
+}
+
+pub fn Ui.begin_scroll(mut u: Ui, id: u64, view: Rect) -> Area {
+    let i = u.scroll_slot(id, view)
+    u.scrolls[i].view = view
+    let a = Area { id, body: Rect { x: view.x, y: view.y - u.scrolls[i].at, w: view.w - BAR, h: view.h }, view, clip: u.clip, outer: u.area }
+    if u.is_over(view) { u.wheel_area = id }
+    u.set_clip(u.clip.meet(view))
+    u.area = id
+    a
+}
+
+/// `bottom`: where the content ended, in the coordinates of `body`.
+pub fn Ui.end_scroll(mut u: Ui, a: Area, bottom: f32) {
+    u.set_clip(a.clip)
+    u.area = a.outer
+    let i = u.scroll_slot(a.id, a.view)
+    let inside = bottom - a.body.y
+    u.scrolls[i].inside = inside
+    if inside <= a.view.h + 0.5 { return }
+    let bar = Rect.new(a.view.right() - 8.0, a.view.y, 6.0, a.view.h)
+    let tall = std.f32.max(bar.h * a.view.h / inside, 32.0)
+    let room = std.f32.max(bar.h - tall, 1.0)
+    let range = inside - a.view.h
+    let knob = Rect.new(bar.x, bar.y + room * std.f32.clamp(u.scrolls[i].at / range, 0.0, 1.0), bar.w, tall)
+    let id = nth(a.id, 77)
+    let zone = bar.inset(-5.0, 0.0)
+    let over = u.is_over(zone)
+    if over && u.press {
+        u.active = id
+        u.grab = if knob.inset(-5.0, 0.0).contains(u.pointer) { u.pointer.y - knob.y } else { tall * 0.5 }
+    }
+    let held = u.active == id && u.down
+    if held {
+        let to = std.f32.clamp((u.pointer.y - u.grab - bar.y) / room, 0.0, 1.0) * range
+        u.scrolls[i].goal = to
+        u.scrolls[i].at = to
+    }
+    u.fill(bar, faded(TEXT, 0.05), 3.0)
+    u.fill(knob, if held { ACCENT } else { faded(TEXT, if over { 0.5 } else { 0.28 }) }, 3.0)
+}
+
+/// In or just outside the visible part, so that the focus finds the next row.
+pub fn Ui.is_near(u: Ui, box: Rect) -> bool { box.bottom() > u.clip.y - 80.0 && box.y < u.clip.bottom() + 80.0 }
+pub fn Ui.is_seen(u: Ui, box: Rect) -> bool { !u.clip.meet(box).is_empty() }
+
+/// Text without anything to stop at: up and down scroll it.
+pub fn Ui.read_with_keys(mut u: Ui, a: Area) {
+    let by = if u.take(.Up) { -NOTCH } else if u.take(.Down) { NOTCH } else { 0.0 }
+    if by != 0.0 { let i = u.scroll_slot(a.id, a.view); u.scrolls[i].goal += by }
+}
+
+/// Goes back to the beginning of an area, at once.
+pub fn Ui.rewind(mut u: Ui, id: u64) { for s in mut u.scrolls { if s.id == id { s.at = 0.0; s.goal = 0.0 } } }
+
+fn Ui.reveal(mut u: Ui, stop: Stop) {
+    if stop.area == 0 { return }
+    for s in mut u.scrolls {
+        if s.id != stop.area { continue }
+        let margin = std.f32.min(56.0, (s.view.h - stop.box.h) * 0.5).max(0.0)
+        let y = stop.box.y + s.at
+        if y - margin < s.view.y + s.goal { s.goal = y - margin - s.view.y }
+        if y + stop.box.h + margin > s.view.bottom() + s.goal { s.goal = y + stop.box.h + margin - s.view.bottom() }
+    }
+}
+
+fn Ui.scroll(mut u: Ui) {
+    let (wheel, turn, over, focus_area) = (u.wheel, u.turn, u.wheel_area, u.focus_area())
+    let ease = if u.calm { 1.0 } else { 1.0 - std.f32.exp(-22.0 * u.dt) }
+    let dt = u.dt
+    for s in mut u.scrolls {
+        if s.id == over && wheel != 0.0 { s.goal -= wheel * NOTCH }
+        if turn != 0.0 && (s.id == focus_area || focus_area == 0) { s.goal += turn * 1100.0 * dt }
+        s.goal = std.f32.clamp(s.goal, 0.0, std.f32.max(s.inside - s.view.h, 0.0))
+        s.at = if std.f32.abs(s.goal - s.at) < 0.4 { s.goal } else { s.at + (s.goal - s.at) * ease }
+    }
+}
+
+fn Ui.focus_area(u: Ui) -> u64 {
+    let focus = u.focus[u.top]
+    for s in u.stops { if s.id == focus { return s.area } }
+    0
+}
+
+// --- Drawing ------------------------------------------------------------------------------------------------
+
+/// Everything until the next call is cut off at this box.
+pub fn Ui.set_clip(mut u: Ui, clip: Rect) {
+    u.clip = clip
+    let s = u.scale
+    u.canvas.clip(if clip == u.screen { .None } else { .Some([clip.x * s, clip.y * s, clip.w * s, clip.h * s]) })
+}
+
+fn snap(x: f32) -> f32 { std.f32.round(x) }
+
+/// In whole pixels: x, y, width, height.
+fn Ui.pixels(u: Ui, r: Rect) -> [f32; 4] {
+    let (x, y) = (snap(r.x * u.scale), snap(r.y * u.scale))
+    [x, y, snap(r.right() * u.scale) - x, snap(r.bottom() * u.scale) - y]
+}
+
+/// The thickness of a line in pixels: never thinner than one.
+fn Ui.thick(u: Ui, w: f32) -> f32 { std.f32.max(snap(w * u.scale), 1.0) }
+
+pub fn Ui.tint(u: Ui, c: engine.Color) -> engine.Color { if u.alpha >= 1.0 { c } else { dimmed(c, u.alpha) } }
+
+pub fn Ui.fill(mut u: Ui, r: Rect, color: engine.Color, corner: f32) {
+    if !u.is_seen(r) { return }
+    let p = u.pixels(r)
+    u.canvas.box(p[0], p[1], p[2], p[3], u.tint(color), corner * u.scale)
+}
+
+pub fn Ui.fade(mut u: Ui, r: Rect, from: engine.Color, to: engine.Color, down: bool) {
+    let p = u.pixels(r)
+    u.canvas.fade(p[0], p[1], p[2], p[3], u.tint(from), u.tint(to), down)
+}
+
+/// A dark ground that dissolves around the box.
+pub fn Ui.shade(mut u: Ui, r: Rect, soft: f32, color: engine.Color) {
+    let p = u.pixels(r)
+    u.canvas.shade(p[0], p[1], p[2], p[3], soft * u.scale, u.tint(color))
+}
+
+pub fn Ui.outline(mut u: Ui, r: Rect, color: engine.Color, width: f32, corner: f32) {
+    if !u.is_seen(r) { return }
+    let p = u.pixels(r)
+    u.canvas.outline(p[0], p[1], p[2], p[3], u.thick(width), u.tint(color), corner * u.scale)
+}
+
+pub fn Ui.panel(mut u: Ui, r: Rect, fill: engine.Color, line: engine.Color) {
+    u.fill(r, fill, CORNER)
+    u.outline(r, line, 1.0, CORNER)
+}
+
+pub fn Ui.line(mut u: Ui, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: engine.Color) {
+    let s = u.scale
+    u.canvas.line(x0 * s, y0 * s, x1 * s, y1 * s, std.f32.max(width * s, 1.0), u.tint(color))
+}
+
+/// A hairline of whole pixels from left to right, or from top to bottom.
+pub fn Ui.rule(mut u: Ui, x: f32, y: f32, w: f32, color: engine.Color) {
+    let s = u.scale
+    u.canvas.box(snap(x * s), snap(y * s), snap(w * s), u.thick(1.0), u.tint(color), 0.0)
+}
+
+pub fn Ui.post(mut u: Ui, x: f32, y: f32, h: f32, color: engine.Color) {
+    let s = u.scale
+    u.canvas.box(snap(x * s), snap(y * s), u.thick(1.0), snap(h * s), u.tint(color), 0.0)
+}
+
+pub fn Ui.triangle(mut u: Ui, a: math.Vec2, b: math.Vec2, c: math.Vec2, color: engine.Color) {
+    let s = u.scale
+    u.canvas.triangle(a.scale(s), b.scale(s), c.scale(s), u.tint(color))
+}
+
+/// Two lines that meet: an arrow head, a tick.
+pub fn Ui.bend(mut u: Ui, a: math.Vec2, b: math.Vec2, c: math.Vec2, width: f32, color: engine.Color) {
+    u.line(a.x, a.y, b.x, b.y, width, color)
+    u.line(b.x, b.y, c.x, c.y, width, color)
+}
+
+pub fn Ui.picture(mut u: Ui, texture: u64, r: Rect, part: [f32; 4]) {
+    let p = u.pixels(r)
+    u.canvas.picture(texture, p[0], p[1], p[2], p[3], part, u.tint(WHITE), CORNER * u.scale)
+}
+
+pub fn Ui.good(u: Ui) -> engine.Color { u.vision.signals().good }
+pub fn Ui.warn(u: Ui) -> engine.Color { u.vision.signals().warn }
+pub fn Ui.bad(u: Ui) -> engine.Color { u.vision.signals().bad }
+
+pub fn Ui.note(mut u: Ui, kind: NoteKind, text: view str, box: Rect, id: u64, enabled: bool, cut: bool) {
+    if u.watch { u.notes.push(Note { kind, text: text.to_owned(), box, clip: u.clip, layer: u.layer, id, enabled, cut }) }
+}

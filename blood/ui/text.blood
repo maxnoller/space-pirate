@@ -1,0 +1,137 @@
+/// Text on the screen and numbers as text.
+namespace ui
+
+@derive(Copy, Eq) pub enum Align { Left, Middle, Right }
+
+/// How far lines are apart, in letter sizes.
+priv const LEADING: f32 = 1.42
+
+/// Letter size in pixels; whole numbers, so that the same text is as wide everywhere.
+fn Ui.points(u: Ui, size: f32) -> f32 { std.f32.max(std.f32.round(size * u.scale), 8.0) }
+
+pub fn Ui.width(u: Ui, text: str, size: f32) -> f32 { u.font.width(text, u.points(size)) / u.scale }
+
+/// How much bolder than the font (in letter sizes): big titles are thin.
+priv fn weight(size: f32) -> f32 { if size >= 30.0 { -0.016 } else if size >= 21.0 { -0.008 } else { -0.003 } }
+
+/// One line, vertically centred on `middle`. Returns where it ends.
+pub fn Ui.text(mut u: Ui, x: f32, middle: f32, size: f32, color: engine.Color, text: str) -> f32 {
+    let px = u.points(size)
+    let (left, base) = (snap(x * u.scale), snap(middle * u.scale + px * 0.36))
+    if u.on_picture {
+        let edge = std.f32.max(px * 0.09, 1.5)
+        u.canvas.text_behind(u.font, left, base, px, u.tint(engine.Color { r: 0.0, g: 0.008, b: 0.016, a: 0.62 * color.a }), text, edge)
+    }
+    u.canvas.letters(u.font, left, base, px, u.tint(color), text, weight(size) * px) / u.scale
+}
+
+/// The longest beginning of `text` that fits, in bytes.
+fn Ui.fitting(u: Ui, text: str, size: f32, w: f32) -> u64 {
+    let (low, high) = (0u64, text.len())
+    while low < high {
+        let mid = text.floor_char_boundary((low + high + 1) / 2)
+        if mid <= low { break }
+        if u.width(text[0..mid], size) <= w { low = mid } else { high = text.floor_char_boundary(mid - 1) }
+    }
+    low
+}
+
+/// A line inside a box, shortened with an ellipsis if it is too long.
+pub fn Ui.label(mut u: Ui, box: Rect, text: view str, size: f32, color: engine.Color, align: Align) {
+    if text.is_empty() || !u.is_seen(box) { return }
+    let w = u.width(text, size)
+    let y = box.y + box.h * 0.5
+    if w <= box.w + 0.6 {
+        let x = match align { .Left => box.x, .Middle => box.x + (box.w - w) * 0.5, .Right => box.right() - w }
+        let _ = u.text(x, y, size, color, text)
+        u.note(.Text, text, Rect.new(x, y - size * 0.5, w, size), 0, true, false)
+        return
+    }
+    let n = u.fitting(text, size, box.w - u.width("…", size))
+    let shown = text[0..n]
+    let end = u.text(box.x, y, size, color, shown)
+    let _ = u.text(end, y, size, color, "…")
+    u.note(.Text, text, Rect.new(box.x, y - size * 0.5, box.w, size), 0, true, true)
+}
+
+/// The next line of a text wrapped to `w`: where it ends and where the one after it begins.
+fn Ui.wrap(u: Ui, text: str, from: u64, size: f32, w: f32) -> (u64, u64) {
+    let px = u.points(size)
+    let most = w * u.scale
+    let at = from
+    let end = from
+    while at < text.len() {
+        let stop = at
+        while stop < text.len() && text.byte(stop) != 32 && text.byte(stop) != 10 { stop += 1 }
+        // A single word that is too long stands on a line of its own.
+        if end > from && u.font.width(text[from..stop], px) > most { return (end, at) }
+        end = stop
+        if stop >= text.len() { return (stop, stop) }
+        if text.byte(stop) == 10 { return (stop, stop + 1) }
+        at = stop + 1
+    }
+    (end, text.len())
+}
+
+/// Text over several lines; returns its height.
+pub fn Ui.paragraph(mut u: Ui, x: f32, y: f32, w: f32, text: str, size: f32, color: engine.Color) -> f32 {
+    let tall = size * LEADING
+    let at: u64 = 0
+    let line = y
+    while at < text.len() {
+        let (end, next) = u.wrap(text, at, size, w)
+        if end > at { u.label(Rect.new(x, line, w, tall), text[at..end], size, color, .Left) }
+        line += tall
+        at = next
+    }
+    line - y
+}
+
+pub fn Ui.paragraph_height(u: Ui, w: f32, text: str, size: f32) -> f32 {
+    let at: u64 = 0
+    let h = 0.0f32
+    while at < text.len() {
+        let (_, next) = u.wrap(text, at, size, w)
+        h += size * LEADING
+        at = next
+    }
+    h
+}
+
+// --- Numbers ------------------------------------------------------------------------------------------------
+
+/// 1234567 as "1,234,567".
+pub fn grouped(n: i64) -> str {
+    let digits = "${n.unsigned_abs()}"
+    let out = if n < 0 { "-" } else { "" }
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+pub fn credits(n: i64) -> str { "${grouped(n)} Cr" }
+
+/// With one digit after the point.
+pub fn tenths(x: f64) -> str {
+    let n = std.f64.round(std.f64.abs(x) * 10.0).to_i64()
+    "${if x < 0.0 && n > 0 { "-" } else { "" }}${n / 10}.${n % 10}"
+}
+
+/// How long ago, in words a player reads at a glance.
+pub fn ago(seconds: f64) -> str {
+    if seconds < 60.0 { return "just now" }
+    let minutes = (seconds / 60.0).to_i64()
+    if minutes < 60 { return "$minutes min ago" }
+    let hours = minutes / 60
+    if hours < 24 { return if hours == 1 { "1 hour ago" } else { "$hours hours ago" } }
+    let days = hours / 24
+    if days == 1 { "yesterday" } else { "$days days ago" }
+}
+
+/// Time played.
+pub fn duration(seconds: f64) -> str {
+    let minutes = (seconds / 60.0).to_i64()
+    if minutes < 60 { "$minutes min" } else { "${minutes / 60} h ${minutes % 60} min" }
+}

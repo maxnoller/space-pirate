@@ -1,0 +1,10 @@
+/// Everything the player reads and clicks: a small toolkit, the settings, the menus, the game's screens.
+Package {
+    name: "ui"
+    caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "core" }, Dep { name: "data" }, Dep { name: "sim" },
+        Dep { name: "engine", allow_ffi: true, caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "math", source: .Blood }, Dep { name: "image", source: .Blood },
+    ]
+}
