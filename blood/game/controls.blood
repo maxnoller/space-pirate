@@ -1,4 +1,4 @@
-/// What the player can do, the keys for it, and how that becomes a ship's command.
+/// What the player can do and the keys for it.
 namespace game
 
 pub const THRUST_FORWARD: u64 = 0
@@ -104,79 +104,16 @@ pub fn default_actions() -> engine.Actions {
     a
 }
 
-/// How the player likes to steer.
-@derive(Copy) pub struct Steering {
-    pub mouse_sensitivity: f32 = 1.0
-    /// -1 turns an axis around (x = turn, y = pitch).
-    pub mouse_direction: math.Vec2 = math.Vec2.new(1.0, 1.0)
-    pub pad_direction: math.Vec2 = math.Vec2.new(1.0, 1.0)
-    /// Radius of the circle the mouse steers in, as a part of the picture's height.
-    pub circle: f32 = 0.28
-    pub deadzone: f32 = 0.06
-    /// Above 1: finer near the middle.
-    pub curve: f32 = 1.5
-    pub pad_curve: f32 = 1.0
-}
+/// Radius of the circle the mouse steers in, as a part of the picture's height.
+pub const CIRCLE: f32 = 0.28
 
-/// Per second: roll keys fade in and out, because sudden rolling makes people sick.
-priv const ROLL_UP: f64 = 2.5
-priv const ROLL_DOWN: f64 = 5.0
-
-/// Turns keys, mouse and gamepad into what the ship should do.
-///
-/// The mouse is a stick: it moves a point away from the middle of the picture, and the ship turns as fast as
-/// the point is far out. The point stays where it is left.
-pub struct Pilot {
-    pub steering: Steering = Steering {}
-    /// The point within a circle of radius 1, x right, y down.
-    pub stick: math.Vec2 = math.Vec2.ZERO
-    roll: f64 = 0.0
-    /// Until the button is let go: the click that caught the mouse does not shoot.
-    pub fire_blocked: bool = false
-}
-
-/// The mouse moved: once per frame. `height` of the picture in pixels.
-pub fn Pilot.steer(mut p: Pilot, i: engine.Input, a: engine.Actions, captured: bool, height: f32) {
-    if captured && !a.held(i, FREE_LOOK) {
-        let s = p.steering
-        let k = s.mouse_sensitivity / (height * s.circle)
-        let to = math.Vec2.new(p.stick.x + i.motion.x * s.mouse_direction.x * k, p.stick.y + i.motion.y * s.mouse_direction.y * k)
-        let r = to.length()
-        p.stick = if r > 1.0 { to.scale(1.0 / r) } else { to }
-    }
-}
-
-/// The dead zone and the curve.
-priv fn Pilot.shaped(p: Pilot) -> math.Vec2 {
-    let r = p.stick.length()
-    let dead = p.steering.deadzone
-    if r <= dead { return math.Vec2.ZERO }
-    p.stick.scale(std.f32.pow((r - dead) / (1.0 - dead), p.steering.curve) / r)
-}
-
-priv fn curved(x: f32, curve: f32) -> f32 { if x < 0.0 { -std.f32.pow(-x, curve) } else { std.f32.pow(x, curve) } }
-
-/// What the ship should do in the next step of `dt` seconds.
-pub fn Pilot.command(mut p: Pilot, i: engine.Input, a: engine.Actions, captured: bool, dt: f64) -> flight.Command {
-    let wanted = a.axis(i, ROLL_LEFT, ROLL_RIGHT).to_f64()
-    let rising = p.roll == 0.0 || std.f64.abs(wanted) > std.f64.abs(p.roll) && core.sign(wanted) == core.sign(p.roll)
-    p.roll = core.move_toward(p.roll, wanted, (if rising { ROLL_UP } else { ROLL_DOWN }) * dt)
-    if !captured {
-        let r = p.stick.length()
-        p.stick = if r <= dt.to_f32() * 3.0 { math.Vec2.ZERO } else { p.stick.scale(1.0 - dt.to_f32() * 3.0 / r) }
-    }
-    if a.strength(i, FIRE) == 0.0 { p.fire_blocked = false }
-    let mouse = p.shaped()
-    let pad = math.Vec2.new(curved(a.axis(i, YAW_LEFT, YAW_RIGHT), p.steering.pad_curve) * p.steering.pad_direction.x,
-        curved(a.axis(i, PITCH_DOWN, PITCH_UP), p.steering.pad_curve) * p.steering.pad_direction.y)
-    if a.held(i, FREE_LOOK) {
-        // The sticks turn the head instead.
-        mouse = math.Vec2.ZERO
-        pad = math.Vec2.ZERO
-    }
-    flight.Command {
-        translation: math.Vec3.new(a.axis(i, STRAFE_LEFT, STRAFE_RIGHT), a.axis(i, THRUST_DOWN, THRUST_UP), a.axis(i, THRUST_BACK, THRUST_FORWARD)),
-        rotation: math.Vec3.new(std.f32.clamp(-mouse.y + pad.y, -1.0, 1.0), std.f32.clamp(mouse.x + pad.x, -1.0, 1.0), p.roll.to_f32()),
-        boost: a.held(i, BOOST),
+/// What is held down now. `captured`: the mouse belongs to the game.
+pub fn held_keys(i: engine.Input, a: engine.Actions, captured: bool) -> session.Held {
+    session.Held {
+        translation: math.Vec3.new(a.axis(i, STRAFE_LEFT, STRAFE_RIGHT), a.axis(i, THRUST_DOWN, THRUST_UP), a.axis(i, THRUST_BACK, THRUST_FORWARD))
+        roll: a.axis(i, ROLL_LEFT, ROLL_RIGHT).to_f64()
+        pad: math.Vec2.new(a.axis(i, YAW_LEFT, YAW_RIGHT), a.axis(i, PITCH_DOWN, PITCH_UP))
+        boost: a.held(i, BOOST), fire: a.held(i, FIRE), fire_cannon: a.held(i, FIRE_SECONDARY)
+        looks_around: a.held(i, FREE_LOOK), has_mouse: captured
     }
 }

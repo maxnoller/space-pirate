@@ -49,7 +49,7 @@ priv fn Hud.gauge(h: Hud, mut c: engine.Canvas, x: f32, top: f32, from: f32, to:
     c.box(x + 2.0 * ui, top + height * (1.0 - std.f32.max(from, to)), 6.0 * ui, height * std.f32.abs(to - from), color, 0.0)
 }
 
-pub fn Hud.draw(mut h: Hud, mut c: engine.Canvas, r: engine.Renderer, ship: flight.Ship, now: flight.View, pilot: Pilot, camera: CameraRig, looking: bool, captured: bool, dt: f32) {
+pub fn Hud.draw(mut h: Hud, mut c: engine.Canvas, r: engine.Renderer, ship: flight.Ship, now: flight.View, pilot: session.Controls, camera: CameraRig, looking: bool, captured: bool, dt: f32) {
     let (w, height) = (r.width().to_f32(), r.height().to_f32())
     h.ui = height / 1080.0
     h.size = math.Vec2.new(w, height)
@@ -97,8 +97,8 @@ pub fn Hud.draw(mut h: Hud, mut c: engine.Canvas, r: engine.Renderer, ship: flig
 
     // The circle the mouse steers in.
     let line = std.f32.max(1.2 * ui, 1.0)
-    let radius = pilot.steering.circle * height
-    let dead = pilot.steering.deadzone
+    let radius = CIRCLE * height
+    let dead = pilot.deadzone.to_f32()
     ring(mut c, middle, radius, line, HUD_FAINT)
     ring(mut c, middle, radius * dead, line, HUD_DIM)
     let far = pilot.stick.length()

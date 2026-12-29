@@ -19,58 +19,13 @@ test "action numbers match the names saved settings use" {
     }
 }
 
-test "keys become a ship's command" {
+test "keys and buttons are held for the ship" {
     let a = default_actions()
-    let i = holding([.Key(26), .Key(7), .Key(224), .Key(225)])
-    let p = Pilot {}
-    let c = p.command(i, a, true, engine.STEP)
-    assert c.translation == math.Vec3.new(1.0, -1.0, 1.0)
-    assert c.boost
-    assert c.rotation == math.Vec3.ZERO
-}
-
-test "the mouse is a stick with a dead zone that stays where it is left" {
-    let a = default_actions()
-    let p = Pilot {}
-    let i = engine.Input {}
-    // 0.05 of the circle: inside the dead zone.
-    i.feed(.Motion { x: 0.05 * 0.28 * 1000.0, y: 0.0 })
-    p.steer(i, a, true, 1000.0)
-    assert p.command(i, a, true, engine.STEP).rotation == math.Vec3.ZERO
-    i.next_frame()
-    i.feed(.Motion { x: 5000.0, y: 0.0 })
-    p.steer(i, a, true, 1000.0)
-    i.next_frame()
-    let c = p.command(i, a, true, engine.STEP)
-    assert std.f32.abs(c.rotation.y - 1.0) < 1.0e-5
-    // Mouse down: nose down.
-    i.feed(.Motion { x: 0.0, y: 5000.0 })
-    p.steer(i, a, true, 1000.0)
-    assert p.command(i, a, true, engine.STEP).rotation.x < -0.5
-    // Free: it glides back to the middle.
-    for _ in 0..30 { let _ = p.command(i, a, false, engine.STEP) }
-    assert p.stick == math.Vec2.ZERO
-}
-
-test "free look keeps the ship on its way" {
-    let a = default_actions()
-    let p = Pilot { stick: math.Vec2.new(0.8, 0.0) }
-    let i = holding([.Key(6)])
-    i.feed(.Motion { x: 300.0, y: 0.0 })
-    p.steer(i, a, true, 1000.0)
-    assert p.stick == math.Vec2.new(0.8, 0.0)
-    assert p.command(i, a, true, engine.STEP).rotation == math.Vec3.ZERO
-}
-
-test "rolling fades in and out" {
-    let a = default_actions()
-    let p = Pilot {}
-    let i = holding([.Key(8)])
-    let first = p.command(i, a, true, 0.1).rotation.z
-    assert std.f32.abs(first - 0.25) < 1.0e-5
-    for _ in 0..10 { let _ = p.command(i, a, true, 0.1) }
-    let i = engine.Input {}
-    assert std.f32.abs(p.command(i, a, true, 0.1).rotation.z - 0.5) < 1.0e-5
+    let h = held_keys(holding([.Key(26), .Key(7), .Key(224), .Key(225), .Key(8), .Mouse(engine.MOUSE_LEFT)]), a, true)
+    assert h.translation == math.Vec3.new(1.0, -1.0, 1.0)
+    assert h.boost && h.fire && !h.fire_cannon && !h.looks_around && h.has_mouse
+    assert h.roll == 1.0
+    assert held_keys(holding([.Key(6)]), a, false).looks_around
 }
 
 test "the chase camera sits behind and above the ship and sees it" {
@@ -123,13 +78,58 @@ test "engines light up with thrust, kick on boost and calm down" {
     assert std.f32.abs(e.output - 0.06) < 0.01 && e.ignition < 0.001
 }
 
+priv fn started() -> Flight needs { std.sys.Fs } fails { std.sys.IoError, shapes.Malformed } { Flight.new(new_galaxy(), std.sys.Fs.read("parity/data/shapes.bin")?)? }
+
 test "the demo's flight is the same however fast pictures come" {
-    let a = Flight.new()
-    let b = Flight.new()
-    let (i, keys) = (engine.Input {}, default_actions())
-    for _ in 0..60 { a.step(i, mut keys, false, 1.0 / 30.0, .Some(demo_command(0.0))) }
-    for _ in 0..240 { b.step(i, mut keys, false, 1.0 / 120.0, .Some(demo_command(0.0))) }
-    assert a.steps.count == b.steps.count
-    assert a.ship.position == b.ship.position
-    assert a.ship.position.z < -10.0
+    provide { std.sys.Host } {
+        let a = started()?
+        let b = started()?
+        let (i, keys) = (engine.Input {}, default_actions())
+        for _ in 0..60 { a.step(i, mut keys, false, 1.0 / 30.0, .Some(demo_hands(0.0))) }
+        for _ in 0..240 { b.step(i, mut keys, false, 1.0 / 120.0, .Some(demo_hands(0.0))) }
+        assert a.steps.count == b.steps.count
+        let own = a.session.world.find(a.session.player.ship) ?? 0
+        assert a.session.world.crafts[own].ship.position == b.session.world.crafts[own].ship.position
+        assert a.session.world.crafts[own].ship.speed() > 20.0
+    }
+}
+
+test "the Marlin has nozzles that push the way it wants to go" {
+    provide { std.sys.Host } {
+        let f = started()?
+        let jets = f.jets[data.ShipClass.Marlin.tag()]
+        assert jets.len() > 8
+        let open = 0u32
+        for j in jets {
+            assert std.f32.abs(j.way.length() - 1.0) < 1.0e-3
+            // To the right: only gas that leaves to the left helps.
+            if jet_level(j, math.Vec3.new(14.0, 0.0, 0.0), math.Vec3.ZERO) > 0.1 { assert j.way.x < 0.0; open = open + 1 }
+            assert jet_level(j, math.Vec3.ZERO, math.Vec3.ZERO) == 0.0
+        }
+        assert open > 0
+    }
+}
+
+test "a directed picture glides in and cuts back" {
+    let c = CameraRig { glide: 1.0 }
+    let ship = still(math.DVec3.ZERO, math.Quat.IDENTITY)
+    let own = c.update(ship, 0.0).position
+    let to = math.DVec3.new(100.0, 0.0, 0.0)
+    c.directed = .Some(Shot { position: to, rotation: math.Quat.IDENTITY })
+    let half = c.update(ship, 0.5).position
+    assert half.sub(own.add(to.sub(own).scale(0.5))).length() < 1.0
+    assert c.update(ship, 0.6).position.sub(to).length() < 1.0e-3
+    c.directed = .None
+    c.glide = 0.0
+    assert c.update(ship, 0.01).position.sub(own).length() < 0.5
+}
+
+test "sparks and flashes burn out" {
+    let e = Effects.new()
+    e.explosion(math.Vec3.ZERO, math.Vec3.ZERO, 1.0)
+    assert e.sparks.len() == 70 && e.flares.len() == 8
+    for _ in 0..20 { e.explosion(math.Vec3.ZERO, math.Vec3.ZERO, 1.0) }
+    assert e.sparks.len() <= MOST_SPARKS && e.flares.len() <= MOST_FLARES
+    for _ in 0..40 { e.burn(math.Vec3.ZERO, math.Vec3.Y, 1.0) }
+    assert e.burns.len() == MOST_BURNS
 }

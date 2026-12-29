@@ -60,7 +60,17 @@ pub struct CameraRig {
     shake: f32 = 0.0
     travel: f32 = 0.0
     started: bool = false
+    /// Somebody else directs the picture, from this place: at the dock, and after the ship is lost.
+    pub directed: Option<Shot> = .None
+    /// Seconds to glide there and back; 0 cuts.
+    pub glide: f32 = 0.0
+    /// Where the last picture was taken from.
+    pub last: Shot = Shot { position: math.DVec3.ZERO, rotation: math.Quat.IDENTITY }
+    shot: Shot = Shot { position: math.DVec3.ZERO, rotation: math.Quat.IDENTITY }
+    part: f32 = 0.0
 }
+
+@derive(Copy) pub struct Shot { pub position: math.DVec3, pub rotation: math.Quat }
 
 pub fn CameraRig.toggle(mut c: CameraRig) { c.mode = if c.mode == .Chase { .Cockpit } else { .Chase } }
 
@@ -113,7 +123,16 @@ pub fn CameraRig.update(mut c: CameraRig, ship: Followed, dt: f32) -> engine.Cam
     // Slowly and only a little: fast changes make people sick.
     c.travel = toward(c.travel, if ship.travelling { 1.0 } else { 0.0 }, dt * 0.6)
     let fov = mix(c.cockpit_fov + fast * 3.2, c.chase_fov + fast * 8.0, s) + smooth(c.travel) * 5.0
-    engine.Camera { position: ship.position.add(math.DVec3.from_f32(at)), rotation: rotation.normalize_or_identity(), fov: fov * DEGREE, near: mix(0.03, 0.25, s) }
+    let position = ship.position.add(math.DVec3.from_f32(at))
+    if c.directed is .Some(shot) { c.shot = shot }
+    c.part = toward(c.part, if c.directed is .Some(_) { 1.0 } else { 0.0 }, if c.glide > 0.0 { dt / c.glide } else { 1.0 })
+    let k = smooth(c.part)
+    if k > 0.0 {
+        position = position.add(c.shot.position.sub(position).scale(k.to_f64()))
+        rotation = rotation.slerp(c.shot.rotation, k)
+    }
+    c.last = Shot { position, rotation }
+    engine.Camera { position, rotation: rotation.normalize_or_identity(), fov: fov * DEGREE, near: mix(0.03, 0.25, s) }
 }
 
 /// Place relative to the ship, in the world's directions, and rotation.
