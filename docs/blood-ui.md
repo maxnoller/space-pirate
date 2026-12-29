@@ -120,7 +120,10 @@ has the old value.
 `--set display/fov_chase=80` changes a setting for one run: `Settings.lend` remembers what the file has, and `to_text` writes that.
 
 Left out from the Godot version, because the engine has nothing like it: upscaler, sharpness, smoothing after the picture, sky
-reflections, adaptive vsync, output device.
+reflections, adaptive vsync.
+
+The **output device** is kept by its name, in the file as in `Settings.outputs`, a list of all names ever heard of; the setting's value is the place
+in it. So a headset that is not plugged in stays chosen, and the list says "not connected".
 
 ## Tests and pictures
 

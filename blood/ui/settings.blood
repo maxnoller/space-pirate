@@ -2,19 +2,20 @@
 /// from it, and `Settings.changed` tells the owner what to apply.
 namespace ui
 
-/// Values are kept as numbers: a switch is 0 or 1, a choice the place of its option, a size width * 10000 + height.
+/// Values are kept as numbers: a switch is 0 or 1, a choice the place of its option, a size width * 10000 + height,
+/// a device for sound its place in `Settings.outputs`.
 @derive(Copy, Eq, Show, std.EnumTag)
 pub enum Setting {
     WindowMode, Monitor, WindowSize, Sync, FrameLimit, RenderScale, Brightness, FovCockpit, FovChase
     Preset, Smoothing, Filtering, Shadows, Glow, ModelDetail, AsteroidDistance, Dust
-    Master, Music, Effects, Engines, Interface, Voice, MuteUnfocused
+    Master, Music, Effects, Engines, Interface, Voice, Output, MuteUnfocused
     MouseSensitivity, SteeringCircle, MouseDeadzone, MouseCurve, MouseInvertPitch, MouseInvertYaw, LookSensitivity
     PadSteerDeadzone, PadMoveDeadzone, PadCurve, PadInvertPitch, PadInvertYaw, Vibration
     AimAssist, FlightAssist, StartCamera, HeadMotion, CameraShake, SpeedEffect, HudScale, HudOpacity, Units, Autosave, Difficulty
     UiScale, ColorVision, Subtitles, ReducedFlashing, ReducedMotion, BoostMode, FreeLookMode
 }
 
-const COUNT: u64 = 55
+const COUNT: u64 = 56
 
 @derive(Copy, Eq, Show, std.EnumTag)
 pub enum SettingPage { Display, Graphics, Audio, Controls, Bindings, Gameplay, Accessibility }
@@ -36,7 +37,7 @@ fn SettingPage.code(p: SettingPage) -> str {
     }
 }
 
-@derive(Copy, Eq) pub enum Kind { Switch, Range, Choice, Monitor, Size }
+@derive(Copy, Eq) pub enum Kind { Switch, Range, Choice, Monitor, Size, Output }
 @derive(Copy, Eq) pub enum Unit { Percent, Degrees, Tenths }
 
 /// An option: its name in the file and on the screen.
@@ -74,7 +75,7 @@ priv const STEPS: [Pick; 8] = [Pick { code: "low", label: "Low" }, Pick { code: 
 priv const HOLD: [Pick; 8] = [Pick { code: "hold", label: "Hold" }, Pick { code: "toggle", label: "Press to toggle" }, NONE, NONE, NONE, NONE, NONE, NONE]
 
 /// In the order of `Setting`.
-pub const DEFS: [Def; 55] = [
+pub const DEFS: [Def; 56] = [
     Def { setting: .WindowMode, page: .Display, section: "Window", code: "window_mode", label: "Window mode", kind: .Choice, usual: 0.0,
         picks: [Pick { code: "windowed", label: "Windowed" }, Pick { code: "borderless", label: "Borderless" }, Pick { code: "exclusive", label: "Exclusive fullscreen" }, NONE, NONE, NONE, NONE, NONE],
         help: "Borderless covers the screen and switches quickly to other programs. Exclusive fullscreen can lower input delay." },
@@ -127,6 +128,8 @@ pub const DEFS: [Def; 55] = [
     Def { setting: .Engines, page: .Audio, section: "Volume", code: "engine", label: "Engines", help: "The hum of running engines." },
     Def { setting: .Interface, page: .Audio, section: "Volume", code: "interface", label: "Interface", usual: 70.0, help: "Clicks and signals of menus and instruments." },
     Def { setting: .Voice, page: .Audio, section: "Volume", code: "voice", label: "Voice", hidden: true, help: "Radio messages." },
+    Def { setting: .Output, page: .Audio, section: "Output", code: "device", label: "Output device", kind: .Output, usual: -1.0,
+        help: "Default follows the system. A device that is unplugged gives way to Default until it is back." },
     Def { setting: .MuteUnfocused, page: .Audio, section: "Output", code: "mute_unfocused", label: "Mute in the background", kind: .Switch, usual: 0.0,
         help: "Silences the game while another window is active." },
 
@@ -222,7 +225,11 @@ pub struct Settings {
     trial: Vec<(Setting, f64)> = []
     /// What the file keeps for settings that the command line has changed.
     lent: Vec<(Setting, f64)> = []
+    /// Every device for sound that was ever heard of, also those that only the file knows.
+    outputs: Vec<Output> = []
 }
+
+struct Output { name: str, here: bool }
 
 pub fn Settings.new() -> Settings { Settings { values: [d.usual for d in DEFS] } }
 
@@ -244,6 +251,7 @@ pub fn Setting.fitting(k: Setting, value: f64) -> f64 {
         .Choice => if value >= 0.0 && value < d.count().to_f64() { std.f64.floor(value) } else { d.usual }
         // It may be unplugged right now; applying falls back without forgetting it.
         .Monitor => std.f64.clamp(std.f64.floor(value), -1.0, 15.0)
+        .Output => std.f64.max(std.f64.floor(value), -1.0)
         .Size => {
             let (w, h) = size_of(value)
             if w >= 640 && h >= 360 && w <= 16384 && h <= 9999 { std.f64.floor(value) } else { d.usual }
@@ -301,7 +309,7 @@ pub fn Settings.lend(mut s: Settings, wish: str) -> bool {
     let (name, text) = (wish[0..at].trim(), wish[at + 1..wish.len()].trim())
     for d in DEFS {
         if name != "${d.page.code()}/${d.code}" { continue }
-        let .Some(value) = d.setting.meant(text) else { return false }
+        let .Some(value) = s.meant(d.setting, text) else { return false }
         let (before, was_dirty, lent) = (s.values.clone(), s.dirty, s.lent.clone())
         s.set(d.setting, value)
         s.dirty = was_dirty
@@ -331,7 +339,7 @@ pub fn Settings.revert(mut s: Settings) {
 
 // --- For people ----------------------------------------------------------------------------------------------
 
-pub fn Setting.text(k: Setting, value: f64, machine: Machine) -> str {
+pub fn Settings.text(s: Settings, k: Setting, value: f64, machine: Machine) -> str {
     let d = DEFS[k.tag()]
     match d.kind {
         .Switch => if value != 0.0 { "On" } else { "Off" }
@@ -342,6 +350,7 @@ pub fn Setting.text(k: Setting, value: f64, machine: Machine) -> str {
             if value < 0.0 { "Automatic" } else if i < machine.monitors.len() { let m = machine.monitors[i]; "${i + 1}: ${m.width} x ${m.height}" } else { "${i + 1}: not connected" }
         }
         .Size => { let (w, h) = size_of(value); "$w x $h" }
+        .Output => match s.output_at(value) { .None => "Default", .Some(o) => if o.here { o.name.clone() } else { "${o.name} (not connected)" } }
     }
 }
 
@@ -361,6 +370,14 @@ pub fn Settings.choices(s: Settings, k: Setting, machine: Machine) -> Vec<f64> {
             if !out.contains(now) { out.push(now) }
             out
         }
+        .Output => {
+            let there: Vec<(str, f64)> = []
+            for i in 0..s.outputs.len() { if s.outputs[i].here || s.get(k) == i.to_f64() { there.push((s.outputs[i].name.lower(), i.to_f64())) } }
+            there.sort_by_key(|o: (str, f64)| -> str { o.0.clone() })
+            let out = [-1.0]
+            for o in there { out.push(o.1) }
+            out
+        }
         _ => [i.to_f64() for i in 0..d.count()]
     }
 }
@@ -368,6 +385,7 @@ pub fn Settings.choices(s: Settings, k: Setting, machine: Machine) -> Vec<f64> {
 /// Why it has no effect at the moment, or nothing.
 pub fn Settings.idle_reason(s: Settings, k: Setting) -> str {
     match k {
+        .Output => if s.output_at(s.get(k)) is .Some(o) { if o.here { "" } else { "Not connected. Default plays until it is back." } } else { "" }
         .WindowSize => if s.pick(.WindowMode) == 1 { "Borderless uses the resolution of the monitor." } else { "" }
         .HeadMotion | .CameraShake | .SpeedEffect => if s.on(.ReducedMotion) { "Switched off by Reduce motion on the Accessibility page." } else { "" }
         _ => ""
@@ -410,6 +428,24 @@ pub fn Settings.flash(s: Settings) -> f32 { if s.on(.ReducedFlashing) { 0.25 } e
 
 /// Which way a stick turns the ship.
 pub fn Settings.direction(s: Settings, yaw: Setting, pitch: Setting) -> math.Vec2 { math.Vec2.new(if s.on(yaw) { -1.0 } else { 1.0 }, if s.on(pitch) { -1.0 } else { 1.0 }) }
+
+fn Settings.output_at(s: Settings, value: f64) -> Option<Output> { if value >= 0.0 && value < s.outputs.len().to_f64() { .Some(s.outputs[value.to_u64()].clone()) } else { .None } }
+
+/// The value that stands for this device.
+fn Settings.output_named(mut s: Settings, name: str) -> f64 {
+    for i in 0..s.outputs.len() { if s.outputs[i].name == name { return i.to_f64() } }
+    s.outputs.push(Output { name: name.clone(), here: false })
+    (s.outputs.len() - 1).to_f64()
+}
+
+/// These devices for sound are there now. The chosen one stays chosen even if it is not among them.
+pub fn Settings.outputs_are(mut s: Settings, names: Vec<str>) {
+    for i in 0..s.outputs.len() { s.outputs[i].here = names.contains(s.outputs[i].name) }
+    for name in names { let at = s.output_named(name).to_u64(); s.outputs[at].here = true }
+}
+
+/// The name of the chosen device, or nothing for the system's choice.
+pub fn Settings.output(s: Settings) -> str { if s.output_at(s.get(.Output)) is .Some(o) { o.name.clone() } else { "" } }
 
 /// `focused`: the player is at this window and not at another one.
 pub fn Settings.set_volumes(s: Settings, mut sounds: engine.Sounds, focused: bool) {

@@ -9,6 +9,7 @@ priv fn other(k: Setting) -> f64 {
         .Choice => if d.usual == 0.0 { 1.0 } else { 0.0 }
         .Monitor => 1.0
         .Size => 12800720.0
+        .Output => 0.0
     }
 }
 
@@ -33,6 +34,7 @@ test "changed settings survive the file, and the file names nothing else" {
     let a = some_actions()
     let s = Settings.new()
     assert !s.to_text(a).contains("[")
+    s.outputs_are(["Headset \"Nova\", left"])
     for d in DEFS { if d.setting != .Preset { s.set(d.setting, other(d.setting)) } }
     let text = s.to_text(a)
     assert text.contains("version = 1")
@@ -40,7 +42,30 @@ test "changed settings survive the file, and the file names nothing else" {
     assert back.read_text(mut a, text) == 0
     let lost = [d.code.clone() for d in DEFS if back.get(d.setting) != s.get(d.setting)]
     assert std.text.join(lost, ", ") == ""
-    assert back.get(.Preset) == 3.0
+    assert back.get(.Preset) == 3.0 && back.output() == "Headset \"Nova\", left"
+}
+
+/// The outputs a player can choose from, as the list shows them.
+priv fn offered(s: Settings) -> Vec<str> { [s.text(.Output, v, Machine {}) for v in s.choices(.Output, Machine {})] }
+
+test "the output device is known by its name, also while it is not there" {
+    let (a, m) = (some_actions(), Machine {})
+    let s = Settings.new()
+    assert s.output() == "" && s.choices(.Output, m) == [-1.0]
+    let text = "[audio]\ndevice = \"Headset\"\n"
+    assert s.read_text(mut a, text) == 0 && s.output() == "Headset"
+    // Not plugged in yet: the list keeps it, so that nobody loses it by looking.
+    assert offered(s) == ["Default", "Headset (not connected)"] && s.idle_reason(.Output) != ""
+    s.outputs_are(["Speakers", "Headset"])
+    assert offered(s) == ["Default", "Headset", "Speakers"] && s.idle_reason(.Output) == "" && s.output() == "Headset"
+    s.outputs_are(["Speakers"])
+    assert offered(s) == ["Default", "Headset (not connected)", "Speakers"] && s.output() == "Headset" && s.to_text(a).contains("device = \"Headset\"")
+    s.outputs_are(["Speakers", "Beamer", "Headset"])
+    assert offered(s) == ["Default", "Beamer", "Headset", "Speakers"] && s.output() == "Headset"
+    s.reset(.Output)
+    s.outputs_are(["Speakers"])
+    assert offered(s) == ["Default", "Speakers"] && s.output() == "" && !s.to_text(a).contains("device")
+    assert s.lend("audio/device=Speakers") && s.output() == "Speakers" && s.lend("audio/device=Default") && s.output() == ""
 }
 
 test "unknown and broken entries leave the defaults" {

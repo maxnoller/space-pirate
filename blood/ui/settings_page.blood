@@ -100,7 +100,7 @@ priv fn Menus.setting_row(mut m: Menus, k: Setting, row: Rect) {
     let usual = m.settings.is_usual(k)
     let was = m.settings.get(k)
     let value = was
-    if !usual && m.u.icon_button(nth(one, 3), reset.centered(28.0, 28.0), .Reset, "Back to ${k.text(d.usual, m.machine)}") { value = d.usual }
+    if !usual && m.u.icon_button(nth(one, 3), reset.centered(28.0, 28.0), .Reset, "Back to ${m.settings.text(k, d.usual, m.machine)}") { value = d.usual }
     if chosen && !usual && m.u.take(.Clear) { value = d.usual; m.u.play(.Tick) }
 
     let count = d.count()
@@ -110,12 +110,12 @@ priv fn Menus.setting_row(mut m: Menus, k: Setting, row: Rect) {
             let line = box
             let number = line.cut_right(62.0, 8.0)
             let _ = m.u.slider(one, line, mut value, d.low, d.high, d.step, d.usual, d.label, true)
-            m.u.label(number, k.text(value, m.machine), BODY, if idle { TEXT_DIM } else { ACCENT }, .Right)
+            m.u.label(number, m.settings.text(k, value, m.machine), BODY, if idle { TEXT_DIM } else { ACCENT }, .Right)
         }
         .Choice => { let i = value.to_u64(); let _ = m.u.stepper(one, box, d.picks[i].label, mut i, count, d.label, true); value = m.beyond_custom(k, i, was) }
-        .Monitor | .Size => {
+        .Monitor | .Size | .Output => {
             let values = m.settings.choices(k, m.machine)
-            let names = [k.text(v, m.machine) for v in values]
+            let names = [m.settings.text(k, v, m.machine) for v in values]
             let i = values.find_index(|v: f64| -> bool { v == was }) ?? 0
             if m.u.dropdown(one, box, names, mut i, d.label, true) { value = values[i] }
         }
@@ -162,5 +162,5 @@ priv fn Menus.info_card(mut m: Menus, column: Rect) {
         m.u.gauge(Rect.new(x, y + 28.0, w, 30.0), d.cost.to_f32() / 3.0, 3, 6)
         y += 88.0
     }
-    m.u.label(Rect.new(x, y, w, 24.0), "Default: ${k.text(d.usual, m.machine)}", SMALL, TEXT_DIM, .Left)
+    m.u.label(Rect.new(x, y, w, 24.0), "Default: ${m.settings.text(k, d.usual, m.machine)}", SMALL, TEXT_DIM, .Left)
 }

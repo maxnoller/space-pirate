@@ -39,6 +39,8 @@ test "every page fits every window at every interface scale" {
     provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
         let m = ui.Menus.new(font, default_actions(), "/home/me/space")
         m.machine.monitors = [engine.Monitor { name: "Main", width: 3440, height: 1440 }]
+        m.settings.outputs_are(["Built-in Audio Digital Stereo (HDMI 2)", "Family 17h/19h HD Audio Controller Analogue Stereo"])
+        m.settings.set(.Output, 1.0)
         m.u.watch = true
         // Long names and large numbers.
         let g = ui.Begin { seed: 42, credits: 123_456_789, difficulty: .Normal, pilot: "Maximiliane Oberschneider-W" }.galaxy()

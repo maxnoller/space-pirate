@@ -11,7 +11,7 @@ namespace ui
 priv const VERSION: u64 = 1
 priv const FILE: str = "settings.toml"
 
-fn Setting.written(k: Setting, value: f64) -> str {
+fn Settings.written(s: Settings, k: Setting, value: f64) -> str {
     let d = DEFS[k.tag()]
     match d.kind {
         .Switch => if value != 0.0 { "true" } else { "false" }
@@ -19,15 +19,17 @@ fn Setting.written(k: Setting, value: f64) -> str {
         .Choice => "\"${d.picks[value.to_u64()].code}\""
         .Monitor => "${value.to_i64() + 1}"
         .Size => { let (w, h) = size_of(value); "\"${w}x${h}\"" }
+        .Output => if s.output_at(value) is .Some(o) { "\"${o.name}\"" } else { "\"Default\"" }
     }
 }
 
 /// The value a line of the file means, if it means one.
-fn Setting.meant(k: Setting, text: str) -> Option<f64> {
+fn Settings.meant(mut s: Settings, k: Setting, text: str) -> Option<f64> {
     let d = DEFS[k.tag()]
     match d.kind {
         .Switch => if text == "true" { .Some(1.0) } else if text == "false" { .Some(0.0) } else { .None }
         .Range => number(text)
+        .Output => { let name = unquoted(text); if name == "" { .None } else if name == "Default" { .Some(-1.0) } else { .Some(s.output_named(name)) } }
         .Monitor => if number(text) is .Some(n) { .Some(n - 1.0) } else { .None }
         .Choice => {
             let code = unquoted(text)
@@ -63,7 +65,7 @@ pub fn Settings.to_text(s: Settings, a: engine.Actions) -> str {
             let v = s.get(d.setting)
             for (k, old) in s.lent { if k == d.setting { v = old } }
             for (k, old) in s.trial { if k == d.setting { v = old } }
-            if v != d.usual { lines.push("${d.code} = ${d.setting.written(v)}\n") }
+            if v != d.usual { lines.push("${d.code} = ${s.written(d.setting, v)}\n") }
         }
         if page == .Bindings {
             for action in a.list {
@@ -100,7 +102,7 @@ pub fn Settings.read_text(mut s: Settings, mut a: engine.Actions, text: str) -> 
         let understood = false
         for d in DEFS {
             if d.page != p || d.code != name { continue }
-            if d.setting.meant(value) is .Some(v) { s.values[d.setting.tag()] = d.setting.fitting(v); understood = true }
+            if s.meant(d.setting, value) is .Some(v) { s.values[d.setting.tag()] = d.setting.fitting(v); understood = true }
         }
         if !understood { bad += 1 }
     }
