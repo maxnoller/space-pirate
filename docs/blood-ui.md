@@ -1,7 +1,6 @@
 # The interface
 
-Package `blood/ui`: a toolkit, the settings, the saved games and the menus. The game screens (map, station, company ...)
-will come on top. The flight instruments are not part of it; they are in `game/hud.blood`.
+Package `blood/ui`: a toolkit, the settings, the saved games, the menus, and the pages of the running game. The flight instruments are not part of it; they are in `game/hud.blood`.
 
 ## How it works
 
@@ -33,6 +32,10 @@ scrolled, the open list, the dragged slider.
 | `settings_page`, `bindings_page` | their pages; both are built from `DEFS` and from the actions |
 | `saves`, `save_page` | files with a first line for the list, a picture beside them; the page to load and save |
 | `menus`, `front_pages`, `pause_page` | the stack of pages, questions, saving; main menu, new game, credits; pause, controls, loading |
+| `screens` | the pages of the game: which one is open, the bar at the top, news, questions |
+| `station_page`, `market`, `yard`, `missions_page` | a station with its parts: market; shipyard, ships in the dock, pilots; missions |
+| `trade` | what sells where: offers for a ware, loads worth taking along |
+| `words`, `chart` | orders, places, standings in words; graphs and bars |
 
 ## What the owner of the menus does
 
@@ -44,6 +47,26 @@ scrolled, the open list, the dragged slider.
 - it sends `menus.outbox` to a thread that calls `Parcel.deliver`, and hands the receipts to `delivered`. Packing a game takes 1 to 2 ms, but
   writing waits for the disk: 10 to 600 ms on the test server. Before a menu opens or a game is loaded it waits for what is
   underway.
+
+## The pages of the game
+
+`Screens` is a sibling of `Menus` and borrows its `Ui`, settings and actions: `screens.frame(mut menus, mut session, ...)`. The galaxy goes
+on while a page is open; `session.step(.None, dt)` says that nobody has the controls. A page reads the galaxy in every picture and
+changes it only through its functions. What is refused is shown at the bottom in the simulation's words.
+
+- **One place at a time.** Where a button leads to another page, to the ship or out of the station, it leaves a `Go`, which is followed
+  when the picture is complete. So no page draws in a state that another widget has just changed.
+- **Tables** ask for their rows only once or twice a second (`wants_rows`) and format only what is visible.
+- **Searches** through the galaxy run every two seconds (`quotes_around`, `loads_from`) or ten (`loads_nearby`), not with every picture.
+- **Focus** has a number for each page (`page_number`), so that a page is found again as it was left.
+- `tell(text, good)` puts a line at the bottom of the page. Warnings are not pushed aside by other news for a few seconds.
+- With a gamepad LB and RB change the page, LT and RT its tabs. With keys the letters of the actions change and close pages,
+  Page Up and Page Down go through the tabs.
+
+The owner opens the station when `News.Docked` comes (or tells it, if another page is open), hides the instruments, and hands the controls back when
+`is_open` ends.
+
+A frame costs 30 to 140 us with 89 stations and 420 ships at 1920x1080, a frame with a search up to 0.6 ms.
 
 ## Settings
 

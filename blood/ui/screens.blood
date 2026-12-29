@@ -1,0 +1,301 @@
+/// The pages of the running game: map, station, company, missions, encyclopedia. The galaxy goes on while one is open;
+/// only the mouse and the keys belong to the page.
+///
+/// The owner calls `frame` while `is_open`, on top of its own picture. Pages read the galaxy as it is in that moment, and
+/// change it only through its functions; where a page leads to another one, or to the ship, it leaves a `Go` that is
+/// followed once the picture is complete.
+namespace ui
+
+@derive(Copy, Eq, Show, std.EnumTag) pub enum Tab { Map, Station, Company, Missions, Encyclopedia }
+
+struct TabInfo { tab: Tab, name: str, action: str, tip: str }
+
+const TABS: [TabInfo; 2] = [
+    TabInfo { tab: .Station, name: "Station", action: "", tip: "Trade, ships and services at a station" },
+    TabInfo { tab: .Missions, name: "Missions", action: "open_missions", tip: "Offers and active missions" },
+]
+
+/// Where a button leads.
+@derive(Copy) enum Go {
+    Close
+    Undock
+    To(Tab)
+    Station { station: u64, part: Part }
+    /// The ship's destination; the autopilot is a decision for later.
+    Course(u64)
+    /// To what a mission is about.
+    Pursue(u32)
+}
+
+/// What a page asks before it does something that cannot be undone.
+@derive(Copy) enum Sure { SellShip(u32), Abandon(u32) }
+
+struct Doubt { what: Sure, dialog: Dialog }
+
+/// The line at the bottom about what just happened.
+struct Said { text: str = "", good: bool = true, left: f32 = 0.0 }
+
+pub struct Screens {
+    open: Option<Tab> = .None
+    /// The station on the station's page, and which part of it.
+    pub station: u64 = 0
+    part: Part = .Market
+    said: Said = Said {}
+    go: Option<Go> = .None
+    doubt: Option<Doubt> = .None
+    /// Seconds since the page opened.
+    shown: f32 = 0.0
+    /// The company's ships docked at the station, the player's own first; looked up twice a second.
+    here: Vec<u32> = []
+    checked: f32 = 0.0
+    /// The player's ship is docked at the station.
+    docked: bool = false
+    /// The station the ship is told to fly to.
+    course: Option<u64> = .None
+    market: Market = Market.new()
+    yard: Yard = Yard.new()
+    hangar: Hangar = Hangar.new()
+    pilots: Pilots = Pilots.new()
+    board: Board = Board.new()
+    /// Which missions the page of missions shows.
+    lists: u64 = 0
+}
+
+pub fn Screens.is_open(c: Screens) -> bool { c.open.is_some() }
+pub fn Screens.tab(c: Screens) -> Option<Tab> { c.open }
+
+/// Closes the page. The owner gives the controls back to the player.
+pub fn Screens.close(mut c: Screens) { c.open = .None; c.doubt = .None; c.go = .None }
+
+/// Another game runs.
+pub fn Screens.forget(mut c: Screens) { c = Screens {} }
+
+/// The station's page: a look from afar, or everything if the player is docked there.
+pub fn Screens.open_station(mut c: Screens, mut m: Menus, station: u64) { c.follow(mut m.u, .Station { station, part: .Market }) }
+
+pub fn Screens.open_tab(mut c: Screens, mut m: Menus, tab: Tab) { c.follow(mut m.u, .To(tab)) }
+
+/// Something the player should read, whatever page is open. `good`: no reason to worry.
+pub fn Screens.tell(mut c: Screens, text: view str, good: bool) {
+    // Bad news of a moment ago are not pushed aside by good ones.
+    if good && !c.said.good && c.said.left > 5.0 { return }
+    c.said = Said { text: text.to_owned(), good, left: if good { 6.0 } else { 9.0 } }
+}
+
+/// A command was carried out.
+fn Screens.done(mut c: Screens, mut u: Ui, text: view str) {
+    c.said = Said { text: text.to_owned(), left: 6.0 }
+    c.checked = 0.0
+    u.play(.Confirm)
+}
+
+/// A command was refused; `why` is the simulation's sentence.
+fn Screens.refuse(mut c: Screens, mut u: Ui, why: view str) {
+    c.said = Said { text: why.to_owned(), good: false, left: 9.0 }
+    u.play(.Error)
+}
+
+fn Screens.ask(mut c: Screens, mut u: Ui, what: Sure, move dialog: Dialog) { c.doubt = .Some(Doubt { what, dialog: move dialog }); u.focus[1] = 0 }
+
+/// For the keys and tabs: a page of its own needs a place in the memory of the focus.
+fn Screens.page_number(c: Screens) -> u64 {
+    match c.open {
+        .Some(.Station) => 200 + c.part.tag()
+        .Some(.Missions) => 100 + Tab.Missions.tag() * 10 + c.lists
+        .Some(tab) => 100 + tab.tag() * 10
+        .None => 0
+    }
+}
+
+fn Screens.turn(mut c: Screens, mut u: Ui, fresh: bool) { u.open_page(c.page_number(), fresh); c.shown = 0.0 }
+
+/// Goes where a button led, as far as that is another page.
+fn Screens.follow(mut c: Screens, mut u: Ui, go: Go) {
+    // What was last said, before the player flew on, is no news.
+    if c.open is .None { c.said = Said {} }
+    match go {
+        .To(tab) => { let fresh = c.open != .Some(tab); c.open = .Some(tab); c.turn(mut u, fresh) }
+        .Station { station, part } => {
+            if station != c.station { c.market.leave(); c.yard = Yard.new(); c.hangar = Hangar.new() }
+            c.station = station
+            c.part = part
+            c.open = .Some(.Station)
+            c.checked = 0.0
+            c.turn(mut u, true)
+        }
+        .Close | .Undock | .Course(_) | .Pursue(_) => {}
+    }
+}
+
+/// The room for a page. Lines of text do not get longer than this, however wide the screen is.
+priv const WIDEST: f32 = 2100.0
+priv const TOP: f32 = 54.0
+priv const BOTTOM: f32 = 36.0
+
+/// Draws the open page over whatever is on the screen and lets the player use it.
+pub fn Screens.frame(mut c: Screens, mut m: Menus, mut s: session.Session, i: engine.Input, width: f32, height: f32, dt: f32) {
+    if !m.u.down { m.adopt() }
+    let writing = m.u.typing
+    let back = !writing && m.pauses(i)
+    m.u.begin(i, width, height, dt, back)
+    m.u.framed = true
+    c.shown += dt
+    c.look_around(s, dt)
+    let .Some(tab) = c.open else { m.u.end(); return }
+
+    let screen = m.u.screen
+    m.u.fill(screen, faded(BG, 0.94), 0.0)
+    let rest = screen
+    let top = rest.cut_top(TOP, 0.0)
+    let foot = rest.cut_bottom(BOTTOM, 0.0)
+    if tab != .Map { rest = Rect { x: rest.x + std.f32.max(rest.w - WIDEST, 0.0) * 0.5, w: std.f32.min(rest.w, WIDEST), ..rest } }
+    let page = Rect.new(rest.x + 24.0, rest.y + 14.0, rest.w - 48.0, rest.h - 14.0)
+    m.u.alpha = if m.u.calm { 1.0 } else { std.f32.min(0.25 + c.shown / 0.12, 1.0) }
+    c.top_bar(mut m.u, s.galaxy, top, tab)
+    match tab {
+        .Station => c.station_page(mut m.u, mut s.galaxy, page)
+        .Missions => c.missions_page(mut m.u, mut s.galaxy, page)
+        .Map | .Company | .Encyclopedia => {}
+    }
+    m.u.alpha = 1.0
+    c.status_line(mut m.u, foot)
+    c.answer(mut m.u, mut s.galaxy)
+    if !writing && !m.u.is_covered() { c.keys(m, i, tab) }
+    if m.u.take(.Back) { m.u.play(.Back); c.go = .Some(.Close) }
+    m.u.end()
+    if std.mem.replace(mut c.go, .None) is .Some(go) {
+        c.follow(mut m.u, go)
+        match go {
+            .Close => c.close()
+            .Undock => { c.close(); s.undock() }
+            .Course(station) => {
+                let name = s.galaxy.stations[station].name.clone()
+                if c.course == .Some(station) { s.set_destination(.None); c.done(mut m.u, "Course cleared") }
+                else { s.set_destination(.Some(s.to_station(station))); c.done(mut m.u, "Course set for $name. The autopilot flies there once you are out") }
+            }
+            .Pursue(mission) => {
+                s.galaxy.track_mission(mission)
+                if s.galaxy.mission_target(mission) is .Some(t) {
+                    let label = if s.galaxy.mission(mission) is .Some(what) { what.title.clone() } else { "" }
+                    s.set_destination(.Some(session.Destination { place: t.place, station: t.station, ship: t.ship, label }))
+                    c.done(mut m.u, "Course set for the goal of this mission")
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// What several pages want to know of the game.
+priv fn Screens.look_around(mut c: Screens, s: session.Session, dt: f32) {
+    let g = s.galaxy
+    if c.station >= g.stations.len() { c.station = 0 }
+    c.course = if s.player.destination is .Some(d) { d.station } else { .None }
+    let own = g.player_slot()
+    c.docked = if own is .Some(slot) { g.ships[slot].docked == .Some(c.station) } else { false }
+    c.checked -= dt
+    if c.checked > 0.0 { return }
+    c.checked = 0.5
+    c.here.clear()
+    if c.docked { c.here.push(g.player) }
+    for slot in g.fleet {
+        let ship = g.ships[slot]
+        if ship.owner == .Player && ship.docked == .Some(c.station) && ship.id != g.player { c.here.push(ship.id) }
+    }
+}
+
+/// The keys that open pages change them, too, and the key of the open page closes it.
+priv fn Screens.keys(mut c: Screens, m: Menus, i: engine.Input, tab: Tab) {
+    for t in TABS {
+        if t.action == "" { continue }
+        let .Some(action) = m.actions.find(t.action) else { continue }
+        if m.actions.pressed(i, action) { c.go = .Some(if t.tab == tab { .Close } else { .To(t.tab) }) }
+    }
+}
+
+/// The page that belongs to a key pressed in flight.
+pub fn Screens.wanted(c: Screens, m: Menus, i: engine.Input) -> Option<Tab> {
+    for t in TABS { if t.action != "" && m.actions.find(t.action) is .Some(action) && m.actions.pressed(i, action) { return .Some(t.tab) } }
+    .None
+}
+
+priv fn Screens.top_bar(mut c: Screens, mut u: Ui, g: sim.Galaxy, bar: Rect, tab: Tab) {
+    u.fill(bar, PANEL, 0.0)
+    u.rule(bar.x, bar.bottom() - 1.0, bar.w, LINE)
+    let own = g.player_slot()
+    let home: Option<u64> = if own is .Some(slot) { g.ships[slot].docked } else { .None }
+    let x = bar.x + 14.0
+    if u.on_pad { u.label(Rect { x, w: 24.0, ..bar }, "LB", SMALL, TEXT_DIM, .Left); x += 30.0 }
+    let step: i64 = if u.on_pad && u.take(.PageNext) { 1 } else if u.on_pad && u.take(.PageBefore) { -1 } else { 0 }
+    let at: i64 = 0
+    for k in 0..TABS.len() { if TABS[k].tab == tab { at = k.to_i64() } }
+    for k in 0..TABS.len() {
+        let t = TABS[k]
+        // Without a station there is nothing to show; one that was opened from afar stays open.
+        let open = t.tab != .Station || home.is_some() || tab == .Station
+        let box = Rect.new(x, bar.y, u.width(t.name, BODY) + 36.0, bar.h - 1.0)
+        let one = nth(id("screens"), k)
+        let touch = u.touch(one, box, open)
+        u.note(.Tab, t.name, box, one, open, false)
+        let lit = touch.over || touch.focused && !u.by_pointer
+        if t.tab == tab { u.fill(box, FILL_HOVER, 0.0); u.fill(Rect { y: box.bottom() - 3.0, h: 3.0, ..box }, NEEDLE, 0.0) } else if lit { u.fill(box, FILL, 0.0) }
+        u.label(box, t.name, BODY, if !open { faded(TEXT_DIM, 0.4) } else if t.tab == tab || lit { TEXT } else { TEXT_DIM }, .Middle)
+        u.focus_ring(touch, box.inset(3.0, 3.0))
+        u.explain(one, box, u.is_over(box), if open { t.tip } else { "You are not docked at a station" })
+        if touch.clicked && t.tab != tab { u.play(.Click); c.lead_to(t.tab, home) }
+        x = box.right() + 2.0
+    }
+    if u.on_pad { u.label(Rect { x: x + 6.0, w: 24.0, ..bar }, "RB", SMALL, TEXT_DIM, .Left) }
+    if step != 0 {
+        let n = TABS.len().to_i64()
+        let k = (at + step + n) % n
+        if TABS[k.to_u64()].tab == .Station && home.is_none() { k = (k + step + n) % n }
+        u.play(.Click)
+        c.lead_to(TABS[k.to_u64()].tab, home)
+    }
+    let right = bar.inset(24.0, 0.0)
+    let money = credits(g.credits)
+    u.label(right.cut_right(u.width(money, HEADING), 28.0), money, HEADING, if g.credits < 0 { u.bad() } else { TEXT }, .Right)
+    u.label(right.cut_right(124.0, 24.0), clock_text(g.time), 16.0, TEXT_DIM, .Right)
+    if own is .Some(slot) {
+        let _ = right.cut_left(x - right.x + 30.0, 0.0)
+        u.label(right, whereabouts(g, slot), 16.0, TEXT_DIM, .Right)
+    }
+}
+
+priv fn Screens.lead_to(mut c: Screens, tab: Tab, home: Option<u64>) {
+    c.go = .Some(.To(tab))
+    if tab == .Station { if home is .Some(station) { if station != c.station { c.go = .Some(.Station { station, part: c.part }) } } }
+}
+
+priv fn Screens.status_line(mut c: Screens, mut u: Ui, foot: Rect) {
+    c.said.left -= u.dt
+    let line = foot.inset(24.0, 0.0)
+    let hint = if u.on_pad { "B  Close" } else { "Esc  Close" }
+    u.label(line.cut_right(u.width(hint, SMALL) + 4.0, 30.0), hint, SMALL, TEXT_DIM, .Right)
+    if c.said.left <= 0.0 { return }
+    u.alpha = std.f32.min(c.said.left / 0.4, 1.0)
+    u.label(line, c.said.text, 16.0, if c.said.good { TEXT } else { u.warn() }, .Left)
+    u.alpha = 1.0
+}
+
+/// The question over the page, if there is one.
+priv fn Screens.answer(mut c: Screens, mut u: Ui, mut g: sim.Galaxy) {
+    let .Some(d) = std.mem.replace(mut c.doubt, .None) else { return }
+    let .Some(n) = u.dialog(mut d.dialog) else { c.doubt = .Some(move d); return }
+    if n != 0 { return }
+    match d.what {
+        .SellShip(ship) => c.sell_ship(mut u, mut g, ship)
+        .Abandon(mission) => {
+            let ok = true
+            g.abandon_mission(mission) catch { sim.Refused { why } => { c.refuse(mut u, why); ok = false } }
+            if ok { c.done(mut u, "Mission abandoned") }
+        }
+    }
+}
+
+/// A place for a list or a card.
+fn Ui.plate(mut u: Ui, box: Rect) -> Rect { u.panel(box, PANEL, LINE); box.inset(16.0, 14.0) }
+
+/// A line between two parts of a panel; cuts it off the top.
+fn Ui.divide(mut u: Ui, mut rest: Rect) { let gap = rest.cut_top(17.0, 0.0); u.rule(gap.x, gap.y + 8.0, gap.w, LINE) }

@@ -1,0 +1,145 @@
+/// The page of a station: its name, what can be done here in tabs, and the way out.
+namespace ui
+
+@derive(Copy, Eq, Show, std.EnumTag) pub enum Part { Market, Yard, Ships, Pilots, Missions, About }
+
+fn Screens.is_yard(g: sim.Galaxy, station: u64) -> bool { data.STATIONS[g.stations[station].kind.tag()].yard }
+
+fn Screens.station_page(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, page: Rect) {
+    let rest = page
+    c.station_head(mut u, mut g, rest.cut_top(52.0, 8.0))
+    let parts: Vec<Part> = [.Market]
+    if Screens.is_yard(g, c.station) { parts.push(.Yard) }
+    for p in [Part.Ships, .Pilots, .Missions, .About] { parts.push(p) }
+    let now: u64 = parts.find_index(|p: Part| -> bool { p == c.part }) ?? 0
+    c.part = parts[now]
+    let names: Vec<str> = []
+    for p in parts {
+        names.push(match p {
+            .Market => "Market", .Yard => "Shipyard", .Ships => "Your ships here (${c.here.len()})", .Pilots => "Pilots"
+            .Missions => "Missions (${count_offers(g, c.station)})", .About => "About"
+        })
+    }
+    let bar = rest.cut_top(40.0, 14.0)
+    if u.tabs(id("parts"), bar, names, mut now) { c.part = parts[now]; c.turn(mut u, false); return }
+    match c.part {
+        .Market => c.market_page(mut u, mut g, rest)
+        .Yard => c.yard_page(mut u, mut g, rest)
+        .Ships => c.hangar_page(mut u, mut g, rest)
+        .Pilots => c.pilots_page(mut u, mut g, rest)
+        .Missions => c.mission_list(mut u, mut g, rest, .Some(c.station))
+        .About => c.about_station(mut u, g, rest)
+    }
+}
+
+priv fn Screens.station_head(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, head: Rect) {
+    let line = head
+    let buttons = line.cut_right(std.f32.min(560.0, line.w * 0.5), 10.0)
+    let middle = Rect { y: buttons.y + 5.0, h: BUTTON, ..buttons }
+    if c.docked {
+        if u.button_as(id("Undock"), middle.cut_right(130.0, 10.0), "Undock", .Primary, true, .Click) { c.go = .Some(.Undock) }
+        // Whoever comes in damaged thinks of this first.
+        if g.player_slot() is .Some(slot) && g.ships[slot].hull < 0.995 {
+            let text = "Repair for ${credits(g.ships[slot].repair_cost())}"
+            if u.button_as(id("repair own"), middle.cut_right(u.button_width(text, 120.0), 14.0), text, .Normal, true, .Click) { c.repair(mut u, mut g, g.player) }
+            if g.player_slot() is .Some(k) { u.label(middle, "Hull ${percent(g.ships[k].hull)}", 16.0, u.health_color(g.ships[k].hull), .Right) }
+        }
+    }
+    let s = g.stations[c.station]
+    u.label(line.cut_top(30.0, 0.0), s.name, 26.0, TEXT, .Left)
+    let standing = if s.owner == .Player { "yours" } else { "you are ${standing_name(g.relation(.Player, s.owner))} here" }
+    u.label(line, "${s.kind.name()}  ·  ${s.owner.name()}  ·  ${g.sectors[s.sector].name}  ·  $standing", 16.0, TEXT_DIM, .Left)
+}
+
+fn Screens.repair(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, ship: u32) {
+    let .Some(slot) = g.slot(ship) else { return }
+    let (name, cost) = (g.ships[slot].name.clone(), g.ships[slot].repair_cost())
+    let ok = true
+    g.repair_ship(ship) catch { sim.Refused { why } => { c.refuse(mut u, why); ok = false } }
+    if ok { c.done(mut u, "$name repaired for ${credits(cost)}") }
+}
+
+// --- About ----------------------------------------------------------------------------------------------------
+
+/// What the station makes from what, who it trades with, and facts.
+priv fn Screens.about_station(mut c: Screens, mut u: Ui, g: sim.Galaxy, page: Rect) {
+    let body = page
+    let s = g.stations[c.station]
+    let info = data.STATIONS[s.kind.tag()]
+    let card = u.plate(body.cut_right(std.f32.clamp(body.w * 0.30, 340.0, 470.0), 14.0))
+    let left = u.plate(body)
+    let a = u.begin_scroll(id("about station"), left)
+    let rest = Rect { h: 4000.0, w: a.body.w - 8.0, ..a.body }
+    if !s.is_built() {
+        u.section(rest.cut_top(28.0, 6.0), "Under construction")
+        let text = match s.phase { .Assembling { until } => "Everything is here. Finished in ${short_time(until - g.time)}.", _ => "It still needs materials. Freighters bring them; so can you." }
+        rest.cut_top(u.paragraph(rest.x, rest.y, rest.w, text, 16.0, TEXT_DIM) + 8.0, 0.0)
+        for shelf in s.shelves { u.stock_line(rest.cut_top(36.0, 0.0), g, shelf, "${grouped(shelf.units())} of ${grouped(shelf.capacity.to_i64())}", false) }
+        rest.cut_top(14.0, 0.0)
+    } else {
+        for (makes, title) in [(true, "Makes"), (false, "Needs")] {
+            let rates = if makes { info.produces } else { info.consumes }
+            if rates.is_empty() { continue }
+            u.section(rest.cut_top(28.0, 6.0), title)
+            for r in rates {
+                let line = rest.cut_top(36.0, 0.0)
+                if s.shelf(r.ware) is .Some(i) { u.stock_line(line, g, s.shelves[i], "${grouped(r.units.to_i64())} per hour", !makes) }
+            }
+            rest.cut_top(14.0, 0.0)
+        }
+        if info.produces.is_empty() { rest.cut_top(u.paragraph(rest.x, rest.y, rest.w, if info.yard { "Builds ships from parts that freighters bring." } else { "Has no production of its own." }, 16.0, TEXT_DIM) + 14.0, 0.0) }
+    }
+    u.section(rest.cut_top(28.0, 6.0), "Trade partners you know")
+    if c.market.quotes.is_empty() || c.shown == u.dt { c.market.quotes = quotes_around(g, c.station) }
+    for shelf in s.shelves {
+        let q = c.market.quotes[shelf.ware.tag()]
+        for selling in [false, true] {
+            if !(if selling { s.sells(shelf.ware) } else { s.buys(shelf.ware) }) { continue }
+            if (if selling { q.buyer } else { q.seller }) is .Some(p) { c.partner_line(mut u, g, rest.cut_top(OFFER, 0.0), shelf.ware, selling, p) }
+        }
+    }
+    u.end_scroll(a, rest.y + 8.0)
+
+    let y = card
+    u.section(y.cut_top(28.0, 6.0), "Station")
+    let facts: Vec<(str, str, engine.Color)> = [
+        ("Type", s.kind.name(), TEXT), ("Owner", s.owner.name(), u.vision.faction(s.owner)), ("Sector", g.sectors[s.sector].name.clone(), TEXT)
+        ("Security", security_name(g.sectors[s.sector].security), u.security_color(g.sectors[s.sector].security)), ("Cash for purchases", credits(s.credits), TEXT),
+    ]
+    if s.is_built() && !info.produces.is_empty() { facts.push(("Runs at", percent(s.efficiency), if s.efficiency < 0.5 { u.warn() } else { TEXT })) }
+    if info.yard { facts.push(("Ships being built", "${s.queue.len()}", TEXT)) }
+    if s.owner != .Player { let r = g.relation(.Player, s.owner); facts.push(("Your standing", standing_name(r), u.standing_color(r))) }
+    for (name, value, color) in facts { u.pair(y.cut_top(30.0, 0.0), name, value, color) }
+    y.cut_top(10.0, 0.0)
+    let _ = u.paragraph(y.x, y.y, y.w, s.owner.text(), 16.0, TEXT_DIM)
+}
+
+/// A ware on a shelf with how full it is. `matters`: running dry stops the station.
+fn Ui.stock_line(mut u: Ui, line: Rect, g: sim.Galaxy, shelf: sim.Shelf, note: str, matters: bool) {
+    let _ = g
+    let row = Rect { h: line.h - 8.0, ..line }
+    let short = matters && shelf.fill() < 0.08
+    u.label(row.column(0, 3, 12.0), shelf.ware.name(), 16.0, TEXT, .Left)
+    u.label(row.column(1, 3, 12.0), note, 16.0, TEXT_DIM, .Right)
+    u.label(row.column(2, 3, 12.0), if short { "runs out: ${grouped(shelf.units())}" } else { "${grouped(shelf.units())} in store" }, 16.0, if short { u.warn() } else { TEXT }, .Right)
+    let bar = Rect.new(line.x, line.bottom() - 8.0, line.w, 3.0)
+    u.fill(bar, faded(TEXT, 0.10), 0.0)
+    u.fill(Rect { w: bar.w * std.f64.clamp(shelf.fill(), 0.0, 1.0).to_f32(), ..bar }, if short { u.warn() } else { faded(ACCENT, 0.75) }, 0.0)
+}
+
+priv fn Screens.partner_line(mut c: Screens, mut u: Ui, g: sim.Galaxy, line: Rect, ware: data.Ware, selling: bool, q: Quote) {
+    let one = nth(nth(id("partner"), key_of(ware)), if selling { 1 } else { 0 })
+    if !u.is_near(line) { return }
+    let t = u.touch(one, line, true)
+    let name = g.stations[q.station].name.clone()
+    u.note(.Row, name, line, one, true, false)
+    if t.over || t.focused && !u.by_pointer { u.fill(line, faded(FILL_HOVER, 0.09), 0.0) }
+    let row = line.inset(6.0, 0.0)
+    u.label(row.cut_right(60.0, 8.0), grouped(q.price), 16.0, TEXT, .Right)
+    u.label(row.cut_right(90.0, 8.0), jumps_text(q.jumps), SMALL, TEXT_DIM, .Right)
+    u.label(row.column(0, 2, 10.0), "${ware.name()} ${if selling { "to" } else { "from" }}", 16.0, TEXT_DIM, .Left)
+    u.label(row.column(1, 2, 10.0), name, 16.0, TEXT, .Left)
+    u.focus_ring(t, line)
+    u.explain(one, line, t.over, "Look at the market of this station")
+    if t.clicked { u.play(.Click); c.go = .Some(.Station { station: q.station, part: .Market }) }
+}

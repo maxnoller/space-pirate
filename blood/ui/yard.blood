@@ -1,0 +1,351 @@
+/// Ships at a station: buying new ones, and what can be done with those of the company that are docked here.
+namespace ui
+
+/// The shipyard.
+struct Yard {
+    table: Table
+    class: Option<data.ShipClass> = .None
+    offers: Vec<sim.ShipOffer> = []
+    /// The class it is compared with: 0 is none.
+    with: u64 = 1
+}
+
+fn Yard.new() -> Yard {
+    let y = Yard { table: Table.new("yard", [
+        Column { title: "Class", width: 110.0, grows: 1.0 }
+        Column { title: "Role", width: 90.0, grows: 0.6 }
+        Column { title: "Size", width: 60.0, tip: "S: fighters and couriers, M: workhorses, L: big haulers and warships", spare: 3 }
+        Column { title: "Price", width: 100.0, number: true }
+        Column { title: "Hull", width: 74.0, number: true, spare: 2 }
+        Column { title: "Shield", width: 74.0, number: true, spare: 2 }
+        Column { title: "Hold m³", width: 84.0, number: true }
+        Column { title: "Speed m/s", width: 96.0, number: true, spare: 1, tip: "With the travel drive" }
+        Column { title: "Available", width: 270.0, grows: 1.0, sorts: false }
+    ]) }
+    y.table.by = 3
+    y.table.empty = "This station does not sell ships."
+    y
+}
+
+fn Screens.yard_page(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, page: Rect) {
+    let body = page
+    let card = u.plate(body.cut_right(std.f32.clamp(body.w * 0.27, 340.0, 470.0), 14.0))
+    let left = u.plate(body)
+    if c.yard.table.wants_rows(u, 1.0) || c.yard.offers.is_empty() && c.shown < 0.1 {
+        c.yard.offers = g.ships_for_sale(c.station)
+        for o in c.yard.offers {
+            let info = data.CLASSES[o.class.tag()]
+            c.yard.table.add(o.class.tag() + 1, match c.yard.table.by {
+                0 => .Text(info.name.clone()), 1 => .Text(role_name(info.role)), 2 => .Number(match info.size { .Small => 1.0, .Medium => 2.0, .Large => 3.0 }), 3 => .Number(o.price.to_f64())
+                4 => .Number(info.hull), 5 => .Number(info.shield), 6 => .Number(info.cargo), _ => .Number(info.travel_speed)
+            })
+        }
+        c.yard.table.arrange()
+        // The cheapest that can be had to begin with.
+        if c.yard.class is .None && !c.yard.offers.is_empty() { c.yard.class = .Some(data.SHIP_CLASSES[c.yard.table.keys()[0] - 1]) }
+    }
+    if c.yard.class is .Some(class) { c.yard.table.selected = class.tag() + 1 }
+    u.start_here()
+    let (from, to) = u.begin_table(mut c.yard.table, left)
+    for i in from..to {
+        let .Some(key) = u.row(mut c.yard.table, i) else { continue }
+        let .Some(at) = c.yard.offers.find_index(|o: sim.ShipOffer| -> bool { o.class.tag() + 1 == key }) else { continue }
+        let o = c.yard.offers[at]
+        let info = data.CLASSES[o.class.tag()]
+        let t = c.yard.table
+        let ink = if o.problem.is_some() { faded(TEXT_DIM, 0.75) } else { TEXT }
+        u.cell(t, 0, Cell { text: info.name.clone(), color: ink })
+        u.cell(t, 1, Cell { text: role_name(info.role), color: ink })
+        u.cell(t, 2, Cell { text: size_name(info.size), color: ink })
+        u.cell(t, 3, Cell { text: grouped(o.price), color: if o.problem.is_none() && o.price > g.credits { u.warn() } else { ink } })
+        u.cell(t, 4, Cell { text: grouped(info.hull.to_i64()), color: ink })
+        u.cell(t, 5, Cell { text: grouped(info.shield.to_i64()), color: ink })
+        u.cell(t, 6, Cell { text: grouped(info.cargo.to_i64()), color: ink })
+        u.cell(t, 7, Cell { text: grouped(info.travel_speed.to_i64()), color: ink })
+        u.cell(t, 8, Cell { text: if o.problem is .Some(why) { why.clone() } else if o.price > g.credits { "You need ${compact(o.price - g.credits)} more" } else { "Now" }, color: if o.problem.is_some() { TEXT_DIM } else { ink } })
+    }
+    let did = u.end_table(mut c.yard.table)
+    if did.chose { c.yard.class = .Some(data.SHIP_CLASSES[c.yard.table.selected - 1]) }
+    if did.opened { u.set_focus(id("buy ship")) }
+    c.yard_card(mut u, mut g, card)
+}
+
+priv fn Screens.yard_card(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, card: Rect) {
+    let .Some(class) = c.yard.class else { return }
+    let .Some(at) = c.yard.offers.find_index(|o: sim.ShipOffer| -> bool { o.class == class }) else { return }
+    let (price, problem) = (c.yard.offers[at].price, c.yard.offers[at].problem.clone())
+    let info = data.CLASSES[class.tag()]
+    let rest = card
+    u.label(rest.cut_top(30.0, 0.0), info.name, HEADING, TEXT, .Left)
+    u.label(rest.cut_top(26.0, 12.0), "${role_name(info.role)}, size ${size_name(info.size)}", 16.0, TEXT_DIM, .Left)
+    let low = rest.cut_bottom(34.0 + 26.0 + 10.0 + 46.0 + BUTTON, 12.0)
+
+    let own: Vec<data.ShipClass> = []
+    for slot in g.fleet { if g.ships[slot].owner == .Player && !own.contains(g.ships[slot].class) { own.push(g.ships[slot].class) } }
+    let names: Vec<str> = ["Compare with nothing"]
+    for o in own { names.push("Compare with your ${o.name()}") }
+    if c.yard.with >= names.len() { c.yard.with = 0 }
+    let _ = u.dropdown(id("compare"), rest.cut_top(BUTTON, 12.0), names, mut c.yard.with, "Compare", true)
+    let other: Option<data.ClassInfo> = if c.yard.with > 0 { .Some(data.CLASSES[own[c.yard.with - 1].tag()].clone()) } else { .None }
+    u.class_stats(mut rest, info, other)
+    if info.mining > 0.0 && rest.h > 24.0 { u.label(rest.cut_top(24.0, 0.0), "Has mining equipment.", 16.0, TEXT_DIM, .Left) }
+
+    u.rule(low.x, low.y - 6.0, low.w, LINE)
+    let line = low.cut_top(34.0, 0.0)
+    u.label(line, "Price", 16.0, TEXT_DIM, .Left)
+    u.label(line, credits(price), HEADING, TEXT, .Right)
+    u.pair(low.cut_top(26.0, 10.0), "Credits after", credits(g.credits - price), if price > g.credits { u.warn() } else { TEXT })
+    let why = if !c.docked { "Dock here to buy ships." } else if problem is .Some(p) { "${p}." } else if price > g.credits { "You need ${credits(price - g.credits)} more." } else { "" }
+    let _ = u.paragraph(low.x, low.y, low.w, if why != "" { why } else { "It waits here in the dock. Hire a pilot for it under Pilots, or fly it yourself." }, SMALL, if why != "" { u.warn() } else { TEXT_DIM })
+    let _ = low.cut_top(46.0, 0.0)
+    if u.button_as(id("buy ship"), low.cut_top(BUTTON, 0.0), "Buy ${info.name}", .Primary, why == "", .Click) {
+        let bought: Option<u32> = .None
+        bought = .Some(g.buy_ship(c.station, class) catch { sim.Refused { why } => { c.refuse(mut u, why); return } })
+        c.done(mut u, "${info.name} bought for ${credits(price)}")
+        c.yard.table.refresh()
+        if bought is .Some(ship) { c.hangar.ship = ship; c.pilots.ship = ship }
+    }
+}
+
+priv fn trait_of(k: data.ClassInfo, n: u64) -> f64 { match n { 0 => k.hull, 1 => k.shield, 2 => k.cargo, _ => k.travel_speed } }
+
+/// Hull, shield, hold and speed of a class, measured by the best of its size.
+fn Ui.class_stats(mut u: Ui, mut rest: Rect, info: data.ClassInfo, other: Option<data.ClassInfo>) {
+    let most: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for k in data.CLASSES {
+        let counts = k.size == info.size || (if other is .Some(o) { k.size == o.size } else { false })
+        if counts { most = [most[0].max(k.hull), most[1].max(k.shield), most[2].max(k.cargo), most[3].max(k.travel_speed)] }
+    }
+    for (n, name, unit) in [(0u64, "Hull", ""), (1, "Shield", ""), (2, "Hold", " m³"), (3, "Travel speed", " m/s")] {
+        if rest.h < 38.0 { return }
+        u.stat(rest.cut_top(36.0, 2.0), name, trait_of(info, n), if other is .Some(o) { .Some(trait_of(o, n)) } else { .None }, most[n], unit)
+    }
+}
+
+// --- The company's ships at this station ------------------------------------------------------------------------
+
+struct Hangar {
+    ships: Table
+    cargo: Table
+    ship: u32 = 0
+    ware: Option<data.Ware> = .None
+    /// The ship that takes the cargo.
+    to: u32 = 0
+    amount: i64 = 0
+}
+
+fn Hangar.new() -> Hangar {
+    let h = Hangar {
+        ships: Table.new("ships here", [
+            Column { title: "Ship", width: 160.0, grows: 1.2 }
+            Column { title: "Class", width: 90.0, grows: 0.5 }
+            Column { title: "Pilot", width: 130.0, grows: 0.8 }
+            Column { title: "Hull", width: 74.0, number: true }
+            Column { title: "Hold used", width: 96.0, number: true }
+            Column { title: "Orders", width: 200.0, grows: 1.6, spare: 1 }
+        ])
+        cargo: Table.new("cargo here", [Column { title: "Ware", width: 130.0, grows: 1.0 }, Column { title: "Units", width: 74.0, number: true }, Column { title: "Space", width: 90.0, number: true }])
+    }
+    h.ships.empty = "None of your ships is docked here."
+    h.cargo.empty = "The hold is empty."
+    h
+}
+
+fn Screens.hangar_page(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, page: Rect) {
+    let body = page
+    let card = u.plate(body.cut_right(std.f32.clamp(body.w * 0.32, 410.0, 520.0), 14.0))
+    let left = u.plate(body)
+    if c.hangar.ships.wants_rows(u, 0.5) {
+        for id in c.here {
+            let .Some(slot) = g.slot(id) else { continue }
+            let s = g.ships[slot]
+            c.hangar.ships.add(id.to_u64(), match c.hangar.ships.by {
+                0 => .Text(s.name.clone()), 1 => .Text(s.class.name()), 2 => .Text(s.pilot.clone()), 3 => .Number(s.hull), 4 => .Number(s.cargo_volume() / data.CLASSES[s.class.tag()].cargo), _ => .Text(current_order(g, slot))
+            })
+        }
+        c.hangar.ships.arrange()
+    }
+    if !c.here.contains(c.hangar.ship) { c.hangar.ship = if c.here.is_empty() { 0 } else { c.here[0] } }
+    c.hangar.ships.selected = c.hangar.ship.to_u64()
+    u.start_here()
+    let (from, to) = u.begin_table(mut c.hangar.ships, left)
+    for i in from..to {
+        let .Some(key) = u.row(mut c.hangar.ships, i) else { continue }
+        let .Some(slot) = g.slot(key.to_u32()) else { continue }
+        let s = g.ships[slot]
+        let t = c.hangar.ships
+        u.cell(t, 0, Cell { text: s.name.clone(), dot: if s.id == g.player { .Some(NEEDLE) } else { .None } })
+        u.cell(t, 1, Cell { text: s.class.name(), color: TEXT_DIM })
+        u.cell(t, 2, if s.id == g.player { Cell { text: "You" } } else if s.pilot == "" { Cell { text: "None", color: u.warn() } } else { Cell { text: s.pilot.clone() } })
+        u.cell(t, 3, Cell { text: percent(s.hull), color: u.health_color(s.hull) })
+        let used = s.cargo_volume() / data.CLASSES[s.class.tag()].cargo
+        u.cell(t, 4, Cell { text: percent(used), bar: .Some(used.to_f32()) })
+        if t.shows(5) { u.cell(t, 5, Cell { text: current_order(g, slot), color: TEXT_DIM }) }
+    }
+    if u.end_table(mut c.hangar.ships).chose { c.hangar.ship = c.hangar.ships.selected.to_u32(); c.hangar.ware = .None; c.hangar.amount = 0; c.hangar.cargo.refresh() }
+    let .Some(slot) = g.slot(c.hangar.ship) else { return }
+    if c.here.is_empty() { return }
+    c.hangar_card(mut u, mut g, card, slot)
+}
+
+priv fn Screens.hangar_card(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, card: Rect, slot: u64) {
+    let rest = card
+    let ship = c.hangar.ship
+    let mine = ship == g.player
+    let hull = g.ships[slot].hull
+    u.label(rest.cut_top(30.0, 0.0), g.ships[slot].name, HEADING, TEXT, .Left)
+    u.label(rest.cut_top(26.0, 10.0), "${g.ships[slot].class.name()}, ${role_name(data.CLASSES[g.ships[slot].class.tag()].role).lower()}", 16.0, TEXT_DIM, .Left)
+    let row = rest.cut_top(BUTTON, 8.0)
+    if u.button_as(id("fly this"), row.column(0, 2, 8.0), if mine { "You fly this one" } else { "Fly this ship" }, .Primary, !mine && c.docked, .Click) { c.switch_ship(mut u, mut g, ship) }
+    let repair = if hull > 0.995 { "Nothing to repair" } else { "Repair for ${credits(g.ships[slot].repair_cost())}" }
+    if u.button_as(id("repair this"), row.column(1, 2, 8.0), repair, .Normal, hull <= 0.995, .Click) { c.repair(mut u, mut g, ship) }
+    if Screens.is_yard(g, c.station) && !mine {
+        let value = credits(g.ships[slot].resale_value())
+        if u.button_as(id("sell this"), rest.cut_top(BUTTON, 8.0), "Sell ship for $value", .Danger, true, .Click) {
+            c.ask(mut u, .SellShip(ship), Dialog { title: "Sell ${g.ships[slot].name}?", text: "The yard pays $value. Its cargo and its pilot go with it.", buttons: [("Sell", .Danger), ("Cancel", .Normal)] })
+        }
+    }
+    u.section(rest.cut_top(30.0, 4.0), "Cargo")
+    let others: Vec<u32> = []
+    for other in c.here { if other != ship { others.push(other) } }
+    let low = rest.cut_bottom(if others.is_empty() { 44.0 } else { BUTTON * 2.0 + 24.0 + 32.0 + 16.0 }, 8.0)
+    c.cargo_table(mut u, g, rest, slot)
+    if others.is_empty() { let _ = u.paragraph(low.x, low.y, low.w, "Dock a second ship here to move cargo between them.", SMALL, TEXT_DIM); return }
+    let names: Vec<str> = []
+    let to: u64 = 0
+    for i in 0..others.len() {
+        if others[i] == c.hangar.to { to = i }
+        if g.slot(others[i]) is .Some(k) { names.push("To ${g.ships[k].name} (${cubic(g.ships[k].cargo_free())} free)") } else { names.push("") }
+    }
+    if u.dropdown(id("cargo to"), low.cut_top(BUTTON, 6.0), names, mut to, "To", true) { c.hangar.amount = 0 }
+    c.hangar.to = others[to]
+    let most: i64 = 0
+    if c.hangar.ware is .Some(ware) { if g.slot(c.hangar.to) is .Some(k) { most = std.num.min(g.ships[slot].units(ware), g.ships[k].fits(ware)) } }
+    c.hangar.amount = std.num.min(c.hangar.amount, most)
+    u.label(low.cut_top(24.0, 0.0), "${grouped(c.hangar.amount)} of up to ${grouped(most)}", 16.0, TEXT_DIM, .Left)
+    let _ = u.amount(id("cargo amount"), low.cut_top(32.0, 6.0), mut c.hangar.amount, most, "Units to move")
+    let n = c.hangar.amount
+    let what = if c.hangar.ware is .Some(w) { w.name() } else { "" }
+    if u.button_as(id("move cargo"), low.cut_top(BUTTON, 0.0), if n > 0 { "Move ${grouped(n)} $what" } else { "Move" }, .Normal, n > 0, .Click) && c.hangar.ware is .Some(ware) {
+        let ok = true
+        g.transfer_cargo(ship, c.hangar.to, ware, n) catch { sim.Refused { why } => { c.refuse(mut u, why); ok = false } }
+        if ok { c.done(mut u, "Moved ${grouped(n)} $what"); c.hangar.amount = 0; c.hangar.cargo.refresh() }
+    }
+}
+
+priv fn Screens.cargo_table(mut c: Screens, mut u: Ui, g: sim.Galaxy, box: Rect, slot: u64) {
+    let s = g.ships[slot]
+    if c.hangar.cargo.wants_rows(u, 0.5) {
+        for load in s.cargo { c.hangar.cargo.add(key_of(load.ware), match c.hangar.cargo.by { 0 => .Text(load.ware.name()), 1 => .Number(load.units.to_f64()), _ => .Number(load.ware.volume() * load.units.to_f64()) }) }
+        c.hangar.cargo.arrange()
+    }
+    if c.hangar.ware is .Some(w) && s.units(w) > 0 {} else { c.hangar.ware = if s.cargo.is_empty() { .None } else { .Some(s.cargo[0].ware) } }
+    c.hangar.cargo.selected = if c.hangar.ware is .Some(w) { key_of(w) } else { 0 }
+    let (from, to) = u.begin_table(mut c.hangar.cargo, box)
+    for i in from..to {
+        let .Some(key) = u.row(mut c.hangar.cargo, i) else { continue }
+        let ware = ware_of(key)
+        u.cell(c.hangar.cargo, 0, Cell { text: ware.name() })
+        u.cell(c.hangar.cargo, 1, Cell { text: grouped(s.units(ware)) })
+        u.cell(c.hangar.cargo, 2, Cell { text: cubic(ware.volume() * s.units(ware).to_f64()), color: TEXT_DIM })
+    }
+    if u.end_table(mut c.hangar.cargo).chose { c.hangar.ware = .Some(ware_of(c.hangar.cargo.selected)); c.hangar.amount = 0 }
+}
+
+fn Screens.switch_ship(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, ship: u32) {
+    let ok = true
+    g.switch_ship(ship) catch { sim.Refused { why } => { c.refuse(mut u, why); ok = false } }
+    if ok && g.slot(ship) is .Some(slot) { c.done(mut u, "You fly ${g.ships[slot].name} now") }
+}
+
+fn Screens.sell_ship(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, ship: u32) {
+    let name = if g.slot(ship) is .Some(slot) { g.ships[slot].name.clone() } else { "" }
+    let ok = true
+    g.sell_ship(ship) catch { sim.Refused { why } => { c.refuse(mut u, why); ok = false } }
+    if ok { c.done(mut u, "$name sold"); c.hangar.ship = 0; c.hangar.ships.refresh() }
+}
+
+// --- Pilots -----------------------------------------------------------------------------------------------------
+
+struct Pilots {
+    table: Table
+    /// The recruit, and the ship that needs one.
+    who: u32 = 0
+    ship: u32 = 0
+}
+
+fn Pilots.new() -> Pilots {
+    let p = Pilots { table: Table.new("recruits", [
+        Column { title: "Name", width: 170.0, grows: 1.0 }
+        Column { title: "Skill", width: 170.0, grows: 0.8, tip: "Better pilots load and mine faster, fight better and learn on the job" }
+        Column { title: "Wage per hour", width: 130.0, number: true, tip: "Taken from your account while the pilot works for you" }
+        Column { title: "Hiring fee", width: 110.0, number: true, tip: "Paid once" }
+    ]) }
+    p.table.by = 1
+    p.table.descending = true
+    p.table.empty = "Nobody is looking for work right now."
+    p
+}
+
+fn Screens.pilots_page(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, page: Rect) {
+    let body = page
+    let card = u.plate(body.cut_right(std.f32.clamp(body.w * 0.30, 340.0, 470.0), 14.0))
+    let left = u.plate(body)
+    if c.pilots.table.wants_rows(u, 1.0) {
+        for r in g.recruits { c.pilots.table.add(r.id.to_u64(), match c.pilots.table.by { 0 => .Text(r.name.clone()), 1 => .Number(r.skill), 2 => .Number(r.wage.to_f64()), _ => .Number(r.fee.to_f64()) }) }
+        c.pilots.table.arrange()
+        if !c.pilots.table.has(c.pilots.who.to_u64()) { c.pilots.who = if c.pilots.table.len() > 0 { c.pilots.table.keys()[0].to_u32() } else { 0 } }
+    }
+    c.pilots.table.selected = c.pilots.who.to_u64()
+    u.start_here()
+    let (from, to) = u.begin_table(mut c.pilots.table, left)
+    for i in from..to {
+        let .Some(key) = u.row(mut c.pilots.table, i) else { continue }
+        let .Some(at) = g.recruits.find_index(|r: sim.Recruit| -> bool { r.id.to_u64() == key }) else { continue }
+        let r = g.recruits[at]
+        u.cell(c.pilots.table, 0, Cell { text: r.name.clone() })
+        u.cell(c.pilots.table, 1, Cell { text: skill_text(r.skill) })
+        u.cell(c.pilots.table, 2, Cell { text: grouped(r.wage) })
+        u.cell(c.pilots.table, 3, Cell { text: grouped(r.fee), color: if r.fee > g.credits { u.warn() } else { TEXT } })
+    }
+    if u.end_table(mut c.pilots.table).chose { c.pilots.who = c.pilots.table.selected.to_u32() }
+    c.hire(mut u, mut g, card)
+}
+
+/// Which ship the pilot is for, and the contract.
+priv fn Screens.hire(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, card: Rect) {
+    let rest = card
+    let ships: Vec<u32> = []
+    let names: Vec<str> = []
+    for slot in g.fleet {
+        let s = g.ships[slot]
+        if s.owner != .Player || s.pilot != "" || s.id == g.player { continue }
+        ships.push(s.id)
+        names.push(s.name.clone())
+    }
+    let at = ships.find_index(|k: u32| -> bool { k == c.pilots.ship }) ?? 0
+    let who = g.recruits.find_index(|r: sim.Recruit| -> bool { r.id == c.pilots.who })
+    u.label(rest.cut_top(30.0, 10.0), if who is .Some(i) { g.recruits[i].name.clone() } else { "Nobody to hire" }, HEADING, TEXT, .Left)
+    if who is .Some(i) {
+        let r = g.recruits[i]
+        u.pair(rest.cut_top(28.0, 0.0), "Skill", skill_text(r.skill), TEXT)
+        u.pair(rest.cut_top(28.0, 0.0), "Wage per hour", credits(r.wage), TEXT)
+        u.pair(rest.cut_top(28.0, 14.0), "Hiring fee", credits(r.fee), TEXT)
+    }
+    if !ships.is_empty() {
+        u.section(rest.cut_top(28.0, 6.0), "Pilot for")
+        let _ = u.dropdown(id("pilot for"), rest.cut_top(BUTTON, 12.0), names, mut at, "Pilot for", true)
+        c.pilots.ship = ships[at]
+        if g.slot(ships[at]) is .Some(slot) { u.pair(rest.cut_top(28.0, 12.0), g.ships[slot].class.name(), whereabouts(g, slot), TEXT) }
+    }
+    let why = if ships.is_empty() { "All your ships have a pilot. Buy a ship at a shipyard first." } else if !c.docked { "Dock at a station to hire someone." }
+        else if who is .Some(i) { if g.recruits[i].fee > g.credits { "You cannot pay the hiring fee." } else { "" } } else { "Nobody is looking for work right now." }
+    let text = if why == "" { "A ship with a pilot takes orders. Give them on the page of your company." } else { why }
+    let _ = rest.cut_top(u.paragraph(rest.x, rest.y, rest.w, text, SMALL, if why == "" { TEXT_DIM } else { u.warn() }) + 12.0, 0.0)
+    if u.button_as(id("hire"), rest.cut_top(BUTTON, 0.0), "Hire", .Primary, why == "", .Click) {
+        let ok = true
+        let name = if who is .Some(i) { g.recruits[i].name.clone() } else { "" }
+        g.hire_pilot(c.pilots.ship, .Some(c.pilots.who)) catch { sim.Refused { why } => { c.refuse(mut u, why); ok = false } }
+        if ok { c.done(mut u, "$name flies ${names[at]} now"); c.pilots.table.refresh() }
+    }
+}

@@ -1,0 +1,437 @@
+/// The market of a station: what it trades, what that is worth elsewhere, loads worth taking along, and the deal itself.
+namespace ui
+
+struct Market {
+    wares: Table
+    loads: Table
+    /// Whose hold it is about.
+    ship: u32 = 0
+    ware: Option<data.Ware> = .None
+    selling: bool = false
+    amount: i64 = 0
+    /// The amount as the player writes it.
+    written: str = ""
+    quotes: Vec<Quotes> = []
+    offers: Vec<Quote> = []
+    found: Vec<Load> = []
+    /// The ware that was chosen for the player is still to be scrolled to.
+    is_new: bool = false
+    /// How many of them begin here.
+    from_here: u64 = 0
+    /// Seconds until the galaxy is looked through again; the loads elsewhere are found less often.
+    wait: f32 = 0.0
+    far_wait: f32 = 0.0
+    far: Vec<Load> = []
+}
+
+priv const NAME: u64 = 0
+priv const PRICE: u64 = 1
+priv const VERSUS: u64 = 2
+priv const STORE: u64 = 3
+priv const HELD: u64 = 4
+priv const ELSEWHERE: u64 = 5
+
+fn Market.new() -> Market {
+    let m = Market {
+        wares: Table.new("wares", [
+            Column { title: "Ware", width: 150.0, grows: 1.0 }
+            Column { title: "Price", width: 70.0, number: true, tip: "Credits per unit. Full stores make a ware cheap, empty ones expensive." }
+            Column { title: "vs average", width: 90.0, number: true, tip: "Compared with the average of all stations you know that trade this ware.", spare: 1 }
+            Column { title: "In store", width: 96.0, number: true, tip: "Units the station has. The bar shows how full its store is." }
+            Column { title: "In your hold", width: 100.0, number: true }
+            Column { title: "Best elsewhere", width: 230.0, grows: 1.4, number: true, tip: "What you gain per unit if you buy here and sell at the best station you know, or the other way round. Prices can change on the way." }
+        ])
+        loads: Table.new("loads", [
+            Column { title: "Ware", width: 140.0, grows: 0.8 }
+            Column { title: "Units", width: 70.0, number: true, tip: "As much as earns the most, with your free space and your credits" }
+            Column { title: "Buy at", width: 130.0, grows: 0.8 }
+            Column { title: "Sell at", width: 150.0, grows: 1.0 }
+            Column { title: "Takes", width: 80.0, number: true, tip: "The flight with this ship, docking included" }
+            Column { title: "Profit", width: 84.0, number: true, tip: "For the whole load at today's prices" }
+            Column { title: "Per minute", width: 90.0, number: true, spare: 1, tip: "Profit for each minute it takes" }
+        ])
+    }
+    m.wares.empty = "This station does not trade."
+    m.loads.by = 6
+    m.loads.descending = true
+    m
+}
+
+/// The player goes to another station.
+fn Market.leave(mut m: Market) { m.ware = .None; m.ship = 0; m.amount = 0; m.written = "0"; m.wait = 0.0; m.far_wait = 0.0; m.wares.refresh(); m.loads.selected = 0; m.wares.selected = 0 }
+
+priv fn key_of(ware: data.Ware) -> u64 { ware.tag() + 1 }
+priv fn ware_of(key: u64) -> data.Ware { data.WARES[key - 1] }
+
+/// Prepares everything about a ware for the panel on the right.
+fn Market.pick(mut m: Market, g: sim.Galaxy, station: u64, ware: data.Ware) {
+    let s = g.stations[station]
+    let held = if g.slot(m.ship) is .Some(slot) { g.ships[slot].units(ware) } else { 0 }
+    m.ware = .Some(ware)
+    m.wares.selected = key_of(ware)
+    m.selling = !s.sells(ware) || s.buys(ware) && held > 0
+    m.set_amount(0)
+    m.offers = offers_for(g, station, ware, !m.selling, 8)
+}
+
+fn Market.set_amount(mut m: Market, n: i64) { m.amount = n; m.written = "$n" }
+
+/// Looks through the galaxy now and then.
+priv fn Market.survey(mut m: Market, g: sim.Galaxy, station: u64, dt: f32) {
+    m.wait -= dt
+    m.far_wait -= dt
+    if m.wait > 0.0 && !m.quotes.is_empty() { return }
+    m.wait = 2.0
+    m.quotes = quotes_around(g, station)
+    if m.ware is .Some(ware) { m.offers = offers_for(g, station, ware, !m.selling, 8) }
+    let kept = m.loads.selected
+    let old: Option<Load> = if kept > 0 && kept <= m.found.len() { .Some(m.found[kept - 1]) } else { .None }
+    m.found.clear()
+    let ship = g.slot(m.ship) ?? g.player_slot() ?? 0
+    if m.far_wait <= 0.0 {
+        m.far_wait = 10.0
+        m.far = loads_nearby(g, station, ship, 5)
+    }
+    m.found = loads_from(g, station, ship)
+    m.from_here = m.found.len()
+    m.found.append_copy(m.far)
+    // The selected load stays selected if it is still there.
+    m.loads.selected = 0
+    if old is .Some(o) { for i in 0..m.found.len() { if m.found[i].ware == o.ware && m.found[i].from == o.from { m.loads.selected = i + 1 } } }
+    m.loads.refresh()
+}
+
+fn Screens.market_page(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, page: Rect) {
+    let station = c.station
+    if !c.here.contains(c.market.ship) { c.market.ship = if c.here.is_empty() { 0 } else { c.here[0] }; c.market.wait = 0.0 }
+    c.market.survey(g, station, u.dt)
+    let body = page
+    let right = body.cut_right(std.f32.clamp(body.w * 0.27, 384.0, 470.0), 14.0)
+    let left = u.plate(body)
+    c.hold_line(mut u, g, left.cut_top(38.0, 10.0))
+    let rows = std.num.clamp(((left.h - 210.0) * 0.36 / TABLE_ROW).to_i64(), 3, 9).to_f32()
+    let below = left.cut_bottom(42.0 + 32.0 + TABLE_ROW * rows, 8.0)
+    c.wares_table(mut u, g, left)
+    c.loads_table(mut u, g, below)
+    let card = u.plate(right)
+    if c.market.ware is .None {
+        let _ = u.paragraph(card.x, card.y, card.w, "Choose a ware to trade.", BODY, TEXT_DIM)
+        return
+    }
+    c.deal(mut u, mut g, card)
+}
+
+/// Whose hold, and how full it is.
+priv fn Screens.hold_line(mut c: Screens, mut u: Ui, g: sim.Galaxy, strip: Rect) {
+    let line = strip
+    if c.here.is_empty() {
+        u.label(line, "None of your ships is docked here: this is a look from afar.", 16.0, TEXT_DIM, .Left)
+        return
+    }
+    let names: Vec<str> = []
+    let index: u64 = 0
+    for i in 0..c.here.len() {
+        let id = c.here[i]
+        if id == c.market.ship { index = i }
+        let name = if g.slot(id) is .Some(slot) { g.ships[slot].name.clone() } else { "Lost" }
+        names.push(if id == g.player { "$name (you)" } else { name })
+    }
+    if names.len() > 1 {
+        if u.dropdown(id("market ship"), line.cut_left(230.0, 20.0), names, mut index, "Whose hold", true) {
+            c.market.ship = c.here[index]
+            c.market.wait = 0.0
+            c.market.set_amount(0)
+        }
+    } else { let w = u.width(names[0], BODY); u.label(line.cut_left(w + 2.0, 20.0), names[0], BODY, TEXT, .Left) }
+    let .Some(slot) = g.slot(c.market.ship) else { return }
+    u.hold_bar(line, g.ships[slot])
+}
+
+/// The hold as one bar with a piece for every ware.
+fn Ui.hold_bar(mut u: Ui, box: Rect, s: sim.Ship) {
+    let full = data.CLASSES[s.class.tag()].cargo
+    let line = Rect { h: box.h - 10.0, ..box }
+    u.label(line, "Hold", SMALL, TEXT_DIM, .Left)
+    u.label(line, "${amount_text(s.cargo_volume())} of ${cubic(full)}", SMALL, TEXT, .Right)
+    let bar = Rect.new(box.x, box.bottom() - 9.0, box.w, 5.0)
+    u.fill(bar, faded(TEXT, 0.10), 0.0)
+    let x = bar.x
+    for load in s.cargo {
+        let w = (load.ware.volume() * load.units.to_f64() / full).to_f32() * bar.w
+        u.fill(Rect.new(x, bar.y, std.f32.max(w - 1.0, 1.0), bar.h), faded(ACCENT, 0.8), 0.0)
+        x += w
+    }
+    if u.is_over(box) { u.explain(id("hold"), box, true, cargo_text(s)) }
+}
+
+priv fn Market.order(m: Market, s: sim.Station, held: i64, ware: data.Ware) -> Order {
+    let w = ware.tag()
+    match m.wares.by {
+        NAME => .Text(ware.name())
+        PRICE => .Number(if s.trades(ware) { s.price(ware).to_f64() } else { -1.0 })
+        VERSUS => .Number(s.price(ware).to_f64() / m.quotes[w].average(ware).to_f64())
+        STORE => .Number(s.units(ware).to_f64())
+        HELD => .Number(held.to_f64())
+        _ => .Number(m.best(s, ware).0.to_f64())
+    }
+}
+
+/// The gain per unit with the best partner elsewhere: positive if there is one, and who that is.
+priv fn Market.best(m: Market, s: sim.Station, ware: data.Ware) -> (i64, Option<u64>, bool) {
+    let q = m.quotes[ware.tag()]
+    let price = s.price(ware)
+    let out: (i64, Option<u64>, bool) = (0, .None, true)
+    if s.sells(ware) && q.buyer is .Some(b) && b.price > price { out = (b.price - price, .Some(b.station), true) }
+    if s.buys(ware) && q.seller is .Some(b) && price - b.price > out.0 { out = (price - b.price, .Some(b.station), false) }
+    out
+}
+
+priv fn Screens.wares_table(mut c: Screens, mut u: Ui, g: sim.Galaxy, box: Rect) {
+    let s = g.stations[c.station]
+    let slot = g.slot(c.market.ship)
+    if c.market.wares.wants_rows(u, 1.0) {
+        let lists: [Vec<data.Ware>; 4] = [[], [], [], []]
+        for shelf in s.shelves {
+            let ware = shelf.ware
+            let (sells, buys) = (s.sells(ware), s.buys(ware))
+            if sells && buys { lists[2].push(ware) } else if sells { lists[0].push(ware) } else if buys { lists[1].push(ware) }
+        }
+        // It cannot be sold here, but should not seem lost.
+        if slot is .Some(k) { for load in g.ships[k].cargo { if !s.trades(load.ware) { lists[3].push(load.ware) } } }
+        for (n, title) in [(0u64, "The station sells"), (1, "The station buys"), (2, "The station buys and sells"), (3, "Only in your hold")] {
+            if lists[n].is_empty() { continue }
+            c.market.wares.add_title(title)
+            for ware in lists[n] { c.market.wares.add(key_of(ware), c.market.order(s, if slot is .Some(k) { g.ships[k].units(ware) } else { 0 }, ware)) }
+        }
+        c.market.wares.arrange()
+        if c.market.ware is .None && c.market.wares.len() > 0 { let first = c.market.suggestion(g, c.station); c.market.pick(g, c.station, first); c.market.is_new = true }
+    }
+    u.start_here()
+    let (from, to) = u.begin_table(mut c.market.wares, box)
+    if c.market.is_new { c.market.is_new = false; let key = c.market.wares.selected; u.select(mut c.market.wares, key) }
+    for i in from..to {
+        let .Some(key) = u.row(mut c.market.wares, i) else { continue }
+        let ware = ware_of(key)
+        let t = c.market.wares
+        let held = if slot is .Some(k) { g.ships[k].units(ware) } else { 0 }
+        let wanted = wanted_by_missions(g, ware) > 0
+        u.cell(t, NAME, Cell { text: ware.name(), dot: if wanted { .Some(NEEDLE) } else { .None } })
+        if held > 0 { u.cell(t, HELD, Cell { text: grouped(held) }) }
+        if s.shelf(ware) is .Some(k) {
+            let price = s.shelves[k].price()
+            u.cell(t, PRICE, Cell { text: grouped(price) })
+            let off = price.to_f64() / c.market.quotes[ware.tag()].average(ware).to_f64() - 1.0
+            // Cheap is good where one can only buy, expensive where one can only sell.
+            let (sells, buys) = (s.sells(ware), s.buys(ware))
+            let color = if std.f64.abs(off) < 0.03 || sells == buys { TEXT_DIM } else if (off < 0.0) == sells { u.good() } else { u.warn() }
+            u.cell(t, VERSUS, Cell { text: "${signed(std.f64.round(off * 100.0).to_i64())} %", color })
+            u.cell(t, STORE, Cell { text: grouped(s.shelves[k].units()), bar: .Some(s.shelves[k].fill().to_f32()) })
+        }
+        let (gain, partner, sells) = c.market.best(s, ware)
+        if partner is .Some(p) { u.cell(t, ELSEWHERE, Cell { text: "+$gain ${if sells { "at" } else { "from" }} ${g.stations[p].name}", color: u.good() }) }
+    }
+    let did = u.end_table(mut c.market.wares)
+    if did.chose || did.opened { c.market.pick(g, c.station, ware_of(c.market.wares.selected)); c.market.loads.selected = 0 }
+    if did.opened { c.market.set_amount(c.most_of(g).0); u.set_focus(DEAL) }
+}
+
+/// What the player most likely came for: to sell what is in the hold, or else to take on the best load.
+priv fn Market.suggestion(m: Market, g: sim.Galaxy, station: u64) -> data.Ware {
+    if g.slot(m.ship) is .Some(slot) { for load in g.ships[slot].cargo { if g.stations[station].buys(load.ware) { return load.ware } } }
+    let best: Option<Load> = .None
+    for l in m.found[0..m.from_here] { if best is .Some(b) && b.per_minute() >= l.per_minute() {} else { best = .Some(l) } }
+    if best is .Some(l) { l.ware } else { ware_of(m.wares.keys()[0]) }
+}
+
+/// Units of a ware that accepted missions ask for.
+fn wanted_by_missions(g: sim.Galaxy, ware: data.Ware) -> i64 {
+    let n: i64 = 0
+    for m in g.missions { if m.state == .Active && m.ware == .Some(ware) { n += (m.goal - m.progress).ceil().to_i64() } }
+    n
+}
+
+priv fn Screens.loads_table(mut c: Screens, mut u: Ui, g: sim.Galaxy, box: Rect) {
+    let rest = box
+    let head = rest.cut_top(34.0, 8.0)
+    let chosen: Option<Load> = if c.market.loads.selected > 0 && c.market.loads.selected <= c.market.found.len() { .Some(c.market.found[c.market.loads.selected - 1]) } else { .None }
+    if chosen is .Some(l) {
+        let to = if l.from == c.station { l.to } else { l.from }
+        let set = c.course == .Some(to)
+        let text = if set { "Course set for ${g.stations[to].name}" } else { "Set course for ${g.stations[to].name}" }
+        if u.button_as(id("course of load"), head.cut_right(u.button_width(text, 200.0), 14.0), text, .Normal, !set, .Confirm) { c.go = .Some(.Course(to)) }
+    }
+    u.section(head, "Worth taking along")
+    if c.market.loads.wants_rows(u, 100.0) {
+        for i in 0..c.market.found.len() {
+            if i == 0 && c.market.from_here > 0 && c.market.far.len() > 0 { c.market.loads.add_title("From here") }
+            if i == c.market.from_here { c.market.loads.add_title("From other stations nearby") }
+            let l = c.market.found[i]
+            c.market.loads.add(i + 1, match c.market.loads.by {
+                0 => .Text(l.ware.name()), 1 => .Number(l.units.to_f64()), 2 => .Text(g.stations[l.from].name.clone()), 3 => .Text(g.stations[l.to].name.clone())
+                4 => .Number(l.seconds), 5 => .Number(l.profit.to_f64()), _ => .Number(l.per_minute())
+            })
+        }
+        c.market.loads.arrange()
+    }
+    c.market.loads.empty = if g.slot(c.market.ship) is .Some(slot) && g.ships[slot].cargo_free() < 1.0 { "The hold is full. Sell something first, here or where it is worth more." } else { "Nothing here sells for more elsewhere right now." }
+    let (from, to) = u.begin_table(mut c.market.loads, rest)
+    for i in from..to {
+        let .Some(key) = u.row(mut c.market.loads, i) else { continue }
+        let l = c.market.found[key - 1]
+        let t = c.market.loads
+        u.cell(t, 0, Cell { text: l.ware.name() })
+        u.cell(t, 1, Cell { text: grouped(l.units) })
+        u.cell(t, 2, Cell { text: if l.from == c.station { "Here" } else { g.stations[l.from].name.clone() }, color: if l.from == c.station { TEXT_DIM } else { TEXT } })
+        u.cell(t, 3, Cell { text: g.stations[l.to].name.clone() })
+        u.cell(t, 4, Cell { text: short_time(l.seconds), color: TEXT_DIM })
+        u.cell(t, 5, Cell { text: grouped(l.profit), color: u.good() })
+        u.cell(t, 6, Cell { text: grouped(l.per_minute().round().to_i64()) })
+    }
+    let did = u.end_table(mut c.market.loads)
+    if !did.chose && !did.opened { return }
+    let l = c.market.found[c.market.loads.selected - 1]
+    if g.stations[c.station].trades(l.ware) { c.market.pick(g, c.station, l.ware) }
+    if l.from == c.station {
+        c.market.selling = false
+        c.market.offers = offers_for(g, c.station, l.ware, true, 8)
+        c.market.set_amount(std.num.min(l.units, c.most_of(g).0))
+        if did.opened { u.set_focus(DEAL) }
+    }
+}
+
+const DEAL: u64 = 7_770_001
+
+/// The largest deal that is possible now, and what limits it.
+fn Screens.most_of(c: Screens, g: sim.Galaxy) -> (i64, str) {
+    let .Some(ware) = c.market.ware else { return (0, "") }
+    let .Some(slot) = g.slot(c.market.ship) else { return (0, "Dock here to trade.") }
+    let s = g.stations[c.station]
+    let ship = g.ships[slot]
+    if ship.docked != .Some(c.station) { return (0, "Dock here to trade.") }
+    if g.is_hostile(.Player, s.owner) { return (0, "${s.owner.name()} does not trade with you.") }
+    let .Some(i) = s.shelf(ware) else { return (0, "This station does not trade it.") }
+    let shelf = s.shelves[i]
+    if c.market.selling {
+        let held = ship.units(ware)
+        if !s.buys(ware) { return (0, "This station does not buy it.") }
+        if held == 0 { return (0, "You have none.") }
+        let room = std.num.min(held, shelf.room())
+        let most = payable(shelf, .Sell, room, s.credits)
+        return (most, if most == held { "All you have." } else if most == room { "The station has no room for more." } else { "The station cannot pay for more." })
+    }
+    if !s.sells(ware) { return (0, "This station does not sell it.") }
+    if shelf.units() == 0 { return (0, "Nothing in store.") }
+    let fits = ship.fits(ware)
+    if fits == 0 { return (0, "No space left in the hold.") }
+    let limit = std.num.min(shelf.units(), fits)
+    let most = payable(shelf, .Buy, limit, g.credits)
+    (most, if most == fits { "More does not fit in." } else if most == shelf.units() { "All the station has." } else { "You cannot pay for more." })
+}
+
+/// The panel on the right: everything about one ware, and the deal.
+priv fn Screens.deal(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, card: Rect) {
+    let .Some(ware) = c.market.ware else { return }
+    let rest = card
+    let low = rest.cut_bottom(BUTTON * 2.0 + 10.0 + 36.0 + 24.0 + 34.0 + 26.0 + 10.0 + BUTTON + 8.0, 8.0)
+    let s = g.stations[c.station]
+    let price = s.price(ware)
+    u.label(rest.cut_top(30.0, 6.0), ware.name(), HEADING, TEXT, .Left)
+    let average = c.market.quotes[ware.tag()].average(ware)
+    for (a, b, x, y) in [("Price", "Average", credits(price), credits(average)), ("Range", "One unit", "${grouped(ware.low())} to ${grouped(ware.high())}", cubic(ware.volume()))] {
+        let line = rest.cut_top(26.0, 0.0)
+        u.pair(line.column(0, 2, 26.0), a, x, TEXT)
+        u.pair(line.column(1, 2, 26.0), b, y, TEXT)
+    }
+    let wanted = wanted_by_missions(g, ware)
+    if wanted > 0 { u.label(rest.cut_top(26.0, 0.0), "Your missions ask for ${grouped(wanted)} of these.", 16.0, u.warn(), .Left) }
+    if !ware.is_legal() { u.label(rest.cut_top(26.0, 0.0), "Illegal: lawful stations seize it and fine you.", 16.0, u.warn(), .Left) }
+    let _ = rest.cut_top(6.0, 0.0)
+    // As many offers as fit, and the graph of the price if there is room for both.
+    let room = ((rest.h - 32.0) / OFFER).max(0.0).to_u64()
+    let count = std.num.min(std.num.min(c.market.offers.len(), if rest.h > 330.0 { 5 } else { 8 }), room)
+    if room > 0 { c.offer_list(mut u, g, rest.cut_top(32.0 + OFFER * std.num.max(count, 1).to_f32(), 10.0), price, count) }
+    if rest.h > 130.0 {
+        u.section(rest.cut_top(26.0, 4.0), "Average price in the galaxy")
+        u.line_chart(Rect { h: std.f32.min(rest.h, 190.0), ..rest }, g.price_history(ware), 300.0, " Cr")
+    }
+    c.terms(mut u, mut g, low, ware)
+}
+
+priv const OFFER: f32 = 30.0
+
+/// Who else trades it: a click sets the course.
+priv fn Screens.offer_list(mut c: Screens, mut u: Ui, g: sim.Galaxy, box: Rect, price: i64, count: u64) {
+    let rest = box
+    u.section(rest.cut_top(28.0, 4.0), if c.market.selling { "Who else sells it" } else { "Who else buys it" })
+    if count == 0 { u.label(rest, "Nobody you know.", 16.0, TEXT_DIM, .Left); return }
+    for i in 0..count {
+        let q = c.market.offers[i]
+        let line = rest.cut_top(OFFER, 0.0)
+        let name = g.stations[q.station].name.clone()
+        let one = nth(id("offer"), q.station)
+        let t = u.touch(one, line, true)
+        u.note(.Row, name, line, one, true, false)
+        if t.over || t.focused && !u.by_pointer { u.fill(line, faded(FILL_HOVER, 0.09), 0.0) }
+        let set = c.course == .Some(q.station)
+        if set { u.fill(Rect { w: 3.0, ..line }, NEEDLE, 0.0) }
+        let inner = line.inset(8.0, 0.0)
+        let gain = if c.market.selling { price - q.price } else { q.price - price }
+        u.label(inner.cut_right(46.0, 8.0), signed(gain), 16.0, if gain > 0 { u.good() } else { TEXT_DIM }, .Right)
+        u.label(inner.cut_right(50.0, 8.0), grouped(q.price), 16.0, TEXT, .Right)
+        u.label(inner.cut_right(80.0, 8.0), jumps_text(q.jumps), SMALL, TEXT_DIM, .Right)
+        u.label(inner, name, 16.0, TEXT, .Left)
+        u.focus_ring(t, line)
+        u.explain(one, line, t.over, if set { "The course is set for this station" } else { "Set course for $name in ${g.sectors[g.stations[q.station].sector].name}" })
+        if t.clicked { c.go = .Some(.Course(q.station)) }
+    }
+}
+
+/// Buy or sell, how much, and for what.
+priv fn Screens.terms(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, box: Rect, ware: data.Ware) {
+    let rest = box
+    u.rule(rest.x, rest.y, rest.w, LINE)
+    let _ = rest.cut_top(10.0, 0.0)
+    let (sells, buys) = (g.stations[c.station].sells(ware), g.stations[c.station].buys(ware))
+    let way: u64 = if c.market.selling { 1 } else { 0 }
+    if u.segments(id("buy or sell"), rest.cut_top(BUTTON, 10.0), ["Buy", "Sell"], [sells, buys], mut way) {
+        c.market.selling = way == 1
+        c.market.set_amount(0)
+        c.market.offers = offers_for(g, c.station, ware, !c.market.selling, 8)
+    }
+    let (most, limit) = c.most_of(g)
+    if c.market.amount > most { c.market.set_amount(most) }
+    let line = rest.cut_top(BUTTON - 2.0, 4.0)
+    if u.button_as(id("most"), line.cut_right(72.0, 8.0), "Max", .Normal, most > 0, .Tick) { c.market.set_amount(most) }
+    for step in [100i64, 10] { if u.button_as(nth(id("more"), step.to_u64()), line.cut_right(64.0, 8.0), "+$step", .Normal, c.market.amount < most, .Tick) { c.market.set_amount(std.num.min(c.market.amount + step, most)) } }
+    let written = c.market.written.clone()
+    let w = u.field(id("amount"), line, mut written, "0", 6, most > 0)
+    c.market.written = move written
+    if w.changed {
+        c.market.amount = std.num.clamp(std.num.parse_i64(c.market.written.trim()) ?? 0, 0, most)
+        // What is too much corrects itself; a field that is being emptied stays empty.
+        if c.market.written.trim() != "" { c.market.written = "${c.market.amount}" }
+    }
+    let n = c.market.amount
+    if u.amount(id("amount slider"), rest.cut_top(32.0, 0.0), mut n, most, "Amount") { c.market.set_amount(n) }
+    u.label(rest.cut_top(24.0, 0.0), if most > 0 { "Up to ${grouped(most)}. $limit" } else { limit }, SMALL, TEXT_DIM, .Left)
+    let total = 0i64
+    if g.stations[c.station].shelf(ware) is .Some(i) && n > 0 { total = g.stations[c.station].shelves[i].bulk_price(n, if c.market.selling { .Sell } else { .Buy }) * n }
+    let sum = rest.cut_top(34.0, 0.0)
+    u.label(sum, "Total", 16.0, TEXT_DIM, .Left)
+    u.label(sum, credits(total), HEADING, TEXT, .Right)
+    u.pair(rest.cut_top(26.0, 10.0), "Credits after", credits(g.credits + (if c.market.selling { total } else { -total })), TEXT)
+    let verb = if c.market.selling { "Sell" } else { "Buy" }
+    let deal = u.button_as(DEAL, rest.cut_top(BUTTON, 0.0), if n > 0 { "$verb ${grouped(n)}" } else { verb }, .Primary, n > 0, .Click)
+    if deal || w.entered && n > 0 { c.trade(mut u, mut g, ware, n, total) }
+}
+
+priv fn Screens.trade(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, ware: data.Ware, amount: i64, total: i64) {
+    let ok = true
+    if c.market.selling { g.sell(c.market.ship, ware, amount) catch { sim.Refused { why } => { c.refuse(mut u, why); ok = false } } }
+    else { g.buy(c.market.ship, ware, amount) catch { sim.Refused { why } => { c.refuse(mut u, why); ok = false } } }
+    if !ok { return }
+    c.done(mut u, "${if c.market.selling { "Sold" } else { "Bought" }} ${grouped(amount)} ${ware.name()} for ${credits(total)}")
+    c.market.set_amount(0)
+    c.market.wait = 0.0
+    c.market.wares.refresh()
+}

@@ -1,0 +1,143 @@
+/// What wares are worth elsewhere, as far as the company knows, and which loads are worth taking along.
+namespace ui
+
+/// An offer of a station: per unit, before a large load moves the price.
+@derive(Copy) struct Quote { station: u64, price: i64, jumps: i64, units: i64 }
+
+/// About a ware: the average of all known stations, the best buyer and the best seller elsewhere.
+struct Quotes { sum: i64 = 0, count: i64 = 0, buyer: Option<Quote> = .None, seller: Option<Quote> = .None }
+
+fn Quotes.average(q: Quotes, ware: data.Ware) -> i64 { if q.count == 0 { ware.average() } else { (q.sum + q.count / 2) / q.count } }
+
+/// A jump has to be worth this part of a ware's price range.
+priv const JUMP_COST: f64 = 0.05
+
+priv fn worth(q: Quote, ware: data.Ware, selling: bool) -> f64 {
+    let price = if selling { q.price } else { -q.price }
+    price.to_f64() - q.jumps.to_f64() * (ware.high() - ware.low()).to_f64() * JUMP_COST
+}
+
+/// Whether the company may trade there and knows of it.
+priv fn deals_with(g: sim.Galaxy, station: u64) -> bool {
+    let s = g.stations[station]
+    g.sectors[s.sector].known && !g.is_hostile(.Player, s.owner)
+}
+
+/// All wares at once, by `Ware.tag()`, seen from `here`. Looks at every shelf: for every few seconds.
+fn quotes_around(g: sim.Galaxy, here: u64) -> Vec<Quotes> {
+    let out: Vec<Quotes> = Vec.filled(data.WARES.len(), Quotes {})
+    let from = g.stations[here].sector
+    for k in 0..g.stations.len() {
+        let s = g.stations[k]
+        if !g.sectors[s.sector].known { continue }
+        let open = k != here && !g.is_hostile(.Player, s.owner)
+        let jumps = g.jumps(from, s.sector)
+        for shelf in s.shelves {
+            let ware = shelf.ware
+            let w = ware.tag()
+            let price = shelf.price()
+            out[w].sum += price
+            out[w].count += 1
+            let .Some(far) = jumps else { continue }
+            if !open { continue }
+            if shelf.room() > 0 && s.buys(ware) {
+                let q = Quote { station: k, price, jumps: far, units: shelf.room() }
+                if out[w].buyer is .Some(b) && worth(b, ware, true) >= worth(q, ware, true) {} else { out[w].buyer = .Some(q) }
+            }
+            if shelf.units() > 0 && s.sells(ware) {
+                let q = Quote { station: k, price, jumps: far, units: shelf.units() }
+                if out[w].seller is .Some(b) && worth(b, ware, false) >= worth(q, ware, false) {} else { out[w].seller = .Some(q) }
+            }
+        }
+    }
+    out
+}
+
+/// Who else buys a ware, or sells it, the best first.
+fn offers_for(g: sim.Galaxy, here: u64, ware: data.Ware, selling: bool, limit: u64) -> Vec<Quote> {
+    let out: Vec<Quote> = []
+    let from = g.stations[here].sector
+    for k in 0..g.stations.len() {
+        if k == here || !deals_with(g, k) { continue }
+        let s = g.stations[k]
+        let .Some(i) = s.shelf(ware) else { continue }
+        if !(if selling { s.buys(ware) } else { s.sells(ware) }) { continue }
+        let units = if selling { s.shelves[i].room() } else { s.shelves[i].units() }
+        let .Some(jumps) = g.jumps(from, s.sector) else { continue }
+        if units > 0 { out.push(Quote { station: k, price: s.shelves[i].price(), jumps, units }) }
+    }
+    out.sort_by(|a: Quote, b: Quote| -> std.Ordering {
+        let (x, y) = (worth(a, ware, selling), worth(b, ware, selling))
+        if x > y { .Less } else if x < y { .Greater } else { .Equal }
+    })
+    out.truncate(limit)
+    out
+}
+
+/// The most units of a shelf that this money pays for, `limit` at most: the price moves with the amount.
+fn payable(shelf: sim.Shelf, side: sim.Side, limit: i64, money: i64) -> i64 {
+    let (low, high) = (0i64, std.num.max(limit, 0))
+    while low < high {
+        let mid = (low + high + 1) / 2
+        if shelf.bulk_price(mid, side) * mid <= money { low = mid } else { high = mid - 1 }
+    }
+    low
+}
+
+/// A load that earns something: bought at one station, sold at another.
+@derive(Copy) struct Load { ware: data.Ware, units: i64, from: u64, to: u64, profit: i64, seconds: f64 }
+
+fn Load.per_minute(l: Load) -> f64 { l.profit.to_f64() / l.seconds * 60.0 }
+
+/// Docking, trading and launching, on top of the flight.
+priv const STOP_TIME: f64 = 45.0
+priv const FARTHEST: i64 = 4
+
+/// For every ware of a station the load that earns this ship the most per minute, with the room and the money there is
+/// now.
+fn loads_from(g: sim.Galaxy, here: u64, ship: u64) -> Vec<Load> {
+    let out: Vec<Load> = []
+    let s = g.ships[ship]
+    let start = sim.Place { sector: g.stations[here].sector, position: g.stations[here].position }
+    for shelf in g.stations[here].shelves {
+        let ware = shelf.ware
+        if !g.stations[here].sells(ware) || !ware.is_legal() { continue }
+        let have = payable(shelf, .Buy, std.num.min(shelf.units(), s.fits(ware)), g.credits)
+        if have <= 0 { continue }
+        let cost = shelf.price()
+        let best: Option<Load> = .None
+        for k in 0..g.stations.len() {
+            if k == here || !deals_with(g, k) { continue }
+            let buyer = g.stations[k]
+            let .Some(i) = buyer.shelf(ware) else { continue }
+            let price = buyer.shelves[i].price()
+            if price <= cost || !buyer.buys(ware) { continue }
+            let .Some(jumps) = g.jumps(start.sector, buyer.sector) else { continue }
+            if jumps > FARTHEST { continue }
+            // Beyond this the last unit costs more than it brings.
+            let slope = (ware.high() - ware.low()).to_f64()
+            let slip = slope / shelf.capacity + slope / buyer.shelves[i].capacity
+            let most = std.num.max(((price - cost).to_f64() / slip).to_i64(), 1)
+            let units = std.num.min(payable(buyer.shelves[i], .Sell, std.num.min(have, buyer.shelves[i].room()), buyer.credits), most)
+            if units <= 0 { continue }
+            let profit = (buyer.shelves[i].bulk_price(units, .Sell) - shelf.bulk_price(units, .Buy)) * units
+            if profit <= 0 { continue }
+            let seconds = g.travel_time(s.class, start, sim.Place { sector: buyer.sector, position: buyer.position }) + STOP_TIME
+            let load = Load { ware, units, from: here, to: k, profit, seconds }
+            if best is .Some(b) && b.per_minute() >= load.per_minute() { continue }
+            best = .Some(load)
+        }
+        if best is .Some(b) { out.push(b) }
+    }
+    out
+}
+
+/// The best runs that begin somewhere else nearby: for whoever finds nothing here.
+fn loads_nearby(g: sim.Galaxy, here: u64, ship: u64, limit: u64) -> Vec<Load> {
+    let out: Vec<Load> = []
+    for r in g.best_trades(ship, sim.RunSearch { max_jumps: 3, limit: limit * 2 }) {
+        if r.from == here || !r.ware.is_legal() || out.len() >= limit { continue }
+        out.push(Load { ware: r.ware, units: r.amount, from: r.from, to: r.to, profit: r.profit, seconds: r.seconds + STOP_TIME })
+    }
+    out
+}
