@@ -55,12 +55,11 @@ pub fn make_belt(origin: math.DVec3, count: u64) -> Vec<Rock> {
         let size = (if near { 3.0 } else { 9.0 }) * std.f32.pow(rng.randf().to_f32() + 0.03, -0.6)
         // Free space for the ship and the station.
         if at.length() < size * 1.6 + 30.0 || at.sub(STATION).length() < 330.0 + size { continue }
-        let light = 0.75 + rng.randf().to_f32() * 0.45
-        let warm = (rng.randf().to_f32() - 0.5) * 0.05
+        let light = 0.9 + rng.randf().to_f32() * 0.2
         let start = math.Quat.from_axis_angle(some_direction(mut rng), rng.randf().to_f32() * std.f32.TAU)
         out.push(Rock {
             object: engine.Object { position: origin.add(math.DVec3.from_f32(at)), rotation: start, scale: size,
-                params: [size, (0.1470 + warm) * light, 0.1262 * light, (0.1070 - warm) * light] },
+                params: [size, 0.1470 * light, 0.1262 * light, 0.1070 * light] },
             shape: (out.len() * 5) % 8, axis: some_direction(mut rng), spin: (0.02 + rng.randf().to_f32() * 0.12) * 3.0 / std.f32.sqrt(size), start,
         })
     }
