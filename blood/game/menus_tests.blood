@@ -79,3 +79,22 @@ test "the default keys have names and no conflicts" {
         }
     }
 }
+
+test "a script presses keys, clicks what is named and lets go again" {
+    let s = Script.read("# a comment\n0.1 key 41\n0.2 on New game\n0.3 hold 26 0.5\n0.4 say\n\n0.5 picture build/one.jpg")?
+    let (i, u) = (engine.Input {}, ui.Ui.new(provide { std.sys.Host } { engine.Font.read(std.sys.Fs.read("engine/data/font_measures.bin")?)? }))
+    u.watch = true
+    assert s.play(mut i, u, 0.05).is_empty() && !i.typed(.Key(41))
+    assert s.play(mut i, u, 0.06).is_empty() && i.typed(.Key(41))
+    i.next_frame()
+    assert s.play(mut i, u, 0.20).is_empty() && i.just_used() == .Key(26)
+    let acts = s.play(mut i, u, 0.15)
+    assert acts.len() == 1 && acts[0] is .Say
+    assert s.play(mut i, u, 0.10)[0] is .Picture(_)
+    let _ = s.play(mut i, u, 0.5)
+    // Everything is let go again.
+    assert s.held.is_empty()
+    let read = true
+    Script.read("soon key 41") catch { std.Malformed { .. } => { read = false; Script {} } }
+    assert !read
+}

@@ -36,6 +36,8 @@ priv const TRAINING: math.Vec3 = math.Vec3.new(2300.0, 260.0, 1500.0)
 priv const PORT_SPEED: f32 = 30.0
 
 pub struct Contacts {
+    /// From the settings.
+    pub units: ui.Units = .Metric
     list: Vec<Contact> = []
     wait: f32 = 0.0
     taken: Vec<Area> = []
@@ -43,13 +45,6 @@ pub struct Contacts {
     hurt_angle: f32 = 0.0
     hurt_left: f32 = 0.0
     hurt_shield: bool = false
-}
-
-/// "850 m", "12.4 km"
-pub fn distance_text(metres: f32) -> str {
-    if metres < 5000.0 { return "${metres.round().to_i32()} m" }
-    let tenths = (metres * 0.01).round().to_i32()
-    "${tenths / 10}.${tenths % 10} km"
 }
 
 priv fn hud_color(c: math.Vec3) -> engine.Color { engine.Color { r: c.x, g: c.y, b: c.z, a: 0.95 } }
@@ -71,26 +66,26 @@ priv fn Contacts.refresh(mut k: Contacts, s: session.Session, scene: Scene, eye:
     let point = s.next_point()
     if point is .Some(at) {
         let label = if s.player.destination is .Some(d) { d.label.clone() } else { "" }
-        k.list.push(Contact { mark: .Waypoint, label, detail: distance_text(core.distance(at, eye)), color: HUD_PLASMA, at, edge: true, named: true })
+        k.list.push(Contact { mark: .Waypoint, label, detail: k.units.distance(core.distance(at, eye)), color: HUD_PLASMA, at, edge: true, named: true })
     }
     if s.mission_point() is .Some(at) {
         if point is .None || core.distance(point ?? at, at) > 50.0 {
             let label = ""
             if s.current_mission() is .Some(id) { if s.galaxy.mission(id) is .Some(m) { label = m.title.clone() } }
-            k.list.push(Contact { mark: .Waypoint, label, detail: distance_text(core.distance(at, eye)), color: HUD_GOOD, at, edge: true, named: true })
+            k.list.push(Contact { mark: .Waypoint, label, detail: k.units.distance(core.distance(at, eye)), color: HUD_GOOD, at, edge: true, named: true })
         }
     }
     for station in s.world.stations {
         let info = s.galaxy.stations[station.id]
-        k.list.push(Contact { mark: .Station, label: info.name.clone(), detail: distance_text(core.distance(station.position, eye)), color: hud_color(info.owner.color()),
+        k.list.push(Contact { mark: .Station, label: info.name.clone(), detail: k.units.distance(core.distance(station.position, eye)), color: hud_color(info.owner.color()),
             at: station.position, named: true, hide_within: station.radius.to_f32() * 1.6 })
     }
     for gate in s.world.gates {
-        k.list.push(Contact { mark: .Gate, label: "Gate: ${s.galaxy.sectors[gate.to].name}", detail: distance_text(core.distance(gate.pose.position, eye)),
+        k.list.push(Contact { mark: .Gate, label: "Gate: ${s.galaxy.sectors[gate.to].name}", detail: k.units.distance(core.distance(gate.pose.position, eye)),
             color: engine.Color { r: 0.55, g: 0.75, b: 1.0, a: 0.95 }, at: gate.pose.position, named: true, hide_within: 400.0 })
     }
     if s.is_home() && core.distance(eye, TRAINING) > 400.0 {
-        k.list.push(Contact { mark: .Spot, label: "Training Range", detail: distance_text(core.distance(TRAINING, eye)), color: HUD_NEUTRAL, at: TRAINING })
+        k.list.push(Contact { mark: .Spot, label: "Training Range", detail: k.units.distance(core.distance(TRAINING, eye)), color: HUD_NEUTRAL, at: TRAINING })
     }
     for id in s.contacts {
         if k.list.len() >= MOST_CONTACTS { break }
@@ -106,7 +101,7 @@ priv fn Contacts.refresh(mut k: Contacts, s: session.Session, scene: Scene, eye:
         let away = core.distance(at, eye)
         if away > SHIP_RANGE { continue }
         let color = if hostile { HUD_HOSTILE } else if own { HUD_MAIN } else { hud_color(ship.owner.color()) }
-        k.list.push(Contact { mark: .Ship, label: ship.name.clone(), detail: distance_text(away), color, at, ship: .Some(id), hostile,
+        k.list.push(Contact { mark: .Ship, label: ship.name.clone(), detail: k.units.distance(away), color, at, ship: .Some(id), hostile,
             named: hostile && away < HOSTILE_LABEL_RANGE, edge: hostile && away < HOSTILE_EDGE_RANGE })
     }
 }
@@ -245,8 +240,8 @@ priv fn Hud.docking(h: Hud, mut c: engine.Canvas, r: engine.Renderer, s: session
     let closing = -shown.own.velocity.dot(offset.scale(1.0 / std.f32.max(away, 0.01)))
     let by_itself = s.player.autopilot is .Some(_)
     let too_fast = closing > PORT_SPEED && away < 250.0 && !by_itself
-    let hint = if too_fast { "SLOW DOWN: MAX 30 M/S" } else if by_itself { "AUTO DOCK ON" } else { "${h.dock_key}  AUTO DOCK     FLY INTO THE GREEN RING" }
+    let hint = if too_fast { "SLOW DOWN: MAX ${h.contacts.units.speed(30.0).round().to_i32()} ${h.contacts.units.speed_name().upper()}" } else if by_itself { "AUTO DOCK ON" } else { "${h.dock_key}  AUTO DOCK     FLY INTO THE GREEN RING" }
     let (x, y) = (h.size.x * 0.5, h.size.y * 0.76)
-    h.text(mut c, r.font, x, y, "PORT ${p.sign}   ${distance_text(away)}", 20.0, HUD_GOOD, .Middle)
+    h.text(mut c, r.font, x, y, "PORT ${p.sign}   ${h.contacts.units.distance(away)}", 20.0, HUD_GOOD, .Middle)
     h.text(mut c, r.font, x, y + 22.0 * ui, hint, 14.0, if too_fast { HUD_WARN } else { HUD_MAIN }, .Middle)
 }

@@ -72,6 +72,9 @@ priv const FAR: f32 = 3500.0
 priv fn here(volume: f32, pitch: f32) -> engine.Play { engine.Play { bus: .Effects, volume: engine.db(volume), pitch } }
 priv fn there(at: math.Vec3, volume: f32, pitch: f32) -> engine.Play { engine.Play { bus: .Effects, volume: engine.db(volume), pitch, place: .Some(place_of(at)), reach: NEAR, silent_at: FAR } }
 
+/// Everything was silenced from outside.
+pub fn Noises.forget(mut n: Noises) { n.charging = .None; n.holding = .None; n.was_firing = false }
+
 /// Once per frame. `firing`: the player's guns; `full`: their cannon holds a full charge.
 pub fn Noises.update(mut n: Noises, mut s: engine.Sounds, firing: bool, full: bool, dt: f32) {
     n.impact_wait = n.impact_wait - dt

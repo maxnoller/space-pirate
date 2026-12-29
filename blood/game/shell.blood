@@ -1,0 +1,291 @@
+/// What lies around the flight: the menus, which game runs behind them, saving and loading, and everything the
+/// player's settings reach. `main` calls `frame` first; as long as it returns true, the flight stands still.
+namespace game
+
+/// A game on its way; it is built once the loading screen covers everything.
+priv enum Coming { New(ui.Begin), Saved(sim.Galaxy) }
+
+pub struct Shell {
+    pub menus: ui.Menus
+    pub quits: bool = false
+    /// False while a script plays and nobody wants a picture.
+    pub draws: bool = true
+    gpu: engine.Gpu
+    /// From the command line, instead of the settings.
+    window: Option<engine.WindowSettings>
+    /// `shapes.bin`, for every new game.
+    shapes: Vec<u8>
+    chimes: Chimes
+    backdrop: Backdrop = Backdrop {}
+    marlin: u64
+    nozzles: Vec<Nozzle>
+    /// The sky of the menu is set.
+    lit: bool = false
+    /// A game runs, maybe behind the pause menu.
+    flying: bool = false
+    coming: Option<Coming> = .None
+    /// Pictures of the loading screen since `coming`.
+    covered: u32 = 0
+    /// What was to be seen before the pause menu opened, for the next save.
+    view: Option<image.Image> = .None
+    focused: bool = true
+    /// Seconds until the gamepad trembles again while boosting.
+    boost_wait: f64 = 0.0
+}
+
+priv const PICTURE: (u32, u32) = (560, 315)
+
+/// `folder`: where settings and saves live.
+pub fn Shell.new(folder: str, sounds_folder: str, window: Option<engine.WindowSettings>, move shapes: Vec<u8>, library: shapes.Library, mut r: engine.Renderer, mut l: engine.Loader,
+    jobs: std.sync.Channel<engine.Job>, mut s: engine.Sounds) -> Shell needs { engine.sdl.Sdl, std.sys.Fs } {
+    let menus = ui.Menus.new(r.font.clone(), default_actions(), folder)
+    menus.machine.monitors = engine.monitors()
+    menus.sends = true
+    Shell {
+        menus, gpu: r.gpu, window, shapes, chimes: Chimes.new(sounds_folder, mut l, jobs, mut s), marlin: r.model("marlin")
+        nozzles: nozzles_of(.Marlin, library.ships[data.ShipClass.Marlin.tag()])
+    }
+}
+
+/// The program begins: everything is covered until the files are there, then comes the main menu.
+pub fn Shell.open(mut s: Shell) needs { std.sys.Clock, std.sys.Fs } {
+    s.menus.open_main()
+    s.menus.start_loading("Space Pirate")
+}
+
+/// Straight into a new game.
+pub fn Shell.fly_at_once(mut s: Shell) needs { std.sys.Clock } {
+    s.coming = .Some(.New(ui.Begin { pilot: "Pilot" }))
+    s.menus.start_loading("New game")
+}
+
+pub fn Shell.frame_limit(s: Shell) -> u32 { if s.window is .Some(w) { w.frame_limit } else { s.menus.settings.window().frame_limit } }
+
+/// Draws a menu or the loading screen, if there is one.
+pub fn Shell.frame(mut s: Shell, mut f: Flight, mut scene: Scene, mut n: Noises, mut r: engine.Renderer, mut window: engine.Window, mut sounds: engine.Sounds,
+    i: engine.Input, l: engine.Loader, dt: f32) -> bool needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { engine.GpuError } {
+    if s.focused != i.focused { s.focused = i.focused; s.menus.settings.set_volumes(mut sounds, s.focused) }
+    s.follow_settings(mut f, mut r, mut window, mut sounds)
+    let loading = s.menus.is_loading()
+    if !loading && !s.menus.is_open() {
+        s.chimes.update(mut sounds, std.mem.take(mut s.menus.u.sounds), false, dt)
+        s.carry_out(mut f, mut n, mut window, mut sounds)
+        return s.menus.is_loading()
+    }
+    s.behind(mut f, mut scene, mut r, dt)
+    n.update(mut sounds, false, false, dt)
+    if s.flying { f.exhaust.sound(mut sounds, n.hum, false) }
+    let (w, h) = (r.width().to_f32(), r.height().to_f32())
+    if loading {
+        let share = 1.0 - l.waiting.to_f32() / std.num.max(l.total, 1).to_f32()
+        s.menus.loading_frame(i, w, h, dt, if s.coming.is_some() { "Building the galaxy" } else { "Reading ships, stations and sounds" }, share)
+        if s.coming.is_some() {
+            // Two pictures, so that the screen is covered before the program stops for a moment.
+            s.covered += 1
+            if s.covered > 2 { s.arrive(mut f, mut scene, mut n, mut window, mut sounds)? }
+        } else if l.waiting == 0 { s.menus.end_loading() }
+    } else {
+        s.menus.fetch_picture(mut r)
+        s.menus.frame(i, w, h, dt)
+    }
+    std.mem.swap(mut r.canvas, mut s.menus.u.canvas)
+    if s.draws { r.end(false)? }
+    std.mem.swap(mut r.canvas, mut s.menus.u.canvas)
+    window.type_text(s.menus.u.typing)
+    if s.menus.u.copied != "" { engine.set_clipboard(s.menus.u.copied); s.menus.u.copied = "" }
+    if s.menus.u.wants_paste { s.menus.u.paste(engine.clipboard()) }
+    s.chimes.update(mut sounds, std.mem.take(mut s.menus.u.sounds), !loading && s.menus.is_main(), dt)
+    s.carry_out(mut f, mut n, mut window, mut sounds)
+    true
+}
+
+/// The picture behind the menu: the game as it stands, or the cruise of the main menu.
+priv fn Shell.behind(mut s: Shell, mut f: Flight, mut scene: Scene, mut r: engine.Renderer, dt: f32) {
+    if s.flying { f.draw(mut r, mut scene, false, true, 0.0); return }
+    if !s.lit { r.set_sky(Backdrop.environment(), math.Quat.IDENTITY); s.lit = true }
+    s.backdrop.draw(mut r, s.marlin, s.nozzles, s.menus.page() == .Some(.Main), s.menus.u.calm, dt)
+}
+
+/// Builds the game that is on its way and puts the player into it.
+priv fn Shell.arrive(mut s: Shell, mut f: Flight, mut scene: Scene, mut n: Noises, mut window: engine.Window, mut sounds: engine.Sounds) needs { engine.sdl.Sdl } fails { engine.GpuError } {
+    let .Some(coming) = std.mem.replace(mut s.coming, .None) else { return }
+    let galaxy = match move coming { .New(b) => { s.menus.saved_at = .None; b.galaxy() }, .Saved(g) => g }
+    f = Flight.new(move galaxy, s.shapes) catch { shapes.Malformed { .. } => { fail engine.GpuError { what: "shapes.bin is damaged" } } }
+    f.begin_as(s.menus.settings)
+    f.follow(s.menus.settings)
+    scene.clear()
+    s.silence(mut n, mut sounds)
+    s.flying = true
+    window.capture(true)
+}
+
+priv fn Shell.silence(mut s: Shell, mut n: Noises, mut sounds: engine.Sounds) {
+    sounds.stop_all()
+    s.chimes.forget()
+    n.forget()
+}
+
+/// What the player asked for in a menu.
+priv fn Shell.carry_out(mut s: Shell, mut f: Flight, mut n: Noises, mut window: engine.Window, mut sounds: engine.Sounds) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
+    for wish in move std.mem.take(mut s.menus.wishes) {
+        match move wish {
+            .Start(b) => s.expect(.New(b), "New game")
+            .Load(slot) => {
+                if s.menus.load_game(slot) is .Some(g) {
+                    let sector = ui.facts(g).sector
+                    s.expect(.Saved(g), sector)
+                }
+            }
+            .Save { slot, title } => {
+                s.menus.save_game(f.session.galaxy, s.view.clone(), slot, title)
+            }
+            .Resume => { f.controls.let_go(); window.capture(true) }
+            .Leave => {
+                s.flying = false
+                s.lit = false
+                s.silence(mut n, mut sounds)
+                s.menus.open_main()
+            }
+            .Quit => s.quits = true
+            .Sample(what) => { if what == .Vibration { window.rumble(0.5 * s.vibration(), 0.5 * s.vibration(), 0.25) } else { s.chimes.sample(mut sounds, n, what) } }
+        }
+    }
+    for line in std.mem.take(mut s.menus.told) { if s.flying { f.hud.say(line) } }
+}
+
+priv fn Shell.expect(mut s: Shell, move coming: Coming, title: str) needs { std.sys.Clock } {
+    s.coming = .Some(move coming)
+    s.covered = 0
+    s.menus.close()
+    s.menus.start_loading(title)
+}
+
+priv fn Shell.vibration(s: Shell) -> f32 { s.menus.settings.share(.Vibration) }
+
+/// Hands what changed in the settings to everybody who uses them.
+priv fn Shell.follow_settings(mut s: Shell, mut f: Flight, mut r: engine.Renderer, mut window: engine.Window, mut sounds: engine.Sounds) needs { engine.sdl.Sdl, std.sys.Fs, std.sys.Stdio } {
+    if s.menus.settings.changed.is_empty() && !s.menus.settings.bindings_changed { return }
+    r.exposure = s.menus.settings.exposure()
+    r.bloom = s.menus.settings.bloom()
+    r.set_quality(s.menus.settings.quality()) catch {
+        engine.GpuError { what } => std.sys.Stdio.eprintln("the picture's quality stays as it was: $what")
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("the picture's quality stays as it was: a shader is missing")
+    }
+    if window.handle != 0 && s.window is .None {
+        let wanted = s.menus.settings.window()
+        window.apply(wanted, .Some(s.gpu))
+        // The driver cannot do it: the page shows what there is.
+        if window.settings.present != wanted.present { s.menus.settings.set(.Sync, 1.0) }
+    }
+    s.menus.settings.set_volumes(mut sounds, s.focused)
+    s.menus.settings.set_actions(mut s.menus.actions)
+    f.follow(s.menus.settings)
+    s.menus.settings.changed.clear()
+    s.menus.settings.bindings_changed = false
+}
+
+/// Why the game cannot be saved right now, or nothing.
+priv fn Flight.save_trouble(f: Flight) -> str {
+    if f.session.player.is_dead { "Not before you have another ship" } else if f.session.cover.is_some() { "Not during a jump" } else { "" }
+}
+
+/// Writes saved games; the disk may take its time. Ends when `parcels` is closed.
+pub fn run_writer(parcels: std.sync.Channel<ui.Parcel>, receipts: std.sync.Channel<ui.Receipt>) needs { std.sys.Fs } {
+    loop {
+        let parcel = parcels.recv() catch { std.sync.ChannelClosed { .. } => return }
+        match receipts.try_send(parcel.deliver()) { .Ok(_) => {}, .Err(_) => return }
+    }
+}
+
+/// Takes in what the writer has done; with `all`, waits until nothing is underway.
+priv fn Shell.settle(mut s: Shell, receipts: std.sync.Channel<ui.Receipt>, all: bool) {
+    loop {
+        match receipts.try_recv() { .Ok(done) => s.menus.delivered(done), .Err(_) => break }
+    }
+    while all && s.menus.underway > 0 { s.menus.delivered(receipts.recv() catch { std.sync.ChannelClosed { .. } => return }) }
+}
+
+/// In flight, after the picture: the keys that belong to the menus, automatic saves, the gamepad's motors.
+pub fn Shell.fly(mut s: Shell, mut f: Flight, r: engine.Renderer, mut window: engine.Window, i: engine.Input, parcels: std.sync.Channel<ui.Parcel>, receipts: std.sync.Channel<ui.Receipt>, passed: f64) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
+    s.settle(receipts, false)
+    let trouble = f.save_trouble()
+    // A key in flight changes the setting too, or the next change of another one would undo it.
+    s.menus.settings.set(.AimAssist, f.session.player.assist.tag().to_f64())
+    if s.pressed(i, QUICK_SAVE) { if trouble == "" { s.menus.quick_save(f.session.galaxy, s.snapshot(r)) } else { f.hud.say(trouble.upper()) } }
+    if s.pressed(i, QUICK_LOAD) { s.settle(receipts, true); s.menus.quick_load() }
+    if s.menus.is_autosave_due(passed) && trouble == "" { s.menus.autosave(f.session.galaxy, s.snapshot(r)) }
+    for parcel in move std.mem.take(mut s.menus.outbox) { let _ = parcels.try_send(move parcel) }
+    if s.pressed(i, CYCLE_QUALITY) {
+        s.menus.settings.set(.Preset, ((s.menus.settings.pick(.Preset) + 1) % 3).to_f64())
+        f.hud.say("GRAPHICS: ${ui.Setting.Preset.text(s.menus.settings.get(.Preset), s.menus.machine).upper()}")
+    }
+    if s.pressed(i, TOGGLE_MOUSE_CAPTURE) { window.capture(!window.captured) }
+    s.tremble(mut f, window, i, passed)
+    let help = s.pressed(i, TOGGLE_HELP)
+    if help || s.pressed(i, PAUSE_MENU) {
+        s.view = s.snapshot(r)
+        s.settle(receipts, true)
+        s.menus.open_pause(f.session.galaxy)
+        s.menus.blocked = trouble
+        if help { s.menus.push(.Controls) }
+        f.controls.let_go()
+        window.capture(false)
+    }
+}
+
+priv fn Shell.pressed(s: Shell, i: engine.Input, action: u64) -> bool { s.menus.actions.pressed(i, action) }
+
+/// Nothing for people who play with the mouse: a gamepad on the desk would rattle.
+priv fn Shell.tremble(mut s: Shell, mut f: Flight, window: engine.Window, i: engine.Input, passed: f64) needs { engine.sdl.Sdl } {
+    let shock = std.mem.replace(mut f.shock, .None)
+    let boosting = if f.session.world.find(f.session.player.ship) is .Some(k) { f.session.world.crafts[k].ship.is_boosting } else { false }
+    s.boost_wait = if boosting { s.boost_wait - passed } else { 0.0 }
+    if boosting && s.boost_wait <= 0.0 && shock.is_none() { s.boost_wait = 0.2; shock = .Some(Shock { strong: 0.18, weak: 0.0, seconds: 0.25 }) }
+    let k = s.vibration()
+    if shock is .Some(x) && i.on_pad && k > 0.0 { window.rumble(x.strong * k, x.weak * k, x.seconds) }
+}
+
+priv fn Shell.snapshot(s: Shell, r: engine.Renderer) -> Option<image.Image> needs { engine.sdl.Sdl } {
+    let p = r.snapshot(PICTURE.0, PICTURE.1) catch { engine.GpuError { .. } => { return .None } }
+    .Some(p)
+}
+
+/// The program ends, maybe because somebody closed the window: nothing is lost.
+pub fn Shell.close(mut s: Shell, f: Flight, r: engine.Renderer, receipts: std.sync.Channel<ui.Receipt>) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
+    s.settle(receipts, true)
+    s.menus.sends = false
+    if s.flying && !s.quits && f.save_trouble() == "" { s.menus.autosave(f.session.galaxy, s.snapshot(r)) }
+    s.menus.write_settings()
+}
+
+/// Choices that count when a game begins.
+priv fn Flight.begin_as(mut f: Flight, s: ui.Settings) {
+    f.camera.mode = if s.pick(.StartCamera) == 0 { .Cockpit } else { .Chase }
+    f.camera.blend = if f.camera.mode == .Cockpit { 0.0 } else { 1.0 }
+    if f.session.world.find(f.session.player.ship) is .Some(i) { f.session.world.crafts[i].ship.flight_assist = s.on(.FlightAssist) }
+}
+
+/// Everything in flight that has a setting.
+pub fn Flight.follow(mut f: Flight, s: ui.Settings) {
+    f.camera.cockpit_fov = s.get(.FovCockpit).to_f32()
+    f.camera.chase_fov = s.get(.FovChase).to_f32()
+    f.camera.sway = s.motion(.HeadMotion)
+    f.camera.trembling = s.motion(.CameraShake)
+    f.camera.rush = s.motion(.SpeedEffect)
+    f.camera.look_speed = s.share(.LookSensitivity)
+    f.effects.rush = f.camera.rush
+    f.effects.flash = s.flash()
+    f.effects.dust = s.dust()
+    f.exhaust.flash = s.flash()
+    f.hud.scale = s.share(.HudScale)
+    f.hud.opacity = s.share(.HudOpacity)
+    f.hud.circle = s.share(.SteeringCircle)
+    f.hud.contacts.units = s.units()
+    f.controls.sensitivity = s.share(.MouseSensitivity).to_f64()
+    f.controls.deadzone = s.share(.MouseDeadzone).to_f64()
+    f.controls.curve = s.get(.MouseCurve)
+    f.controls.pad_curve = s.get(.PadCurve)
+    f.controls.direction = s.direction(.MouseInvertYaw, .MouseInvertPitch)
+    f.controls.pad_direction = s.direction(.PadInvertYaw, .PadInvertPitch)
+    f.session.player.assist = match s.pick(.AimAssist) { 0 => .Off, 1 => .Low, _ => .High }
+}

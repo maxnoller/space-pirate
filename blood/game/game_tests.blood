@@ -135,8 +135,9 @@ test "sparks and flashes burn out" {
 }
 
 test "distances and money read well" {
-    assert distance_text(849.6) == "850 m"
-    assert distance_text(12449.0) == "12.4 km"
+    let k = Contacts {}
+    assert k.units.distance(849.6) == "850 m"
+    assert k.units.distance(12449.0) == "12.4 km"
     assert credits_text(25000) == "25,000 Cr"
     assert credits_text(-1002030) == "-1,002,030 Cr"
     assert credits_text(7) == "7 Cr"

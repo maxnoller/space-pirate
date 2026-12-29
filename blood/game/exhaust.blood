@@ -26,6 +26,8 @@ pub fn nozzles_of(class: data.ShipClass, shape: shapes.ShipShape) -> Vec<Nozzle>
 pub struct Exhaust {
     /// 0 idle, 1 full thrust, more while boosting; follows the ship's engines with a little delay.
     pub output: f32 = 0.0
+    /// From the settings, 1 as designed: how bright the kick of the boost is.
+    pub flash: f32 = 1.0
     /// Boost lights with a kick.
     ignition: f32 = 0.0
     boosting: bool = false
@@ -40,7 +42,7 @@ pub fn Exhaust.update(mut e: Exhaust, output: f32, throttle: f32, boosting: bool
     e.time = e.time + dt.to_f64()
     let target = std.f32.clamp(std.f32.max(output, throttle * 0.4) + 0.06, 0.0, 2.6)
     e.output = e.output + (target - e.output) * (1.0 - std.f32.exp(-9.0 * dt))
-    if boosting && !e.boosting { e.ignition = 1.0 }
+    if boosting && !e.boosting { e.ignition = e.flash }
     e.boosting = boosting
     e.ignition = e.ignition * std.f32.exp(-5.0 * dt)
     let n = e.puffs.len()

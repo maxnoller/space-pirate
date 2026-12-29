@@ -188,5 +188,5 @@ priv fn Hud.target_panel(h: Hud, mut c: engine.Canvas, font: engine.Font, s: ses
     let (w, tall, at) = (200.0 * ui, 5.0 * ui, y + 30.0 * ui)
     if shield is .Some(share) { bar(mut c, x - w, at, w, tall, share, HUD_SHIELD); at = at + 9.0 * ui }
     bar(mut c, x - w, at, w, tall, hull, color)
-    h.text(mut c, font, x, at + 24.0 * ui, distance_text(core.distance(target.position, shown.own.position)), 16.0, faded(INK, 0.85), .Right)
+    h.text(mut c, font, x, at + 24.0 * ui, h.contacts.units.distance(core.distance(target.position, shown.own.position)), 16.0, faded(INK, 0.85), .Right)
 }
