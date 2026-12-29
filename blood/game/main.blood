@@ -8,6 +8,8 @@
 ///      [--fly]                    straight into a new game, without the main menu
 ///      [--data DIR]               settings and saved games are here instead of the user's folder
 ///      [--script FILE]            without a window, played by a list of events: see `game/script.blood`
+///      [--show]                   the script plays in a window, in real time
+///      [--watch]                  measures the run: see `game/watch.blood`
 /// game --album DIR ...            pictures of the menus: see `game/album.blood`
 namespace game
 
@@ -28,6 +30,8 @@ pub struct Options {
     mute: bool = false
     validate: bool = false
     perf: bool = false
+    show: bool = false
+    watch: bool = false
     every: bool = false
 }
 
@@ -41,6 +45,8 @@ priv fn read_options(args: [str]) -> Options fails { std.Malformed, std.Overflow
         if a == "--fly" { o.fly = true; i = i + 1; continue }
         if a == "--every" { o.every = true; i = i + 1; continue }
         if a == "--perf" { o.perf = true; i = i + 1; continue }
+        if a == "--show" { o.show = true; i = i + 1; continue }
+        if a == "--watch" { o.watch = true; i = i + 1; continue }
         if a == "--mute" { o.mute = true; i = i + 1; continue }
         if i + 1 >= args.len() { fail std.Malformed { at: i } }
         let v = args[i + 1]
@@ -222,7 +228,11 @@ pub fn Flight.hear(mut f: Flight, mut scene: Scene, mut rocks: Rocks, mut n: Noi
                 f.camera.glide = 2.5
             }
             .Exploded { position, velocity, size } => { f.effects.explosion(position, velocity, size.to_f32()); n.explosion(mut s, position, 13.0) }
-            .Jumped { position, velocity, size, .. } => f.effects.flare(position, velocity, math.Vec3.new(0.4, 0.7, 1.0).scale(3.0), size.to_f32(), 0.45)
+            .Jumped { ship, way, position, velocity, size } => {
+                let (color, life) = if ship == own { (math.Vec3.new(0.45, 0.75, 1.0).scale(3.0), 0.4f32) }
+                    else if way == .Arrived { (math.Vec3.new(0.4, 0.7, 1.0).scale(3.0), 0.5f32) } else { (math.Vec3.new(0.4, 0.7, 1.0).scale(4.0), 0.45f32) }
+                f.effects.flare(position, velocity, color, size.to_f32(), life)
+            }
         }
     }
     for e in f.session.galaxy.events {
@@ -383,13 +393,17 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
     let work = engine.thread_time()
     let ready = false
     let told: u64 = 0
+    let watch = Watch { is_on: o.watch, start }
+    // A script without a window has its own clock and draws only what it is asked for.
+    let blind = o.script != "" && !o.show
     loop {
         pacer.wait(if o.demo > 0.0 { 0 } else { shell.frame_limit() })
         window.poll(mut input)
         if input.quit { break }
         let time = engine.now()
+        watch.frame(shell.state(f))
         // The demo runs on its own clock, so that its pictures are always the same.
-        let passed = if o.demo > 0.0 || o.script != "" { 1.0 / 30.0 } else { std.f64.min((time - last).to_f64() / 1.0e9, 0.25) }
+        let passed = if o.demo > 0.0 || blind { 1.0 / 30.0 } else { std.f64.min((time - last).to_f64() / 1.0e9, 0.25) }
         let worked = engine.thread_time()
         f.hud.perf.count(r, (time - last).to_f32() / 1.0e9, worked - work, match window.settings.present { .Vsync => "vsync", .Mailbox => "mailbox", .Immediate => "no sync" })
         work = worked
@@ -407,17 +421,19 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
             if f.new_sector { f.new_sector = false; rocks.clear(mut r) }
             rocks.update(mut r, mut f.session.world, errands, outcomes)
             // Frames of a script that nobody sees still take in what was made.
-            if o.script != "" { r.finish_shapes()? }
+            if blind { r.finish_shapes()? }
         }
+        watch.mark("loading and rocks")
         let acts: Vec<Act> = []
         if o.demo == 0.0 {
-            if o.script != "" { shell.draws = false }
+            if blind { shell.draws = false }
             acts = script.play(mut input, shell.menus.u, shell.state(f), if shell.menus.is_loading() { 0.0 } else { passed })
             for act in acts { if act is .Picture(_) { shell.draws = true } }
             if shell.frame(mut f, mut scene, mut rocks, mut noises, mut r, mut window, mut sounds, input, loader, passed.to_f32())? {
+                watch.mark("menu")
                 if o.mute { sounds.set_master(0.0) }
                 sounds.send(line)
-                if shell.quits || perform(acts, r, shell, f)? { break }
+                if shell.quits || perform(acts, r, window, shell, f)? { break }
                 continue
             }
             if !input.focused || shell.is_reading() { window.capture(false) }
@@ -436,6 +452,7 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
             if rocks.waiting > 0 || rocks.is_behind() { engine.sdl.Sdl.delay(1); continue }
         }
         f.step(input, mut shell.menus.actions, captured, reading, passed, if o.demo > 0.0 { .Some(f.act(o.scene, f.time)) } else { .None })
+        watch.mark("steps")
         f.hear(mut scene, mut rocks, mut noises, mut sounds)
         let looking = !reading && shell.menus.actions.held(input, FREE_LOOK)
         f.camera.look(looking, if captured { input.motion } else { math.Vec2.ZERO },
@@ -443,23 +460,28 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
         let over = o.demo > 0.0 && f.time + passed >= o.demo
         f.draw(mut r, mut scene, mut rocks, looking, captured || o.demo > 0.0, passed.to_f32())
         if reading { shell.page(mut f, mut r, mut window, input, passed.to_f32()) }
+        watch.mark("drawing")
         let (firing, full) = f.guns()
         noises.update(mut sounds, firing, full, passed.to_f32())
         f.exhaust.sound(mut sounds, noises.hum, !f.session.player.is_dead)
         sounds.listen(r.view.camera.position, r.view.camera.rotation)
         sounds.send(line)
+        watch.mark("sounds")
         if o.demo == 0.0 && shell.draws || over || o.every { r.end(o.demo > 0.0)? }
+        watch.mark("handing over")
         if over { break }
         if o.demo == 0.0 {
             shell.fly(mut f, r, mut window, input, parcels, receipts, reading, passed)
-            if perform(acts, r, shell, f)? { break }
+            watch.mark("menu keys and saving")
+            if perform(acts, r, window, shell, f)? { break }
         }
     }
-    if o.demo == 0.0 { shell.close(f, r, receipts) }
+    watch.report()
+    if o.demo == 0.0 { shell.close(mut f, r, receipts) }
 }
 
 priv fn run(o: Options, start: u64) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { engine.GpuError, std.sys.IoError, image.Error, shapes.Malformed } {
-    let shown = o.demo == 0.0 && o.script == ""
+    let shown = o.demo == 0.0 && (o.script == "" || o.show)
     if !engine.sdl.Sdl.init(if shown { engine.sdl.INIT_VIDEO | engine.sdl.INIT_GAMEPAD } else { engine.sdl.INIT_VIDEO }) { fail engine.failure("start") }
     defer engine.sdl.Sdl.quit()
     let window = if shown { engine.Window.open(c"Space Pirate", o.window)? } else { engine.Window.none() }

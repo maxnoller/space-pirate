@@ -1,0 +1,86 @@
+/// `--watch`: measures a whole run of the game and writes what it finds: how long loading takes, how long pictures take
+/// in the menus and in flight, what a long picture was busy with, and how the memory grows.
+namespace game
+
+/// Seconds between two reports.
+priv const REPORT: f64 = 60.0
+/// Milliseconds of work from which a picture is told about.
+priv const LONG: f32 = 4.0
+priv const MOST_TOLD: u32 = 60
+
+pub struct Watch {
+    pub is_on: bool = false
+    start: u64 = 0
+    /// What the program is doing, and since when it does that.
+    phase: str = ""
+    since: u64 = 0
+    /// Milliseconds: from picture to picture, and of work on the main thread.
+    frames: Vec<f32> = []
+    work: Vec<f32> = []
+    /// What the work of this picture was.
+    parts: Vec<(str, f32)> = []
+    /// The longest that each part ever took in this phase.
+    most: Vec<(str, f32)> = []
+    marked: u64 = 0
+    begun: u64 = 0
+    told: u32 = 0
+}
+
+/// Everything since the last mark was `part`.
+pub fn Watch.mark(mut w: Watch, part: str) needs { engine.sdl.Sdl } {
+    if !w.is_on { return }
+    let now = engine.thread_time()
+    let took = (now - w.marked).to_f32() / 1.0e6
+    w.marked = now
+    w.parts.push((part.clone(), took))
+    for i in 0..w.most.len() { if w.most[i].0 == part { w.most[i].1 = std.f32.max(w.most[i].1, took); return } }
+    w.most.push((part.clone(), took))
+}
+
+/// A picture begins; `phase` is what the last one belonged to.
+pub fn Watch.frame(mut w: Watch, phase: str) needs { engine.sdl.Sdl, std.sys.Fs, std.sys.Stdio } {
+    if !w.is_on { return }
+    let now = engine.now()
+    if w.phase != phase {
+        w.report()
+        std.sys.Stdio.eprintln("$phase after ${(now - w.start) / 1_000_000} ms")
+        w.phase = phase.clone()
+        w.since = now
+        w.most.clear()
+    } else {
+        let frame = (now - w.begun).to_f32() / 1.0e6
+        let work: f32 = 0.0
+        for (_, took) in w.parts { work += took }
+        w.frames.push(frame)
+        w.work.push(work)
+        if work > LONG && w.told < MOST_TOLD {
+            w.told += 1
+            let list = ""
+            for (part, took) in w.parts { if took > 0.3 { list = "$list  $part ${ms(took)}" } }
+            std.sys.Stdio.eprintln("  long: $phase, ${(now - w.since) / 1_000_000} ms in: ${ms(frame)}, work ${ms(work)}:$list")
+        }
+        if (now - w.since).to_f64() / 1.0e9 > REPORT { w.report(); w.since = now }
+    }
+    w.parts.clear()
+    w.begun = now
+    w.marked = engine.thread_time()
+}
+
+/// Writes what was measured since the last report.
+pub fn Watch.report(mut w: Watch) needs { std.sys.Fs, std.sys.Stdio } {
+    if w.frames.len() < 2 { w.frames.clear(); w.work.clear(); return }
+    let (average, rare, most, _) = spread_of(w.frames)
+    let (work, rare_work, most_work, _) = spread_of(w.work)
+    let list = ""
+    for (part, took) in w.most { list = "$list  $part ${digits(took)}" }
+    std.sys.Stdio.eprintln("${w.phase}: ${w.frames.len()} pictures, average ${ms(average)}, 99% ${digits(rare)}, longest ${digits(most)}; work ${ms(work)}, 99% ${digits(rare_work)}, most ${digits(most_work)}; memory ${memory()} MB\n  most of each part:$list")
+    w.frames.clear()
+    w.work.clear()
+}
+
+/// What the program has in the main memory.
+priv fn memory() -> u64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/self/statm") catch { _ => { return 0 } }
+    let words = text.trim().split(" ")
+    if words.len() < 2 { 0 } else { (std.num.parse_u64(words[1]) ?? 0) / 256 }
+}

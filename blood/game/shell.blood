@@ -31,6 +31,8 @@ pub struct Shell {
     /// The new game waits for its rocks: since when (`engine.now`), and how many meshes were missing at most.
     arrived: u64 = 0
     missing: u64 = 0
+    /// A saved game waits for its picture, which the card is still making; true: the quick save.
+    waiting: Option<(engine.Snapshot, bool)> = .None
     /// What was to be seen before the pause menu opened, for the next save.
     view: Option<image.Image> = .None
     focused: bool = true
@@ -284,17 +286,17 @@ priv fn Shell.settle(mut s: Shell, receipts: std.sync.Channel<ui.Receipt>, all: 
 /// In flight and on the pages of the game, after the picture: the keys that belong to the menus, automatic saves, the gamepad's motors.
 pub fn Shell.fly(mut s: Shell, mut f: Flight, r: engine.Renderer, mut window: engine.Window, i: engine.Input, parcels: std.sync.Channel<ui.Parcel>, receipts: std.sync.Channel<ui.Receipt>, reading: bool, passed: f64) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
     s.settle(receipts, false)
+    s.finish_save(mut f, r, false)
     let trouble = f.save_trouble()
     // A key in flight changes the setting too, or the next change of another one would undo it.
     s.menus.settings.set(.AimAssist, f.session.player.assist.tag().to_f64())
-    if s.pressed(i, QUICK_SAVE) { if trouble == "" { s.menus.quick_save(f.session.galaxy, s.sight(r)) } else { s.say(mut f, trouble) } }
-    if s.pressed(i, QUICK_LOAD) { s.settle(receipts, true); s.menus.quick_load() }
-    if s.menus.is_autosave_due(passed) && trouble == "" { s.menus.autosave(f.session.galaxy, s.sight(r)) }
-    for parcel in move std.mem.take(mut s.menus.outbox) { let _ = parcels.try_send(move parcel) }
+    if s.pressed(i, QUICK_SAVE) { if trouble == "" { s.begin_save(mut f, r, true) } else { s.say(mut f, trouble) } }
+    if s.pressed(i, QUICK_LOAD) { s.finish_save(mut f, r, true); s.send(parcels); s.settle(receipts, true); s.menus.quick_load() }
+    if s.menus.is_autosave_due(passed) && trouble == "" { s.begin_save(mut f, r, false) }
     s.open_pages(mut f, r, mut window, i, reading)
     if !s.is_reading() { f.reports.clear() }
     // On a page the other keys belong to the page, also in the picture in which it closes.
-    if reading || s.is_reading() { return }
+    if reading || s.is_reading() { s.send(parcels); return }
     if s.pressed(i, CYCLE_QUALITY) {
         s.menus.settings.set(.Preset, ((s.menus.settings.pick(.Preset) + 1) % 3).to_f64())
         f.hud.say("GRAPHICS: ${ui.Setting.Preset.text(s.menus.settings.get(.Preset), s.menus.machine).upper()}")
@@ -304,6 +306,8 @@ pub fn Shell.fly(mut s: Shell, mut f: Flight, r: engine.Renderer, mut window: en
     let help = s.pressed(i, TOGGLE_HELP)
     if help || s.pressed(i, PAUSE_MENU) {
         s.view = s.snapshot(r)
+        s.finish_save(mut f, r, true)
+        s.send(parcels)
         s.settle(receipts, true)
         s.menus.open_pause(f.session.galaxy)
         s.menus.blocked = trouble
@@ -311,6 +315,37 @@ pub fn Shell.fly(mut s: Shell, mut f: Flight, r: engine.Renderer, mut window: en
         f.controls.let_go()
         window.capture(false)
     }
+    s.send(parcels)
+}
+
+priv fn Shell.send(mut s: Shell, parcels: std.sync.Channel<ui.Parcel>) {
+    for parcel in move std.mem.take(mut s.menus.outbox) { let _ = parcels.try_send(move parcel) }
+}
+
+/// Orders the picture of a saved game from the card. The game is saved when it is there, a few frames later:
+/// waiting for it would be a jerk in flight.
+priv fn Shell.begin_save(mut s: Shell, mut f: Flight, r: engine.Renderer, quick: bool) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
+    if s.waiting.is_some() { return }
+    // On a page the picture is the flight from before.
+    if s.is_reading() { s.save(mut f, s.view.clone(), quick); return }
+    let ordered = r.order_snapshot(PICTURE.0, PICTURE.1) catch { engine.GpuError { .. } => { s.save(mut f, .None, quick); return } }
+    s.waiting = .Some((ordered, quick))
+}
+
+/// Saves the game whose picture has arrived; with `wait`, any that is underway.
+priv fn Shell.finish_save(mut s: Shell, mut f: Flight, r: engine.Renderer, wait: bool) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
+    let .Some((ordered, quick)) = s.waiting else { return }
+    if !wait && !r.is_there_yet(ordered) { return }
+    s.waiting = .None
+    let picture: Option<image.Image> = try { .Some(r.take_snapshot(ordered)?) } catch { engine.GpuError { .. } => .None }
+    s.save(mut f, move picture, quick)
+}
+
+priv fn Shell.save(mut s: Shell, mut f: Flight, move picture: Option<image.Image>, quick: bool) needs { std.sys.Clock, std.sys.Fs } {
+    // The ship may have been lost meanwhile. An automatic save stays due.
+    let trouble = f.save_trouble()
+    if trouble != "" { if quick { s.say(mut f, trouble) } }
+    else if quick { s.menus.quick_save(f.session.galaxy, move picture) } else { s.menus.autosave(f.session.galaxy, move picture) }
 }
 
 priv fn Shell.pressed(s: Shell, i: engine.Input, action: u64) -> bool { s.menus.actions.pressed(i, action) }
@@ -334,9 +369,10 @@ priv fn Shell.snapshot(s: Shell, r: engine.Renderer) -> Option<image.Image> need
 priv fn Shell.sight(s: Shell, r: engine.Renderer) -> Option<image.Image> needs { engine.sdl.Sdl } { if s.is_reading() { s.view.clone() } else { s.snapshot(r) } }
 
 /// The program ends, maybe because somebody closed the window: nothing is lost.
-pub fn Shell.close(mut s: Shell, f: Flight, r: engine.Renderer, receipts: std.sync.Channel<ui.Receipt>) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
+pub fn Shell.close(mut s: Shell, mut f: Flight, r: engine.Renderer, receipts: std.sync.Channel<ui.Receipt>) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
     s.settle(receipts, true)
     s.menus.sends = false
+    s.finish_save(mut f, r, true)
     if s.flying && !s.quits && f.save_trouble() == "" { s.menus.autosave(f.session.galaxy, s.sight(r)) }
     s.menus.write_settings()
 }
@@ -364,6 +400,7 @@ pub fn Flight.follow(mut f: Flight, s: ui.Settings) {
     f.hud.opacity = s.share(.HudOpacity)
     f.hud.circle = s.share(.SteeringCircle)
     f.hud.contacts.units = s.units()
+    f.hud.contacts.vision = s.vision()
     f.controls.sensitivity = s.share(.MouseSensitivity).to_f64()
     f.controls.deadzone = s.share(.MouseDeadzone).to_f64()
     f.controls.curve = s.get(.MouseCurve)

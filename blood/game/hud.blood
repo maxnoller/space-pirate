@@ -16,6 +16,8 @@ pub const HUD_SHADOW: engine.Color = engine.Color { r: 0.0, g: 0.02, b: 0.04, a:
 priv const NOSE_DISTANCE: f32 = 2000.0
 /// Further away nobody shoots, metres.
 priv const SHOT_RANGE: f32 = 3000.0
+/// Pixels per unit below which letters become hard to read.
+priv const SMALLEST: f32 = 0.86
 priv const GAUGE_HEIGHT: f32 = 220.0
 
 @derive(Copy, Eq) pub enum Align { Left, Middle, Right }
@@ -63,8 +65,21 @@ pub fn Hud.hit(mut h: Hud, killed: bool) { h.hit_killed = killed; h.hit_left = i
 
 priv fn faded(c: engine.Color, a: f32) -> engine.Color { engine.Color { a, ..c } }
 
+/// The height of letters in pixels.
+pub fn Hud.letters(h: Hud, size: f32) -> f32 { std.f32.max(std.f32.floor(size * h.ui), 11.0) }
+
+// Colours with a meaning follow the colour vision setting.
+pub fn Hud.good(h: Hud) -> engine.Color { good_in(h.contacts.vision) }
+pub fn Hud.warn(h: Hud) -> engine.Color { warn_in(h.contacts.vision) }
+pub fn Hud.bad(h: Hud) -> engine.Color { bad_in(h.contacts.vision) }
+/// Light where good is blue already.
+pub fn Hud.shield(h: Hud) -> engine.Color { if h.contacts.vision == .Standard { HUD_SHIELD } else { engine.Color { r: 0.85, g: 0.9, b: 1.0, a: 0.95 } } }
+priv fn good_in(v: ui.Vision) -> engine.Color { if v == .Standard { HUD_GOOD } else { faded(v.signals().good, 0.95) } }
+priv fn warn_in(v: ui.Vision) -> engine.Color { if v == .Standard { HUD_WARN } else { faded(v.signals().warn, 0.95) } }
+priv fn bad_in(v: ui.Vision) -> engine.Color { if v == .Standard { HUD_HOSTILE } else { faded(v.signals().bad, 0.95) } }
+
 pub fn Hud.text(h: Hud, mut c: engine.Canvas, font: engine.Font, x: f32, y: f32, text: str, size: f32, color: engine.Color, align: Align) {
-    let px = std.f32.floor(size * h.ui)
+    let px = h.letters(size)
     let left = match align { .Left => x, .Middle => x - font.width(text, px) * 0.5, .Right => x - font.width(text, px) }
     c.text_behind(font, left, y, px, faded(HUD_SHADOW, HUD_SHADOW.a * color.a), text, std.f32.max(px / 12.0, 1.0))
     let _ = c.text(font, left, y, px, color, text)
@@ -91,7 +106,9 @@ pub fn Hud.target(h: Hud, s: session.Session) -> Option<collide.Of> {
 
 pub fn Hud.draw(mut h: Hud, mut c: engine.Canvas, r: engine.Renderer, s: session.Session, scene: Scene, stick: session.Controls, camera: CameraRig, shown: Shown, dt: f32) {
     let (w, height) = (r.width().to_f32(), r.height().to_f32())
-    h.ui = height / 1080.0 * h.scale
+    let share = height / 1080.0
+    // On a small screen the instruments shrink less than the picture, so that they stay readable.
+    h.ui = std.f32.max(share, std.f32.min(SMALLEST, share * 1.3)) * h.scale
     h.size = math.Vec2.new(w, height)
     h.message_left = std.f32.max(h.message_left - dt, 0.0)
     h.hit_left = std.f32.max(h.hit_left - dt, 0.0)
@@ -102,7 +119,7 @@ pub fn Hud.draw(mut h: Hud, mut c: engine.Canvas, r: engine.Renderer, s: session
     h.draw_panels(mut c, r, s, camera, flying, shown, dt)
     if flying { if s.world.find(s.player.ship) is .Some(i) { h.instruments(mut c, r, s, i, stick, camera, shown, dt) } }
     if h.perf.is_on { h.perf.draw(mut c, r) } else { h.text(mut c, r.font, w - 24.0 * ui, 36.0 * ui, "${h.fps.round().to_i32()} FPS", 17.0, HUD_LABEL, .Right) }
-    if !shown.captured { h.text(mut c, r.font, w * 0.5, height * 0.3, "MOUSE RELEASED  -  CLICK TO FLY", 22.0, HUD_WARN, .Middle) }
+    if !shown.captured { h.text(mut c, r.font, w * 0.5, height * 0.3, "MOUSE RELEASED  -  CLICK TO FLY", 22.0, h.warn(), .Middle) }
     if h.message_left > 0.0 {
         h.text(mut c, r.font, w * 0.5, height * 0.2, h.message, 30.0, faded(HUD_MAIN, std.f32.min(h.message_left / 0.4, 1.0)), .Middle)
     }
@@ -136,7 +153,7 @@ priv fn Hud.instruments(mut h: Hud, mut c: engine.Canvas, r: engine.Renderer, s:
             }
         }
         if h.hit_left > 0.0 {
-            let color = if h.hit_killed { HUD_HOSTILE } else { engine.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }
+            let color = if h.hit_killed { h.bad() } else { engine.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }
             let near = (if h.hit_killed { 34.0 } else { 31.0 }) * ui * 0.7071
             let far = near + (if h.hit_killed { 12.0 } else { 8.0 }) * ui * 0.7071
             for (x, y) in [(1.0f32, 1.0f32), (-1.0f32, 1.0f32), (-1.0f32, -1.0f32), (1.0f32, -1.0f32)] { stroke(mut c, p, x * near, y * near, x * far, y * far, thin * 1.6, color) }
@@ -150,17 +167,17 @@ priv fn Hud.instruments(mut h: Hud, mut c: engine.Canvas, r: engine.Renderer, s:
         let eye = r.view.camera.position
         let out = 11.0 * ui
         if r.view.project(eye.add(math.DVec3.from_f32(way)), r.width(), r.height()) is .Some(p) {
-            ring(mut c, p, out, thin, HUD_GOOD)
-            stroke(mut c, p, 0.0, -out, 0.0, -out * 1.8, thin, HUD_GOOD)
-            stroke(mut c, p, -out, 0.0, -out * 1.8, 0.0, thin, HUD_GOOD)
-            stroke(mut c, p, out, 0.0, out * 1.8, 0.0, thin, HUD_GOOD)
-            dot(mut c, p, 2.0 * ui, HUD_GOOD)
+            ring(mut c, p, out, thin, h.good())
+            stroke(mut c, p, 0.0, -out, 0.0, -out * 1.8, thin, h.good())
+            stroke(mut c, p, -out, 0.0, -out * 1.8, 0.0, thin, h.good())
+            stroke(mut c, p, out, 0.0, out * 1.8, 0.0, thin, h.good())
+            dot(mut c, p, 2.0 * ui, h.good())
         }
         if r.view.project(eye.sub(math.DVec3.from_f32(way)), r.width(), r.height()) is .Some(p) {
             let k = out * 0.7
-            ring(mut c, p, out, thin, HUD_WARN)
-            stroke(mut c, p, -k, -k, k, k, thin, HUD_WARN)
-            stroke(mut c, p, -k, k, k, -k, thin, HUD_WARN)
+            ring(mut c, p, out, thin, h.warn())
+            stroke(mut c, p, -k, -k, k, k, thin, h.warn())
+            stroke(mut c, p, -k, k, k, -k, thin, h.warn())
         }
     }
 
@@ -187,11 +204,11 @@ priv fn Hud.instruments(mut h: Hud, mut c: engine.Canvas, r: engine.Renderer, s:
     let x = middle.x + 320.0 * ui
     let top = middle.y + 30.0 * ui
     let boost = (ship.boost_energy / ship.stats.boost_energy_max).to_f32()
-    let color = if ship.boost_locked || boost < 0.2 { HUD_WARN } else { HUD_MAIN }
+    let color = if ship.boost_locked || boost < 0.2 { h.warn() } else { HUD_MAIN }
     h.gauge(mut c, x, top, 0.0, boost, faded(color, 0.75))
     h.text(mut c, r.font, x - 12.0 * ui, top + 30.0 * ui, "BOOST", 17.0, color, .Right)
     h.text(mut c, r.font, x - 12.0 * ui, top + 50.0 * ui, "${(boost * 100.0).round().to_i32()}%", 17.0, HUD_LABEL, .Right)
-    if ship.is_boosting { h.text(mut c, r.font, x - 12.0 * ui, top + 76.0 * ui, "ACTIVE", 17.0, HUD_WARN, .Right) }
+    if ship.is_boosting { h.text(mut c, r.font, x - 12.0 * ui, top + 76.0 * ui, "ACTIVE", 17.0, h.warn(), .Right) }
 
     h.heat(mut c, r.font, craft, math.Vec2.new(x + 20.0 * ui, top))
     h.states(mut c, r.font, s, ship, camera, shown.looking)
@@ -208,11 +225,11 @@ priv fn Hud.heat(h: Hud, mut c: engine.Canvas, font: engine.Font, craft: world.C
     let .Some(gun) = craft.gun else { return }
     let ui = h.ui
     let heat = (gun.heat / 100.0).to_f32()
-    let color = if gun.overheated { HUD_HOSTILE } else if heat > 0.7 { HUD_WARN } else { HUD_MAIN }
+    let color = if gun.overheated { h.bad() } else if heat > 0.7 { h.warn() } else { HUD_MAIN }
     h.gauge(mut c, at.x, at.y, 0.0, heat, faded(color, 0.75))
     let (x, y) = (at.x + 42.0 * ui, at.y + 30.0 * ui)
     h.text(mut c, font, x, y, "HEAT", 17.0, color, .Left)
-    if gun.overheated { h.text(mut c, font, x, y + 20.0 * ui, "COOLING", 17.0, HUD_HOSTILE, .Left) }
+    if gun.overheated { h.text(mut c, font, x, y + 20.0 * ui, "COOLING", 17.0, h.bad(), .Left) }
     if craft.cannon is .Some(cannon) {
         let ready = cannon.readiness()
         h.gauge(mut c, at.x + 20.0 * ui, at.y, 0.0, (if cannon.charge > 0.0 { cannon.charge } else { ready }).to_f32(), faded(HUD_PLASMA, if cannon.charge > 0.0 { 0.85 } else { 0.35 }))
@@ -244,7 +261,7 @@ priv fn Hud.bracket(h: Hud, mut c: engine.Canvas, r: engine.Renderer, s: session
     }
     let .Some(p) = r.view.project(place_of(at), r.width(), r.height()) else { return }
     let away = std.f32.max(place_of(at).sub(r.view.camera.position).length().to_f32(), 1.0)
-    let color = relation_color(target.relation)
+    let color = relation_color(h.contacts.vision, target.relation)
     let size = std.f32.clamp(half * r.view.pixels / away, 24.0 * ui, 260.0 * ui)
     let arm = std.f32.min(size * 0.45, 26.0 * ui)
     for (x, y) in [(1.0f32, 1.0f32), (-1.0f32, 1.0f32), (1.0f32, -1.0f32), (-1.0f32, -1.0f32)] {
@@ -256,7 +273,7 @@ priv fn Hud.bracket(h: Hud, mut c: engine.Canvas, r: engine.Renderer, s: session
     c.box(left, top, 56.0 * ui * hull.to_f32(), 4.0 * ui, color, 0.0)
     if shield is .Some(share) {
         c.box(left, top - 6.0 * ui, 56.0 * ui, 4.0 * ui, HUD_SHADOW, 0.0)
-        c.box(left, top - 6.0 * ui, 56.0 * ui * share.to_f32(), 4.0 * ui, HUD_SHIELD, 0.0)
+        c.box(left, top - 6.0 * ui, 56.0 * ui * share.to_f32(), 4.0 * ui, h.shield(), 0.0)
     }
     if craft.tracker is .Some(tracker) { if tracker.locked { h.text(mut c, r.font, p.x, p.y + size + 40.0 * ui, "LOCKED", 13.0, color, .Middle) } }
     h.text(mut c, r.font, p.x, p.y + size + 23.0 * ui, h.contacts.units.distance(core.distance(at, shown.own.position)), 17.0, color, .Middle)
@@ -272,8 +289,8 @@ priv fn Hud.bracket(h: Hud, mut c: engine.Canvas, r: engine.Renderer, s: session
                 dot(mut c, q, 2.0 * ui, color)
                 // Aim assist will bring the next shot onto the target.
                 if s.world.is_assisted(i, false) {
-                    ring(mut c, q, 9.0 * ui, w * 1.8, HUD_GOOD)
-                    ring(mut c, q, 13.0 * ui, w, HUD_GOOD)
+                    ring(mut c, q, 9.0 * ui, w * 1.8, h.good())
+                    ring(mut c, q, 13.0 * ui, w, h.good())
                 }
             }
         }
@@ -296,7 +313,7 @@ priv fn Hud.speed(h: Hud, mut c: engine.Canvas, font: engine.Font, ship: flight.
     let tall = GAUGE_HEIGHT * ui
     let forward = std.f32.clamp(-now.rotation.conjugate().mul_vec3(now.velocity).z, low, high)
     let zero = on_scale(0.0, low, high)
-    h.gauge(mut c, at.x, at.y, zero, on_scale(forward, low, high), faded(if ship.is_boosting { HUD_WARN } else { HUD_MAIN }, 0.7))
+    h.gauge(mut c, at.x, at.y, zero, on_scale(forward, low, high), faded(if ship.is_boosting { h.warn() } else { HUD_MAIN }, 0.7))
     let most = at.y + tall * (1.0 - on_scale(ship.stats.max_speed_forward.to_f32(), low, high))
     c.line(at.x - 4.0 * ui, most, at.x + 14.0 * ui, most, line, HUD_DIM)
     let y = at.y + tall * (1.0 - zero)
@@ -318,17 +335,17 @@ priv fn on_scale(x: f32, low: f32, high: f32) -> f32 { (x - low) / (high - low) 
 /// What is switched on, in boxes at the bottom; at the top in the cockpit, whose instruments are below.
 priv fn Hud.states(h: Hud, mut c: engine.Canvas, font: engine.Font, s: session.Session, ship: flight.Ship, camera: CameraRig, looking: bool) {
     let list: Vec<(str, engine.Color)> = []
-    list.push(if ship.flight_assist { ("FA ON", HUD_GOOD) } else { ("FA OFF", HUD_WARN) })
-    if ship.full_stop { list.push(("FULL STOP", HUD_WARN)) }
-    if ship.is_boosting { list.push(("BOOST", HUD_WARN)) }
+    list.push(if ship.flight_assist { ("FA ON", h.good()) } else { ("FA OFF", h.warn()) })
+    if ship.full_stop { list.push(("FULL STOP", h.warn())) }
+    if ship.is_boosting { list.push(("BOOST", h.warn())) }
     match ship.travel {
         .Charging => list.push(("CHARGING", HUD_MAIN))
         .Active => list.push(("TRAVEL", HUD_MAIN))
-        .Braking => list.push(("BRAKING", HUD_WARN))
+        .Braking => list.push(("BRAKING", h.warn()))
         .Off => {}
     }
-    if s.player.autopilot is .Some(_) { list.push(("AUTOPILOT", HUD_GOOD)) }
-    if s.player.docking is .Granted { .. } { list.push(("DOCKING", HUD_GOOD)) }
+    if s.player.autopilot is .Some(_) { list.push(("AUTOPILOT", h.good())) }
+    if s.player.docking is .Granted { .. } { list.push(("DOCKING", h.good())) }
     if camera.mode == .Cockpit { list.push(("COCKPIT", HUD_LABEL)) } else {
         let tenths = (camera.zoom * 10.0).round().to_u32()
         list.push(("CHASE ${tenths / 10}.${tenths % 10}x", HUD_LABEL))
