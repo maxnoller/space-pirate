@@ -1,0 +1,53 @@
+namespace flight
+
+test "events tell what changed, with the ship's id" {
+    let ship = Ship.new(7, .Marlin)
+    let events: Vec<Event> = []
+    ship.set_flight_assist(true, mut events)
+    assert events.is_empty()
+    ship.set_flight_assist(false, mut events)
+    ship.request_full_stop(mut events)
+    ship.engage_travel(mut events)
+    assert events == [
+        Event { ship: 7, what: .FlightAssist(false) },
+        Event { ship: 7, what: .FullStop(true) },
+        Event { ship: 7, what: .Travel(.Charging) },
+    ]
+}
+
+test "travel charges, races, brakes and hands back to flight" {
+    let ship = Ship.new(1, .Marlin)
+    let events: Vec<Event> = []
+    ship.engage_travel(mut events)
+    for _ in 0..400 { ship.step(Command {}, DT, mut events) }
+    assert ship.speed() == 3000.0
+    ship.stop_travel(false, mut events)
+    for _ in 0..200 { ship.step(Command {}, DT, mut events) }
+    assert events == [
+        Event { ship: 1, what: .Travel(.Charging) },
+        Event { ship: 1, what: .Travel(.Active) },
+        Event { ship: 1, what: .Travel(.Braking) },
+        Event { ship: 1, what: .Travel(.Off) },
+    ]
+}
+
+test "only a hard bounce is a crash" {
+    let ship = Ship.new(2, .Mule)
+    let events: Vec<Event> = []
+    ship.bounce(core.vec3(3.0, 0.0, 0.0), math.Vec3.ZERO, mut events)
+    assert events.is_empty()
+    ship.bounce(core.vec3(-3.0, 0.0, 0.0), math.Vec3.ZERO, mut events)
+    assert events == [Event { ship: 2, what: .Crash(6.0) }]
+}
+
+test "view goes from the step before to the last one" {
+    let ship = Ship.new(3, .Jackal)
+    let events: Vec<Event> = []
+    ship.place(core.vec3(100.0, 0.0, 0.0), math.Quat.IDENTITY, core.vec3(60.0, 0.0, 0.0))
+    assert ship.view(0.5).position == ship.position
+    ship.set_flight_assist(false, mut events)
+    ship.step(Command {}, DT, mut events)
+    assert ship.view(0.0).position == core.vec3(100.0, 0.0, 0.0)
+    assert ship.view(0.5).position == core.vec3(100.5, 0.0, 0.0)
+    assert ship.view(1.0).position == ship.position
+}

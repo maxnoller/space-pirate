@@ -1,0 +1,6 @@
+/// How ships move: thrusters, flight assist, boost and travel drive. Pure.
+Package {
+    name: "flight"
+    deps: [Dep { name: "core" }, Dep { name: "data" }, Dep { name: "math", source: .Blood }]
+    test_deps: [Dep { name: "parity", caps: [.Env, .Fs, .Stdio] }]
+}

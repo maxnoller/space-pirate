@@ -1,0 +1,196 @@
+namespace data
+
+/// How a ship class flies. Thrust in newtons, speeds in m/s, angles in degrees. In a ship's own frame
+/// +X is right, +Y is up and -Z is forward.
+pub struct ShipStats {
+    pub mass_kg: f64
+    /// Main engine.
+    pub thrust_forward: f64
+    /// Retro thrusters.
+    pub thrust_reverse: f64
+    /// Left and right.
+    pub thrust_lateral: f64
+    pub thrust_up: f64
+    pub thrust_down: f64
+    /// The limits per axis are those of flight assist; without it only the absolute one holds.
+    pub max_speed_forward: f64
+    pub max_speed_reverse: f64
+    pub max_speed_lateral: f64
+    pub max_speed_vertical: f64
+    pub max_speed_absolute: f64 = 700.0
+    /// Pitch, yaw, roll per second.
+    pub max_rotation_rate_deg: math.Vec3
+    /// Pitch, yaw, roll per second squared.
+    pub rotation_accel_deg: math.Vec3
+    /// Seconds in which flight assist removes a velocity error, once thrust is no longer the limit.
+    pub fa_linear_response: f64
+    pub fa_angular_response: f64
+    pub boost_thrust_multiplier: f64 = 2.2
+    pub boost_max_speed: f64
+    pub boost_energy_max: f64 = 100.0
+    pub boost_drain_per_second: f64 = 25.0
+    pub boost_regen_per_second: f64 = 12.0
+    /// Seconds after boosting before energy comes back.
+    pub boost_regen_delay: f64 = 1.5
+    /// Once the tank ran dry, boost needs this much to start again.
+    pub boost_min_to_start: f64 = 15.0
+    /// Throttle change per second while the key is held; the full range is 1.
+    pub throttle_rate: f64 = 0.75
+    pub travel_speed: f64
+}
+
+priv const DEGREES: f32 = (std.f64.PI / 180.0).to_f32()
+
+pub fn ShipStats.max_rotation_rate(s: ShipStats) -> math.Vec3 { s.max_rotation_rate_deg.scale(DEGREES) }
+pub fn ShipStats.rotation_accel(s: ShipStats) -> math.Vec3 { s.rotation_accel_deg.scale(DEGREES) }
+
+pub fn ShipClass.stats(class: ShipClass) -> ShipStats {
+    match class {
+        .Marlin => ShipStats {
+            mass_kg: 14_000.0
+            thrust_forward: 420_000.0
+            thrust_reverse: 280_000.0
+            thrust_lateral: 238_000.0
+            thrust_up: 266_000.0
+            thrust_down: 210_000.0
+            max_speed_forward: 220.0
+            max_speed_reverse: 70.0
+            max_speed_lateral: 80.0
+            max_speed_vertical: 80.0
+            max_rotation_rate_deg: math.Vec3 { x: 90.0, y: 65.0, z: 120.0 }
+            rotation_accel_deg: math.Vec3 { x: 300.0, y: 220.0, z: 360.0 }
+            fa_linear_response: 0.3
+            fa_angular_response: 0.08
+            boost_max_speed: 400.0
+            travel_speed: 3000.0
+        }
+        .Mule => ShipStats {
+            mass_kg: 420_000.0
+            thrust_forward: 3_780_000.0
+            thrust_reverse: 2_520_000.0
+            thrust_lateral: 1_680_000.0
+            thrust_up: 1_890_000.0
+            thrust_down: 1_680_000.0
+            max_speed_forward: 150.0
+            max_speed_reverse: 40.0
+            max_speed_lateral: 30.0
+            max_speed_vertical: 30.0
+            max_rotation_rate_deg: math.Vec3 { x: 22.0, y: 20.0, z: 28.0 }
+            rotation_accel_deg: math.Vec3 { x: 28.0, y: 24.0, z: 36.0 }
+            fa_linear_response: 0.9
+            fa_angular_response: 0.3
+            boost_thrust_multiplier: 1.8
+            boost_max_speed: 240.0
+            boost_drain_per_second: 18.0
+            boost_regen_per_second: 6.0
+            throttle_rate: 0.4
+            travel_speed: 2200.0
+        }
+        .Burrow => ShipStats {
+            mass_kg: 380_000.0
+            thrust_forward: 3_610_000.0
+            thrust_reverse: 3_420_000.0
+            thrust_lateral: 2_280_000.0
+            thrust_up: 2_470_000.0
+            thrust_down: 2_280_000.0
+            max_speed_forward: 140.0
+            max_speed_reverse: 60.0
+            max_speed_lateral: 40.0
+            max_speed_vertical: 40.0
+            max_rotation_rate_deg: math.Vec3 { x: 26.0, y: 24.0, z: 32.0 }
+            rotation_accel_deg: math.Vec3 { x: 34.0, y: 30.0, z: 42.0 }
+            fa_linear_response: 0.8
+            fa_angular_response: 0.26
+            boost_thrust_multiplier: 1.8
+            boost_max_speed: 220.0
+            boost_drain_per_second: 18.0
+            boost_regen_per_second: 6.0
+            throttle_rate: 0.45
+            travel_speed: 2000.0
+        }
+        .Jackal => ShipStats {
+            mass_kg: 11_000.0
+            thrust_forward: 297_000.0
+            thrust_reverse: 165_000.0
+            thrust_lateral: 165_000.0
+            thrust_up: 176_000.0
+            thrust_down: 143_000.0
+            max_speed_forward: 205.0
+            max_speed_reverse: 60.0
+            max_speed_lateral: 70.0
+            max_speed_vertical: 70.0
+            max_rotation_rate_deg: math.Vec3 { x: 80.0, y: 60.0, z: 130.0 }
+            rotation_accel_deg: math.Vec3 { x: 240.0, y: 180.0, z: 380.0 }
+            fa_linear_response: 0.38
+            fa_angular_response: 0.11
+            boost_thrust_multiplier: 2.4
+            boost_max_speed: 370.0
+            boost_drain_per_second: 30.0
+            boost_regen_per_second: 10.0
+            throttle_rate: 0.8
+            travel_speed: 2800.0
+        }
+        .Warden => ShipStats {
+            mass_kg: 310_000.0
+            thrust_forward: 5_270_000.0
+            thrust_reverse: 3_100_000.0
+            thrust_lateral: 2_790_000.0
+            thrust_up: 2_790_000.0
+            thrust_down: 2_480_000.0
+            max_speed_forward: 190.0
+            max_speed_reverse: 60.0
+            max_speed_lateral: 50.0
+            max_speed_vertical: 50.0
+            max_rotation_rate_deg: math.Vec3 { x: 42.0, y: 34.0, z: 50.0 }
+            rotation_accel_deg: math.Vec3 { x: 80.0, y: 64.0, z: 95.0 }
+            fa_linear_response: 0.55
+            fa_angular_response: 0.18
+            boost_thrust_multiplier: 2.0
+            boost_max_speed: 320.0
+            boost_drain_per_second: 20.0
+            boost_regen_per_second: 9.0
+            throttle_rate: 0.6
+            travel_speed: 2400.0
+        }
+        // Not tuned by hand yet: by role.
+        .Skiff => fighter(2600.0)
+        .Tern => freighter(2600.0)
+        .Drover => freighter(1700.0)
+        .Quarry => ordinary(150.0, core.vec3(12.0, 9.0, 7.0), 120.0, 190.0, core.vec3(24.0, 24.0, 34.0), 1600.0)
+        .Kestrel => fighter(3200.0)
+        .Reaver => fighter(2500.0)
+        .Bastion => ordinary(110.0, core.vec3(20.0, 14.0, 12.0), 170.0, 290.0, core.vec3(48.0, 42.0, 80.0), 1500.0)
+    }
+}
+
+priv fn fighter(travel_speed: f64) -> ShipStats {
+    ordinary(12.0, core.vec3(28.0, 20.0, 16.0), 205.0, 350.0, core.vec3(84.0, 62.0, 130.0), travel_speed)
+}
+
+priv fn freighter(travel_speed: f64) -> ShipStats {
+    ordinary(180.0, core.vec3(13.0, 9.0, 7.0), 130.0, 200.0, core.vec3(24.0, 24.0, 34.0), travel_speed)
+}
+
+/// `accel`: forward, reverse and sideways in m/s². `turn`: pitch, yaw and roll in degrees per second.
+priv fn ordinary(tons: f64, accel: math.Vec3, speed: f64, boost: f64, turn: math.Vec3, travel_speed: f64) -> ShipStats {
+    let kg = tons * 1000.0
+    let sideways = accel.z.to_f64() * kg
+    ShipStats {
+        mass_kg: kg
+        thrust_forward: accel.x.to_f64() * kg
+        thrust_reverse: accel.y.to_f64() * kg
+        thrust_lateral: sideways
+        thrust_up: sideways * 1.1
+        thrust_down: sideways * 0.9
+        max_speed_forward: speed
+        max_speed_reverse: speed * 0.3
+        max_speed_lateral: speed * 0.35
+        max_speed_vertical: speed * 0.35
+        max_rotation_rate_deg: turn
+        rotation_accel_deg: turn.scale(2.4)
+        fa_linear_response: 0.4
+        fa_angular_response: 0.12
+        boost_max_speed: boost
+        travel_speed
+    }
+}

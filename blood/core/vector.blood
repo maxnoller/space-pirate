@@ -104,7 +104,22 @@ pub fn to_local(b: math.Mat3, v: math.Vec3) -> math.Vec3 {
     math.Vec3 { x: b.x_axis.dot(v), y: b.y_axis.dot(v), z: b.z_axis.dot(v) }
 }
 
-pub fn normalized_quat(q: math.Quat) -> math.Quat {
-    let l = q.dot(q).sqrt()
+/// `rotation` after turning by `turn`, an axis times an angle in the world's frame. Angles below about
+/// 1.5 rad. The steps are those of the Jolt physics engine, so that a flight ends with the same bits.
+pub fn turned(rotation: math.Quat, turn: math.Vec3) -> math.Quat {
+    let angle = length(turn)
+    if angle <= 1.0e-6 { return rotation }
+    let half = 0.5 * angle
+    let sq = half * half
+    let c = ((2.443_315_7e-5 * sq - 1.388_731_6e-3) * sq + 4.166_664_6e-2) * sq * sq - 0.5 * sq + 1.0
+    let s = ((-1.951_529_6e-4 * sq + 8.332_161e-3) * sq - 1.666_665_5e-1) * sq * half + half
+    let a = divide(turn, angle).scale(s)
+    let q = math.Quat {
+        x: c * rotation.x + a.x * rotation.w + a.y * rotation.z - a.z * rotation.y
+        y: c * rotation.y - a.x * rotation.z + a.y * rotation.w + a.z * rotation.x
+        z: c * rotation.z + a.x * rotation.y - a.y * rotation.x + a.z * rotation.w
+        w: c * rotation.w - a.x * rotation.x - a.y * rotation.y - a.z * rotation.z
+    }
+    let l = ((q.x * q.x + q.y * q.y) + (q.z * q.z + q.w * q.w)).sqrt()
     math.Quat { x: q.x / l, y: q.y / l, z: q.z / l, w: q.w / l }
 }

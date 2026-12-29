@@ -1,0 +1,62 @@
+namespace flight
+
+test "ship stats and flight model are the game's" {
+    provide { std.sys.Host } {
+        let r = parity.Reader.open("flight.bin")?
+        check_stats(mut r)
+        check_model(mut r)
+        assert r.at_end()
+    }
+}
+
+priv fn check_stats(mut r: parity.Reader) needs { std.sys.Stdio } {
+    let t = parity.Tally.new("ship stats and thrust limits")
+    for class in data.SHIP_CLASSES {
+        let s = class.stats()
+        for value in [
+            s.mass_kg, s.thrust_forward, s.thrust_reverse, s.thrust_lateral, s.thrust_up, s.thrust_down,
+            s.max_speed_forward, s.max_speed_reverse, s.max_speed_lateral, s.max_speed_vertical,
+            s.max_speed_absolute,
+        ] {
+            t.f64(value, r.f64())
+        }
+        t.vec3(s.max_rotation_rate_deg, r.vec3())
+        t.vec3(s.rotation_accel_deg, r.vec3())
+        for value in [
+            s.fa_linear_response, s.fa_angular_response, s.boost_thrust_multiplier, s.boost_max_speed,
+            s.boost_energy_max, s.boost_drain_per_second, s.boost_regen_per_second, s.boost_regen_delay,
+            s.boost_min_to_start, s.throttle_rate, s.travel_speed,
+        ] {
+            t.f64(value, r.f64())
+        }
+        t.vec3(s.max_rotation_rate(), r.vec3())
+        t.vec3(s.rotation_accel(), r.vec3())
+        t.vec3(accel_limits_positive(s), r.vec3())
+        t.vec3(accel_limits_negative(s, 1.0), r.vec3())
+        t.vec3(accel_limits_negative(s, s.boost_thrust_multiplier), r.vec3())
+    }
+    t.check_exact()
+}
+
+priv fn check_model(mut r: parity.Reader) needs { std.sys.Stdio } {
+    let t = parity.Tally.new("flight model")
+    for i in 0..r.cases {
+        let stats = data.SHIP_CLASSES[i % data.SHIP_CLASSES.len()].stats()
+        let current = r.vec3()
+        let target = r.vec3()
+        let input = r.vec3()
+        let positive = r.vec3()
+        let negative = r.vec3()
+        let response = r.f64()
+        let dt = r.f64()
+        let speed = r.f64()
+        t.vec3(assist_linear_accel(current, target, response, positive, negative, dt), r.vec3())
+        t.vec3(assist_angular_accel(current, target, response, positive, dt), r.vec3())
+        t.vec3(raw_thrust_accel(input, positive, negative), r.vec3())
+        t.vec3(target_local_velocity(stats, input, speed), r.vec3())
+        t.f64(throttle_to_speed(stats, input.x.to_f64()), r.f64())
+        t.f64(speed_to_throttle(stats, speed), r.f64())
+        t.vec3(command_to_local_rotation(input), r.vec3())
+    }
+    t.check_exact()
+}

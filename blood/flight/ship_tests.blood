@@ -1,0 +1,120 @@
+namespace flight
+
+priv const DT: f64 = 1.0 / 60.0
+
+/// The bits that say what the file has for a tick.
+priv const COMMAND: u8 = 1
+priv const ACT: u8 = 2
+priv const PLACE: u8 = 4
+priv const RESULT: u8 = 8
+
+priv struct Tallies {
+    /// All that must be the same to the last bit.
+    exact: parity.Tally
+    /// What depends on the velocity from the start of a travel to the next result, which takes it over. The
+    /// drive turns the velocity with the C library's sine and arc tangent in Godot, so the last bit differs.
+    travelling: parity.Tally
+    /// Positions of ships that do not turn around their origin; the physics engine keeps the other point.
+    pivoting: parity.Tally
+}
+
+test "random pilots fly every ship class as in the game" {
+    provide { std.sys.Host } {
+        let r = parity.Reader.open("ship.bin")?
+        let t = Tallies {
+            exact: parity.Tally.new("ships: controls, velocity, spin, rotation, position")
+            travelling: parity.Tally.new("ships: the same since the start of a travel")
+            pivoting: parity.Tally.new("ships: position when turning around another point, m")
+        }
+        let ships = r.count()
+        let ticks = r.count()
+        for i in 0..ships { fly(i.to_u32(), ticks, mut r, mut t) }
+        assert r.at_end()
+        t.exact.check_exact()
+        t.travelling.check_within(2.0e-3)
+        t.pivoting.check_within(1.0e-2)
+    }
+}
+
+priv fn fly(id: u32, ticks: u64, mut r: parity.Reader, mut t: Tallies) {
+    let ship = Ship.new(id, data.SHIP_CLASSES[r.count()])
+    ship.tick_divisor = r.count().to_u32()
+    ship.piloted = r.bool()
+    ship.center_of_mass = r.vec3()
+    let command = Command {}
+    let events: Vec<Event> = []
+    let loose = false
+    for _ in 0..ticks {
+        let has = r.u8()
+        if has & COMMAND != 0 { command = Command { translation: r.vec3(), rotation: r.vec3(), boost: r.bool() } }
+        if has & ACT != 0 { act(mut ship, r.u8(), r.f64(), mut events) }
+        loose = loose || ship.is_travelling()
+        ship.steer(command, DT, mut events)
+        if has & RESULT != 0 {
+            ship.velocity = t.vec3(loose, ship.velocity, r.vec3())
+            ship.felt_velocity = ship.velocity
+            t.exact.vec3(ship.spin, r.vec3())
+            ship.thruster_accel = t.vec3(loose, ship.thruster_accel, r.vec3())
+            t.exact.vec3(ship.angular_accel, r.vec3())
+            ship.engine_output = t.f64(loose, ship.engine_output, r.f64())
+            t.exact.f64(ship.boost_energy, r.f64())
+            ship.throttle = t.f64(loose, ship.throttle, r.f64())
+            ship.felt_accel = t.vec3(loose, ship.felt_accel, r.vec3())
+        }
+        if has & PLACE != 0 {
+            let position = r.vec3()
+            let rotation = math.Quat { x: r.f32(), y: r.f32(), z: r.f32(), w: r.f32() }
+            ship.place(position, rotation, r.vec3())
+        }
+        ship.drift(DT)
+        if has & RESULT != 0 {
+            let position = r.vec3()
+            if core.length(ship.center_of_mass) == 0.0 {
+                t.vec3(loose, ship.position, position)
+            } else {
+                t.pivoting.vec3(ship.position, position)
+            }
+            ship.position = position
+            t.exact.mat3(ship.basis(), r.mat3())
+            t.exact.i64(ship.travel.ordinal(), r.u8().to_i64())
+            t.exact.f64(ship.travel_charge, r.f64())
+            let flags = r.u8()
+            t.exact.bool(ship.full_stop, flags & 1 != 0)
+            t.exact.bool(ship.flight_assist, flags & 2 != 0)
+            t.exact.bool(ship.is_boosting, flags & 4 != 0)
+            t.exact.bool(ship.boost_locked, flags & 8 != 0)
+            loose = false
+        }
+    }
+}
+
+/// Compares and gives back what Godot has.
+priv fn Tallies.vec3(mut t: Tallies, loose: bool, got: math.Vec3, want: math.Vec3) -> math.Vec3 {
+    if loose { t.travelling.vec3(got, want) } else { t.exact.vec3(got, want) }
+    want
+}
+
+priv fn Tallies.f64(mut t: Tallies, loose: bool, got: f64, want: f64) -> f64 {
+    if loose { t.travelling.f64(got, want) } else { t.exact.f64(got, want) }
+    want
+}
+
+priv fn act(mut ship: Ship, action: u8, value: f64, mut events: Vec<Event>) {
+    match action {
+        0 => ship.set_flight_assist(!ship.flight_assist, mut events)
+        1 => ship.set_throttle(value)
+        2 => ship.request_full_stop(mut events)
+        3 => ship.engage_travel(mut events)
+        4 => ship.stop_travel(false, mut events)
+        _ => ship.stop_travel(true, mut events)
+    }
+}
+
+priv fn Travel.ordinal(travel: Travel) -> i64 {
+    match travel {
+        .Off => 0
+        .Charging => 1
+        .Active => 2
+        .Braking => 3
+    }
+}

@@ -1,0 +1,65 @@
+/// The flight computer's arithmetic, in a ship's own frame: +X right, +Y up, -Z forward.
+/// Accelerations in m/s², rates in rad/s.
+namespace flight
+
+/// Most acceleration to the right (+X), up (+Y) and backward (+Z, retro thrusters).
+pub fn accel_limits_positive(stats: data.ShipStats) -> math.Vec3 {
+    core.divide(core.vec3(stats.thrust_lateral, stats.thrust_up, stats.thrust_reverse), stats.mass_kg.to_f32())
+}
+
+/// Most acceleration to the left (-X), down (-Y) and forward (-Z, main engine), as positive numbers.
+pub fn accel_limits_negative(stats: data.ShipStats, boost_multiplier: f64) -> math.Vec3 {
+    let forward = stats.thrust_forward * boost_multiplier
+    core.divide(core.vec3(stats.thrust_lateral, stats.thrust_down, forward), stats.mass_kg.to_f32())
+}
+
+/// Flight assist: the acceleration that takes `current` velocity to `target`. Proportional with the
+/// time constant `response` and cut off per axis at the thrust there is, so a large error goes at full
+/// thrust and the last of it fades out without overshoot.
+pub fn assist_linear_accel(
+    current: math.Vec3, target: math.Vec3, response: f64, positive: math.Vec3, negative: math.Vec3, dt: f64,
+) -> math.Vec3 {
+    core.divide(target.sub(current), response.max(dt).to_f32()).clamp(negative.neg(), positive)
+}
+
+/// The same for the angular velocity, whose limits are symmetric.
+pub fn assist_angular_accel(current: math.Vec3, target: math.Vec3, response: f64, limit: math.Vec3, dt: f64) -> math.Vec3 {
+    assist_linear_accel(current, target, response, limit, limit, dt)
+}
+
+/// Without flight assist: `input` (-1..=1 per axis) fires the thrusters directly.
+pub fn raw_thrust_accel(input: math.Vec3, positive: math.Vec3, negative: math.Vec3) -> math.Vec3 {
+    math.Vec3 {
+        x: input.x * (if input.x > 0.0 { positive.x } else { negative.x })
+        y: input.y * (if input.y > 0.0 { positive.y } else { negative.y })
+        z: input.z * (if input.z > 0.0 { positive.z } else { negative.z })
+    }
+}
+
+/// The velocity flight assist holds: sideways and vertical straight from the stick, forward from the
+/// throttle or boost.
+pub fn target_local_velocity(stats: data.ShipStats, translation: math.Vec3, forward_speed: f64) -> math.Vec3 {
+    core.vec3(
+        translation.x.to_f64() * stats.max_speed_lateral,
+        translation.y.to_f64() * stats.max_speed_vertical,
+        -forward_speed,
+    )
+}
+
+pub fn throttle_to_speed(stats: data.ShipStats, throttle: f64) -> f64 {
+    throttle * (if throttle >= 0.0 { stats.max_speed_forward } else { stats.max_speed_reverse })
+}
+
+pub fn speed_to_throttle(stats: data.ShipStats, forward_speed: f64) -> f64 {
+    if forward_speed >= 0.0 {
+        (forward_speed / stats.max_speed_forward).clamp(0.0, 1.0)
+    } else {
+        (forward_speed / stats.max_speed_reverse).clamp(-1.0, 0.0)
+    }
+}
+
+/// A pilot's rotation (pitch up, yaw right, roll right) as turns around the ship's axes, where positive
+/// means nose up, yaw left and roll left.
+pub fn command_to_local_rotation(rotation: math.Vec3) -> math.Vec3 {
+    math.Vec3 { x: rotation.x, y: -rotation.y, z: -rotation.z }
+}

@@ -1,4 +1,4 @@
 Workspace {
-    members: ["core", "parity"]
+    members: ["core", "data", "flight", "parity"]
     toolchain: "0.0.26"
 }

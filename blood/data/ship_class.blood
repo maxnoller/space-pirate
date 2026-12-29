@@ -1,0 +1,34 @@
+namespace data
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum ShipClass { Marlin, Mule, Burrow, Jackal, Warden, Skiff, Tern, Drover, Quarry, Kestrel, Reaver, Bastion }
+
+/// In the order of the enum.
+pub const SHIP_CLASSES: [ShipClass; 12] = [
+    .Marlin, .Mule, .Burrow, .Jackal, .Warden, .Skiff, .Tern, .Drover, .Quarry, .Kestrel, .Reaver, .Bastion,
+]
+
+/// The name used in files: model folders and saves.
+pub fn ShipClass.id(class: ShipClass) -> str {
+    match class {
+        .Marlin => "marlin"
+        .Mule => "mule"
+        .Burrow => "burrow"
+        .Jackal => "jackal"
+        .Warden => "warden"
+        .Skiff => "skiff"
+        .Tern => "tern"
+        .Drover => "drover"
+        .Quarry => "quarry"
+        .Kestrel => "kestrel"
+        .Reaver => "reaver"
+        .Bastion => "bastion"
+    }
+}
+
+pub fn ShipClass.from_id(id: str) -> Option<ShipClass> {
+    for class in SHIP_CLASSES {
+        if class.id() == id { return .Some(class) }
+    }
+    .None
+}

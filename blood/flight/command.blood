@@ -1,0 +1,11 @@
+namespace flight
+
+/// What a pilot, a person or the computer, wants during one step. Every value is -1..=1.
+@derive(Copy)
+pub struct Command {
+    /// x: strafe right, y: up, z: forward. With flight assist, z moves the throttle.
+    pub translation: math.Vec3 = math.Vec3.ZERO
+    /// x: pitch up, y: yaw right, z: roll right.
+    pub rotation: math.Vec3 = math.Vec3.ZERO
+    pub boost: bool = false
+}
