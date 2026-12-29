@@ -62,6 +62,8 @@ var _split_jobs: Array[SplitJob] = []
 var _split_tasks: PackedInt64Array = []
 var _split_ready: Array[AsteroidBody] = []
 var _split_small: Array[SplitJob] = []
+## Pieces of the same rock this one does not collide with yet.
+var _ignored: Array[AsteroidBody] = []
 var _yield_units := 0.0
 var _last_shooter_id := 0
 var _last_hit_dir := Vector3.ZERO
@@ -683,6 +685,7 @@ func _release_pieces() -> void:
 		for other in pieces:
 			if other != piece:
 				piece.add_collision_exception_with(other)
+				piece._ignored.append(other)
 		piece.set_deferred(&"sleeping", false)
 		field.adopt_piece(piece)
 	for job in _split_small:
@@ -748,6 +751,16 @@ func _update_shrink(delta: float) -> bool:
 	_holder.scale = Vector3.ONE * rock_scale * maxf(s, 0.01)
 	_holder.position = -center * rock_scale * s
 	return true
+
+
+## Collides with the other pieces of its rock from now on. Also needed before a piece is freed: the
+## physics server complains about exceptions with bodies that are gone.
+func end_exceptions() -> void:
+	for other in _ignored:
+		remove_collision_exception_with(other)
+		other.remove_collision_exception_with(self)
+		other._ignored.erase(self)
+	_ignored.clear()
 
 
 ## Blocks until no worker touches this rock any more.

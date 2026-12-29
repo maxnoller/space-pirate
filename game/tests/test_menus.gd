@@ -361,6 +361,7 @@ func _make_save() -> GalaxySim:
 	_check(SaveFiles.save("unit test menu") == "", "a game can be saved")
 	var header: Dictionary = Game.list_saves()[0]
 	_check(header.pilot == "Saver" and header.profile.difficulty == &"relaxed", "the save header names pilot and difficulty")
+	_check(Game.sim.difficulty == &"easy", "a relaxed game reaches the simulation as an easy one")
 	return null
 
 
