@@ -1,0 +1,344 @@
+/// Rocks near enough to be touched: shot, dug into, cracked. How they break is in `breaking.blood`, and how the
+/// belt around them comes about in `belt.blood`.
+namespace world
+
+pub struct Rock {
+    pub id: u32
+    /// In `space.bodies`: where it is, how it moves, its shape, and the metres per unit of the shape's own space.
+    pub body: u32
+    /// What it was made as; nothing for a piece of a bigger one. As long as it does not have its own shape, all
+    /// rocks of that kind look the same.
+    pub kind: Option<Kind> = .None
+    /// It was dug into, or is a piece, and nobody else has that shape.
+    pub own_shape: bool = false
+    /// Of a ball with as much rock in it, metres.
+    pub radius: f64
+    pub health: f64
+    pub most_health: f64
+    pub vein: Option<Vein> = .None
+    pub mood: Mood = .Whole
+    /// Marks of heavy hits, in the rock's own space.
+    pub wounds: Vec<Wound> = []
+    /// Where it breaks. No sites as long as it is not badly damaged.
+    pub cracks: rock.Cracks
+    /// How far the cracks have opened, 0..=1.
+    pub open: f64 = 0.0
+    /// It is drawn this much smaller: rocks that go shrink away.
+    pub size: f64 = 1.0
+
+    /// Something is going on that has to be looked after in every step.
+    is_busy: bool = false
+    is_damaged: bool = false
+    /// Its place in `Belt.far`.
+    far: Option<u64> = .None
+    /// Seconds since it broke off.
+    age: f64 = 0.0
+    /// Holes that are dug in the next step, in the rock's own space.
+    craters: Vec<rock.Crater> = []
+    /// For the lumps in its holes.
+    seed: i64
+    chips: u64 = 0
+    /// Ore that was dug out, but not enough for a unit yet.
+    loose: f64 = 0.0
+    last: Shot = Shot {}
+}
+
+@derive(Copy, Eq, Show)
+pub enum Mood { Whole, Breaking, Leaving }
+
+/// Ore in a rock.
+@derive(Copy)
+pub struct Vein {
+    pub ware: data.Ware
+    /// Units per m³.
+    pub density: f64
+}
+
+/// A heavy hit; glows for a while.
+@derive(Copy)
+pub struct Wound {
+    pub place: math.Vec3
+    /// Out of the rock, length 1.
+    pub normal: math.Vec3
+    pub radius: f64
+    /// 0..=1
+    pub heat: f64
+}
+
+/// The last hit.
+@derive(Copy)
+struct Shot { way: math.Vec3 = math.Vec3.ZERO, point: math.Vec3 = math.Vec3.ZERO }
+
+/// What rocks do, for eyes and ears.
+pub enum RockEvent {
+    /// A round bit into a rock. `size` of the hole in metres. `power`: 0..=1 for a cannon, nothing for a gun.
+    Struck { point: math.Vec3, normal: math.Vec3, velocity: math.Vec3, size: f64, power: Option<f64>, ore: bool }
+    /// A round hit a loose lump.
+    Chipped { point: math.Vec3, normal: math.Vec3, velocity: math.Vec3, size: f64 }
+    /// The surface has changed in these chunks.
+    Reshaped { rock: u32, first: rock.Spot, last: rock.Spot }
+    /// Its cracks open: it will fall apart in a moment.
+    Breaking { rock: u32, position: math.Vec3, radius: f64 }
+    /// Dust comes out of a crack.
+    Vented { point: math.Vec3, way: math.Vec3, velocity: math.Vec3, radius: f64 }
+    /// A rock has come apart into so many big pieces. A small one leaves none.
+    Broke { position: math.Vec3, velocity: math.Vec3, radius: f64, pieces: u64, ore: bool }
+    /// A loose lump turned to dust.
+    Crumbled { position: math.Vec3, velocity: math.Vec3, radius: f64, ore: bool }
+    /// A ship picked up ore.
+    Collected { ship: u32, ware: data.Ware, units: i64, position: math.Vec3 }
+}
+
+/// kg/m³. Far less than rock has, so that hits and ships can shove things.
+priv const DENSITY: f64 = 300.0
+/// Rocks at least this big stand still.
+priv const ANCHORED: f64 = 8.0
+/// Shares of speed and spin that a loose rock loses per second.
+priv const ROCK_DRAG: f32 = 0.04
+priv const ROCK_SPIN_DRAG: f32 = 0.05
+/// The points a loose rock feels with.
+priv const DOTS: u64 = 48
+/// Pieces with a smaller radius are lumps, metres.
+priv const LEAST_RADIUS: f64 = 2.2
+priv const MOST_WOUNDS: u64 = 8
+priv const MOST_CRATERS: u64 = 24
+/// The share of damage at which cracks appear.
+priv const CRACKS_FROM: f64 = 0.3
+
+/// The place of a rock in the list.
+pub fn World.rock(w: World, id: u32) -> Option<u64> { w.rocks.find_index({ r => r.id == id }) }
+
+/// The shape of a rock.
+pub fn World.stone(w: World, r: Rock) -> view rock.Volume { w.space.solids[w.space.bodies[r.body].solid].stone }
+
+/// Mass and what follows from it for a rock of that radius.
+fn loose_body(of: collide.Of, solid: u32, radius: f64, least_mass: f64) -> collide.Body {
+    let mass = (radius * radius * radius * 4.19 * DENSITY).max(least_mass)
+    collide.Body {
+        inverse_mass: (1.0 / mass).to_f32()
+        inverse_inertia: math.Vec3.splat((1.0 / (0.46 * mass * radius * radius)).to_f32())
+        friction: 1.0
+        position: math.Vec3.ZERO
+        of, solid
+    }
+}
+
+/// Puts a rock with that body, shape and radius into the world.
+fn World.add_rock(mut w: World, move body: collide.Body, radius: f64) -> u64 {
+    let id = w.next_id
+    w.next_id += 1
+    body.of = .Rock(id)
+    let health = 5.0 * radius.pow(1.55)
+    w.rocks.push(Rock {
+        body: w.space.add(body)
+        cracks: rock.Cracks { phase: w.rng.randf() * 6.0 }
+        seed: w.rng.randi().to_i64()
+        most_health: health
+        id, radius, health
+    })
+    w.rocks.len() - 1
+}
+
+fn World.remove_rock(mut w: World, i: u64) {
+    let body = w.rocks[i].body
+    let solid = w.space.bodies[body].solid
+    w.space.remove(body)
+    if w.rocks[i].own_shape { w.space.drop_solid(solid) }
+    let _ = w.rocks.try_remove(i)
+}
+
+/// One step of everything that belongs to rocks.
+priv fn run_rocks(mut w: World, dt: f64) {
+    w.settle_tasks(dt)
+    let i = w.rocks.len()
+    while i > 0 {
+        i -= 1
+        if w.rocks[i].own_shape { w.rocks[i].age += dt }
+        if w.rocks[i].kind is .None && w.rocks[i].age > APART_AFTER { w.space.bodies[w.rocks[i].body].kin = 0 }
+        if w.rocks[i].is_busy { w.tend(i, dt) }
+    }
+    run_lumps(mut w, dt)
+    run_ore(mut w, dt)
+}
+
+/// Looks after a rock with which something is going on. It may be gone afterwards.
+priv fn World.tend(mut w: World, i: u64, dt: f64) {
+    if w.rocks[i].mood == .Leaving {
+        w.rocks[i].size -= dt / 1.4
+        if w.rocks[i].size <= 0.0 { w.remove_rock(i) }
+        return
+    }
+    let is_hot = w.rocks[i].cool(dt)
+    let is_opening = w.open_cracks(i, dt)
+    if w.rocks[i].mood == .Breaking {
+        w.vent(i)
+        return
+    }
+    if w.rocks[i].health <= 0.0 {
+        if w.rocks[i].radius < LEAST_RADIUS * 2.0 { w.burst_rock(i) } else { w.start_breaking(i) }
+        return
+    }
+    let is_dug = !w.rocks[i].craters.is_empty()
+    if is_dug { w.dig(i) }
+    w.rocks[i].is_busy = is_hot || is_opening || is_dug
+}
+
+/// Bright for a moment, then a long dull glow.
+priv fn Rock.cool(mut r: Rock, dt: f64) -> bool {
+    let is_hot = false
+    for wound in mut r.wounds {
+        if wound.heat <= 0.0 { continue }
+        wound.heat = (wound.heat - dt * (0.05 + 0.26 * wound.heat)).max(0.0)
+        is_hot = true
+    }
+    is_hot
+}
+
+/// Cracks appear at a third of the damage and open up from there.
+priv fn World.open_cracks(mut w: World, i: u64, dt: f64) -> bool {
+    let damage = (1.0 - w.rocks[i].health / w.rocks[i].most_health).clamp(0.0, 1.0)
+    let goal = ((damage - CRACKS_FROM) / (1.0 - CRACKS_FROM)).clamp(0.0, 1.0)
+    if goal <= w.rocks[i].open || w.rocks[i].radius < LEAST_RADIUS * 2.0 { return false }
+    if w.rocks[i].cracks.sites.is_empty() { w.choose_sites(i) }
+    let speed = if w.rocks[i].mood == .Breaking { 3.0 } else { 0.8 }
+    w.rocks[i].open = core.move_toward(w.rocks[i].open, goal, dt * speed)
+    true
+}
+
+priv fn World.dig(mut w: World, i: u64) {
+    let craters = std.mem.replace(mut w.rocks[i].craters, [])
+    let body = w.rocks[i].body
+    let solid = w.space.bodies[body].solid
+    if !w.rocks[i].own_shape {
+        solid = w.space.add_solid(w.space.solids[solid].clone())
+        w.space.bodies[body].solid = solid
+        w.rocks[i].own_shape = true
+    }
+    let dug = w.space.dig(solid, craters, w.rocks[i].seed)
+    if dug.low.x > dug.high.x { return }
+    let (first, last) = w.space.solids[solid].stone.touched(dug)
+    w.events.push(.Rock(.Reshaped { rock: w.rocks[i].id, first, last }))
+    w.break_off(i, dug.removed)
+}
+
+/// Some rock turned to rubble, in cells: the ore in it comes out.
+fn World.break_off(mut w: World, i: u64, cells: f64) {
+    let .Some(vein) = w.rocks[i].vein else { return }
+    let body = w.space.bodies[w.rocks[i].body]
+    let edge = w.space.solids[body.solid].stone.cell * body.scale.to_f64()
+    w.rocks[i].loose += cells * edge * edge * edge * vein.density
+    if w.rocks[i].loose < 0.5 { return }
+    let last = w.rocks[i].last
+    let velocity = body.velocity.sub(last.way.scale(6.0))
+    w.free_ore(vein.ware, w.rocks[i].loose, last.point, velocity)
+    w.rocks[i].loose = 0.0
+}
+
+// --- Hits -------------------------------------------------------------------------------------------------
+
+/// A round hits a rock at that point.
+priv fn strike_rock(mut w: World, i: u64, round: Round, hit: collide.Hit) {
+    if w.rocks[i].mood != .Whole { return }
+    let info = data.WEAPONS[round.weapon.tag()]
+    let power = round.power.to_f64()
+    let b = w.rocks[i].body
+    let pose = w.space.bodies[b].pose()
+    let at = core.divide(pose.local_point(hit.point), w.space.bodies[b].scale)
+    let way = pose.local_direction(round.way)
+    let normal = w.space.solids[w.space.bodies[b].solid].stone.normal(at)
+    let out = pose.direction(normal)
+    w.rocks[i].last = Shot { way: round.way, point: hit.point.add(out.scale(2.0)) }
+    let push = if info.blast is .Some(_) { 90_000.0 * power } else { 2600.0 }
+    w.space.bodies[b].push(round.way.scale(push.to_f32()), hit.point)
+    w.rocks[i].health -= info.damage * power
+    w.rocks[i].is_damaged = true
+    w.rocks[i].is_busy = true
+    let place = Place { at, normal, way, point: hit.point, out }
+    if info.blast is .Some(_) { w.hit_hard(i, place, power) } else { w.hit_lightly(i, place) }
+}
+
+/// Where a round has hit, in the rock's own space and in the world.
+@derive(Copy)
+priv struct Place {
+    at: math.Vec3
+    normal: math.Vec3
+    way: math.Vec3
+    point: math.Vec3
+    out: math.Vec3
+}
+
+priv fn World.hit_lightly(mut w: World, i: u64, p: Place) {
+    let scale = w.space.bodies[w.rocks[i].body].scale.to_f64()
+    let velocity = w.space.bodies[w.rocks[i].body].velocity
+    let stone = w.space.solids[w.space.bodies[w.rocks[i].body].solid].stone
+    let cell = stone.cell
+    let depth = -stone.sample_skin(p.at) * cell
+    let r = ((w.rocks[i].radius * 0.06).clamp(0.75, 1.7) / scale).max(cell * 1.45) * w.rng.randf_range(0.85, 1.2)
+    // The deeper the hole, the less each round bites and the more its walls crumble.
+    let buried = (depth / (r * 5.0)).clamp(0.0, 1.0)
+    w.rocks[i].add_crater(p.at.add(p.normal.scale((r * core.lerpf(0.35, 0.72, buried)).to_f32())), r)
+    w.rocks[i].chips += 1
+    if w.rocks[i].chips % 4 == 0 {
+        // Now and then a bite is taken out next to the hole.
+        let side = core.normalized(p.normal.cross(random_way(mut w.rng))).scale((r * w.rng.randf_range(0.9, 1.7)).to_f32())
+        let back = p.normal.scale((r * 0.5).to_f32()).sub(p.way.scale((r * buried * 3.0 * w.rng.randf()).to_f32()))
+        w.rocks[i].add_crater(p.at.add(side).add(back), r * w.rng.randf_range(0.7, 1.0))
+    }
+    let size = r * scale
+    let vein = w.rocks[i].vein
+    w.events.push(.Rock(.Struck { point: p.point, normal: p.out, velocity, size, power: .None, ore: vein is .Some(_) }))
+    if w.rocks[i].chips % 9 == 0 {
+        let away = velocity.add(p.out.add(random_way(mut w.rng).scale(0.5)).scale(w.rng.randf_range(4.0, 10.0).to_f32()))
+        w.add_lump(p.point.add(p.out.scale((size * 0.7).to_f32())), away, w.rng.randf_range(0.35, 0.65) * size, vein)
+    }
+}
+
+priv fn World.hit_hard(mut w: World, i: u64, p: Place, power: f64) {
+    let radius = w.rocks[i].radius
+    let scale = w.space.bodies[w.rocks[i].body].scale.to_f64()
+    let velocity = w.space.bodies[w.rocks[i].body].velocity
+    let cell = w.space.solids[w.space.bodies[w.rocks[i].body].solid].stone.cell
+    let wanted = (core.lerpf(2.6, 6.2, power) * (radius / 18.0).clamp(0.55, 1.25)).min(radius * 0.55)
+    let r = (wanted / scale).max(cell * 2.2)
+    let size = r * scale
+    w.rocks[i].add_crater(p.at.add(p.normal.scale((r * 0.25).to_f32())), r)
+    for _ in 0..3 {
+        let side = core.normalized(p.normal.cross(random_way(mut w.rng))).scale((r * w.rng.randf_range(0.55, 0.85)).to_f32())
+        w.rocks[i].add_crater(p.at.add(side).add(p.normal.scale((r * 0.3).to_f32())), r * w.rng.randf_range(0.5, 0.7))
+    }
+    w.rocks[i].add_wound(Wound {
+        place: p.at.sub(p.normal.scale((r * 0.2).to_f32())), normal: p.normal, radius: r * 1.15, heat: 0.55 + 0.45 * power
+    })
+    let vein = w.rocks[i].vein
+    w.events.push(.Rock(.Struck { point: p.point, normal: p.out, velocity, size, power: .Some(power), ore: vein is .Some(_) }))
+    for _ in 0..(2.0 + 4.0 * power).to_u64() {
+        let out = core.normalized(p.out.add(random_way(mut w.rng).scale(0.7)))
+        let away = velocity.add(out.scale(w.rng.randf_range(5.0, 17.0).to_f32()))
+        w.add_lump(p.point.add(out.scale((size * 0.8).to_f32())), away, size * w.rng.randf_range(0.1, 0.27), vein)
+    }
+    w.push_loose(p.point, size * 4.0, 14.0 * power, w.rocks[i].id)
+}
+
+/// A rock about to break will be cut up anyway.
+priv fn Rock.add_crater(mut r: Rock, center: math.Vec3, radius: f64) {
+    if r.health > 0.0 && r.craters.len() < MOST_CRATERS { r.craters.push(rock.Crater { center, radius }) }
+}
+
+/// Takes the place of the coldest if there are too many.
+priv fn Rock.add_wound(mut r: Rock, wound: Wound) {
+    if r.wounds.len() < MOST_WOUNDS {
+        r.wounds.push(wound)
+        return
+    }
+    let coldest: u64 = 0
+    for i in 0..r.wounds.len() { if r.wounds[i].heat < r.wounds[coldest].heat { coldest = i } }
+    r.wounds[coldest] = wound
+}
+
+/// Any direction, length 1.
+fn random_way(mut rng: core.Rng) -> math.Vec3 {
+    let z = rng.randf_range(-1.0, 1.0)
+    let a = rng.randf() * std.f64.PI * 2.0
+    let r = (1.0 - z * z).sqrt()
+    core.vec3(r * a.cos(), r * a.sin(), z)
+}

@@ -33,6 +33,13 @@ priv struct Touch {
     rub: f32 = 0.0
 }
 
+/// `contact` in the world.
+priv fn Touch.new(pair: Pair, a: Body, b: Body, contact: Contact) -> Touch {
+    let closing = -a.velocity_at(contact.point).sub(b.velocity_at(contact.point)).dot(contact.normal)
+    let bounce = (a.bounce + b.bounce).clamp(0.0, 1.0)
+    Touch { from_a: a.position, from_b: b.position, part: if closing > SOFT { closing * bounce } else { 0.0 }, pair, contact }
+}
+
 /// Moves every body by its velocity and spin for `dt` seconds. Those that meet push each other away: afterwards
 /// velocity, spin and place are what the impact left.
 pub fn Space.step(mut s: Space, dt: f64) {
@@ -61,7 +68,7 @@ pub fn Space.step(mut s: Space, dt: f64) {
 
 priv fn Space.move_body(mut s: Space, i: u32, time: f32) {
     let b = s.bodies[i]
-    if b.gone || b.velocity.length_sq() == 0.0 && b.spin.length_sq() == 0.0 { return }
+    if b.gone || b.is_still() { return }
     let (position, rotation) = core.moved(b.position, b.rotation, b.center_of_mass, b.velocity.scale(time), b.spin.scale(time))
     s.place(i, position, rotation)
 }
@@ -76,21 +83,23 @@ priv fn Space.find_pairs(s: Space, time: f32, mut out: Vec<Pair>) -> u64 {
     let steps: f32 = 1.0
     for i in 0..s.bodies.len() {
         let a = s.bodies[i]
-        if a.gone || a.inverse_mass == 0.0 { continue }
-        let solid = s.solids[a.solid]
-        let center = a.pose().point(solid.center)
-        let line = Way.new(center, a.velocity.scale(time), solid.radius + longest + MARGIN)
+        let is_firm = a.inverse_mass == 0.0
+        if a.gone || a.ghost || a.is_waiting() || is_firm && a.is_still() { continue }
+        let center = a.pose().point(s.solids[a.solid].center.scale(a.scale))
+        let radius = s.solids[a.solid].radius * a.scale + MARGIN
+        let line = Way.new(center, a.velocity.scale(time), radius + longest)
         for group in 0..s.spheres.groups() {
             let bits = s.spheres.near_way(group, line)
             while bits != 0 {
                 let j = group * 8 + bits.trailing_zeros().to_u64()
                 bits &= bits - 1
                 let b = s.bodies[j]
-                // Two that can be pushed are found twice.
-                if j == i || b.inverse_mass > 0.0 && j < i { continue }
+                // Two that can be pushed are found twice; so are those that only one of them looks for.
+                if j == i || a.kin != 0 && a.kin == b.kin { continue }
+                if !b.is_waiting() && (is_firm || b.inverse_mass > 0.0 && j < i) { continue }
                 let way = a.velocity.sub(b.velocity).scale(time)
-                if s.may_meet(center, way, solid.radius + MARGIN, b) {
-                    out.push(Pair { a: i.to_u32(), b: j.to_u32() })
+                if s.may_meet(center, way, radius, b) {
+                    out.push(if is_firm { Pair { a: j.to_u32(), b: i.to_u32() } } else { Pair { a: i.to_u32(), b: j.to_u32() } })
                     steps = steps.max(core.length(way) / STRIDE)
                 }
             }
@@ -99,10 +108,19 @@ priv fn Space.find_pairs(s: Space, time: f32, mut out: Vec<Pair>) -> u64 {
     steps.min(MOST_STEPS).ceil().to_u64()
 }
 
-/// Whether a ball on its way comes near one of the hulls of a body.
+priv fn Body.is_still(b: Body) -> bool { b.velocity.length_sq() == 0.0 && b.spin.length_sq() == 0.0 }
+
+/// Loose rocks at rest do not look for others: whatever comes to them finds them.
+priv fn Body.is_waiting(b: Body) -> bool { (b.of is .Rock(_) || b.of is .Lump(_)) && b.inverse_mass > 0.0 && b.is_still() }
+
+/// Whether a ball on its way comes near something solid of a body.
 priv fn Space.may_meet(s: Space, center: math.Vec3, way: math.Vec3, radius: f32, b: Body) -> bool {
     let pose = b.pose()
     let solid = s.solids[b.solid]
+    if solid.is_rock() {
+        let free = solid.stone.free_space(core.divide(pose.local_point(center), b.scale)) * b.scale.to_f64()
+        return free <= (radius + core.length(way)).to_f64()
+    }
     let line = Way.new(pose.local_point(center), pose.local_direction(way), radius)
     for group in 0..solid.spheres.groups() {
         if solid.spheres.near_way(group, line) != 0 { return true }
@@ -110,10 +128,14 @@ priv fn Space.may_meet(s: Space, center: math.Vec3, way: math.Vec3, radius: f32,
     false
 }
 
-/// Notes every contact between the hulls of two bodies.
+/// Notes every contact between two bodies.
 priv fn Space.touch(mut s: Space, pair: Pair, mut out: Vec<Touch>) {
     let a = s.bodies[pair.a]
     let b = s.bodies[pair.b]
+    if s.solids[a.solid].is_rock() || s.solids[b.solid].is_rock() {
+        for contact in s.feel(a, b) { out.push(Touch.new(pair, a, b, contact)) }
+        return
+    }
     let pose = b.pose()
     let frame = pose.local(a.pose())
     let hulls = s.solids[b.solid]
@@ -125,17 +147,8 @@ priv fn Space.touch(mut s: Space, pair: Pair, mut out: Vec<Touch>) {
                 let other = hulls.hulls[group * 8 + bits.trailing_zeros().to_u64()]
                 bits &= bits - 1
                 let .Some(c) = contact(hull, frame, other, mut s.corners) else { continue }
-                let normal = pose.direction(c.normal)
-                let point = pose.point(c.point)
-                let closing = -a.velocity_at(point).sub(b.velocity_at(point)).dot(normal)
-                let bounce = (a.bounce + b.bounce).clamp(0.0, 1.0)
-                out.push(Touch {
-                    pair
-                    contact: Contact { normal, depth: c.depth, point }
-                    from_a: a.position
-                    from_b: b.position
-                    part: if closing > SOFT { closing * bounce } else { 0.0 }
-                })
+                let touch = Contact { normal: pose.direction(c.normal), depth: c.depth, point: pose.point(c.point) }
+                out.push(Touch.new(pair, a, b, touch))
             }
         }
     }

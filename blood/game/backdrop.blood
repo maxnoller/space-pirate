@@ -9,13 +9,14 @@ pub struct Backdrop {
     exhaust: Exhaust = Exhaust {}
 }
 
-/// Light and planet of the menu. The owner of the renderer sets the light of its sector again after it.
-pub fn Backdrop.environment(env: engine.Environment) -> engine.Environment {
+/// The light of the menu, for `set_sky`. A flight sets that of its sector again.
+pub fn Backdrop.environment() -> engine.Environment {
+    let env = sector.environment()
     engine.Environment { sun: engine.Light { direction: math.Vec3.new(0.62, 0.78, 0.05).normalize_or_zero(), color: env.sun.color }, ..env }
 }
 
 /// `root`: only the main menu itself is open. `still`: the player wants less motion.
-pub fn Backdrop.draw(mut b: Backdrop, mut r: engine.Renderer, marlin: u64, root: bool, still: bool, dt: f32) {
+pub fn Backdrop.draw(mut b: Backdrop, mut r: engine.Renderer, marlin: u64, nozzles: [Nozzle], root: bool, still: bool, dt: f32) {
     let goal: f32 = if root { 1.0 } else { 0.0 }
     b.stage = if still { goal } else { b.stage + (goal - b.stage) * (1.0 - std.f32.exp(-2.5 * dt)) }
     if !still { b.time += dt }
@@ -33,5 +34,5 @@ pub fn Backdrop.draw(mut b: Backdrop, mut r: engine.Renderer, marlin: u64, root:
     r.begin(engine.Camera { position: math.DVec3.from_f32(at), rotation: turned, fov: 34.0 * DEGREE, near: 0.5 }, .Some(planet), t)
     b.exhaust.update(0.55, 0.8, false, math.DVec3.ZERO, dt)
     r.draw(marlin, .Solid, [engine.Object { position: math.DVec3.ZERO, params: [b.exhaust.model_glow(), 0.0, 0.0, 0.0] }])
-    b.exhaust.draw(mut r, math.DVec3.ZERO, math.Quat.IDENTITY, marlin_nozzles())
+    b.exhaust.draw(mut r, math.DVec3.ZERO, math.Quat.IDENTITY, nozzles)
 }

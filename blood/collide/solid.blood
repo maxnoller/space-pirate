@@ -1,11 +1,16 @@
 namespace collide
 
-/// The shape of a whole thing, such as a ship or the fixed part of a station: hulls that do not move against
-/// each other. Many bodies may share one.
+/// The shape of a whole thing: hulls that do not move against each other, such as a ship or the fixed part of a
+/// station, or a rock. Many bodies may share one.
 pub struct Solid {
-    pub hulls: Vec<Hull>
+    pub hulls: Vec<Hull> = []
     /// Around each hull.
-    priv spheres: Spheres
+    priv spheres: Spheres = Spheres {}
+    /// Instead of hulls; empty for everything but a rock.
+    pub stone: rock.Volume = rock.Volume.EMPTY
+    /// Points on the surface, which feel for the surface of others where one of the two is a rock. Things that
+    /// never move do not need any.
+    pub dots: Vec<math.Vec3> = []
     /// A sphere around everything.
     pub center: math.Vec3
     pub radius: f32
@@ -37,6 +42,8 @@ pub fn Solid.new(move hulls: Vec<Hull>) -> Solid {
     Solid { center, radius, center_of_mass: sum.scale(1.0 / volume).to_f32(), spheres, hulls }
 }
 
+pub fn Solid.is_rock(s: Solid) -> bool { !s.stone.field.is_empty() }
+
 /// The largest distance of anything solid from the origin.
 pub fn Solid.reach(s: Solid) -> f32 {
     let out: f32 = 0.0
@@ -46,8 +53,9 @@ pub fn Solid.reach(s: Solid) -> f32 {
     out
 }
 
-/// The first hull on the ray from `from` to `from + way`, in the solid's frame.
+/// What the ray from `from` to `from + way` meets first, in the solid's frame.
 pub fn Solid.cut(s: Solid, from: math.Vec3, way: math.Vec3, inside: Inside) -> Option<Cut> {
+    if s.is_rock() { return cut_stone(s.stone, from, way, inside) }
     let best: Option<Cut> = .None
     let nearest = std.f32.INFINITY
     let line = Way.new(from, way, 0.0)

@@ -131,7 +131,7 @@ priv fn icosphere(subdivisions: u32) -> (Vec<math.Vec3>, Vec<u32>) {
 /// Adds one rock shape as a part. Its size is about 1; instances scale it to metres.
 priv fn push_rock(mut p: Pack, seed: u32) {
     let shape = Shape.new(seed)
-    let part = Part { first: [0; 4], count: [0; 4], error: [0.0, 0.014, 0.05, 0.16], material: 0, center: [0.0, 0.0, 0.0], radius: 0.0, name: seed }
+    let part = Part { first: [0; 4], count: [0; 4], error: [0.0, 0.014, 0.05, 0.16], material: 0, center: [0.0, 0.0, 0.0], radius: 0.0 }
     for lod in 0..4 {
         let (dirs, faces) = icosphere(5 - lod.to_u32())
         let base = (p.vertices.len() / 8).to_u32()
@@ -205,6 +205,9 @@ pub fn make_rocks(variants: u32) -> Pack {
     p.textures.push(compress(tone, .Color))
     p.textures.push(compress(slope, .Normal))
     p.materials.push(Material { metallic: 0.0, roughness: 0.95, base: [0.147, 0.126, 0.107, 1.0], textures: [0, NONE, 1, NONE] })
-    for i in 0u32..variants { push_rock(mut p, 1337 + i * 101) }
+    for i in 0u32..variants {
+        push_rock(mut p, 1337 + i * 101)
+        p.models.push(Model { name: name_hash("rock/$i"), first: i, count: 1 })
+    }
     p
 }

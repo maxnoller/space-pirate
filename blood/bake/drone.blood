@@ -1,0 +1,99 @@
+/// The practice target, put together from simple solids as in `target_drone.gd`.
+namespace bake
+
+priv struct Mesh { pack: Pack, indices: Vec<u32> }
+
+priv fn Mesh.corner(mut m: Mesh, at: math.Vec3, normal: math.Vec3) -> u32 {
+    let id = (m.pack.vertices.len() / 8).to_u32()
+    m.pack.push_vertex(at, normal.normalize_or_zero(), math.Vec4.X, 0.0, 0.0, 0xFFFFFFFF)
+    id
+}
+
+/// Two triangles; the corners go around it as seen from outside.
+priv fn Mesh.quad(mut m: Mesh, a: u32, b: u32, c: u32, d: u32) { for i in [a, b, c, a, c, d] { m.indices.push(i) } }
+
+/// A cylinder or cone along Y around `y`.
+priv fn Mesh.drum(mut m: Mesh, top: f32, bottom: f32, height: f32, y: f32) {
+    let slope = (bottom - top) / height
+    for k in 0..12 {
+        let (s0, c0) = std.f32.sin_cos(k.to_f32() * std.f32.TAU / 12.0)
+        let (s1, c1) = std.f32.sin_cos((k + 1).to_f32() * std.f32.TAU / 12.0)
+        let (high, low) = (y + height * 0.5, y - height * 0.5)
+        let (n0, n1) = (math.Vec3.new(c0, slope, s0), math.Vec3.new(c1, slope, s1))
+        let a = m.corner(math.Vec3.new(c0 * bottom, low, s0 * bottom), n0)
+        let b = m.corner(math.Vec3.new(c0 * top, high, s0 * top), n0)
+        let c = m.corner(math.Vec3.new(c1 * top, high, s1 * top), n1)
+        let d = m.corner(math.Vec3.new(c1 * bottom, low, s1 * bottom), n1)
+        m.quad(a, b, c, d)
+        for (level, radius, up) in [(high, top, 1.0f32), (low, bottom, -1.0f32)] {
+            let n = math.Vec3.new(0.0, up, 0.0)
+            let middle = m.corner(math.Vec3.new(0.0, level, 0.0), n)
+            let p = m.corner(math.Vec3.new(c0 * radius, level, s0 * radius), n)
+            let q = m.corner(math.Vec3.new(c1 * radius, level, s1 * radius), n)
+            for i in (if up > 0.0 { [middle, q, p] } else { [middle, p, q] }) { m.indices.push(i) }
+        }
+    }
+}
+
+priv fn Mesh.torus(mut m: Mesh, inner: f32, outer: f32) {
+    let (middle, thick) = ((inner + outer) * 0.5, (outer - inner) * 0.5)
+    let first = (m.pack.vertices.len() / 8).to_u32()
+    for i in 0..33 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() * std.f32.TAU / 32.0)
+        for k in 0..9 {
+            let (up, out) = std.f32.sin_cos(k.to_f32() * std.f32.TAU / 8.0)
+            let n = math.Vec3.new(c * out, up, s * out)
+            let _ = m.corner(math.Vec3.new(c * middle, 0.0, s * middle).add(n.scale(thick)), n)
+        }
+    }
+    for i in 0u32..32 { for k in 0u32..8 {
+        let a = first + i * 9 + k
+        m.quad(a, a + 1, a + 10, a + 9)
+    } }
+}
+
+/// A box turned by `angle` around Y.
+priv fn Mesh.block(mut m: Mesh, center: math.Vec3, size: math.Vec3, angle: f32) {
+    let q = math.Quat.from_rotation_y(angle)
+    let half = size.scale(0.5)
+    for (n, u) in [(math.Vec3.X, math.Vec3.Y), (math.Vec3.NEG_X, math.Vec3.Y), (math.Vec3.Y, math.Vec3.Z), (math.Vec3.NEG_Y, math.Vec3.Z), (math.Vec3.Z, math.Vec3.Y), (math.Vec3.NEG_Z, math.Vec3.Y)] {
+        let v = u.cross(n)
+        let ids: [u32; 4] = [0; 4]
+        for (i, x, y) in [(0u64, -1.0f32, -1.0f32), (1u64, -1.0f32, 1.0f32), (2u64, 1.0f32, 1.0f32), (3u64, 1.0f32, -1.0f32)] {
+            ids[i] = m.corner(center.add(q.mul_vec3(n.add(v.scale(x)).add(u.scale(y)).mul(half))), q.mul_vec3(n))
+        }
+        m.quad(ids[0], ids[1], ids[2], ids[3])
+    }
+}
+
+/// Ends the part.
+priv fn Mesh.done(mut m: Mesh, material: Material) {
+    let id = m.pack.materials.len().to_u32()
+    m.pack.materials.push(material)
+    let indices = std.mem.replace(mut m.indices, [])
+    m.pack.push_part(indices, id)
+}
+
+/// Adds the model `drone` to a pack.
+pub fn add_drone(mut p: Pack) {
+    let first = p.parts.len().to_u32()
+    let m = Mesh { pack: std.mem.replace(mut p, Pack {}), indices: [] }
+    m.drum(0.5, 0.5, 0.25, 0.95)
+    m.drum(0.32, 0.45, 0.4, -0.85)
+    m.torus(1.95, 2.35)
+    m.done(Material { base: [0.477, 0.2633, 0.022, 1.0], metallic: 0.4, roughness: 0.5 })
+    m.drum(0.55, 1.15, 0.7, 0.5)
+    m.drum(1.15, 0.55, 0.7, -0.32)
+    m.drum(0.05, 0.05, 1.3, 1.6)
+    for i in 0..4 {
+        let a = i.to_f32() * std.f32.TAU / 4.0
+        let (s, c) = std.f32.sin_cos(a)
+        m.block(math.Vec3.new(c * 1.6, 0.0, -s * 1.6), math.Vec3.new(1.0, 0.16, 0.22), a)
+    }
+    m.done(Material { base: [0.107, 0.1254, 0.1473, 1.0], metallic: 0.3, roughness: 0.45 })
+    m.drum(1.15, 1.15, 0.12, 0.09)
+    m.drum(0.12, 0.12, 0.16, 2.25)
+    m.done(Material { base: [0.01, 0.0015, 0.0008, 1.0], metallic: 0.0, roughness: 1.0, emissive: [5.0, 0.1655, 0.036] })
+    p = std.mem.replace(mut m.pack, Pack {})
+    p.models.push(Model { name: name_hash("drone"), first, count: 3 })
+}

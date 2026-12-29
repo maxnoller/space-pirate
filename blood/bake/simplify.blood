@@ -48,7 +48,7 @@ pub fn cluster(p: Pack, indices: [u32], cell: f32) -> Vec<u32> {
 }
 
 /// Adds `indices` as a part with its levels of detail and bounds.
-pub fn Pack.push_part(mut p: Pack, indices: [u32], material: u32, name: str) {
+pub fn Pack.push_part(mut p: Pack, indices: [u32], material: u32) {
     let lo = math.Vec3.splat(std.f32.INFINITY)
     let hi = math.Vec3.splat(std.f32.NEG_INFINITY)
     for v in indices {
@@ -60,7 +60,7 @@ pub fn Pack.push_part(mut p: Pack, indices: [u32], material: u32, name: str) {
     for v in indices { radius = std.f32.max(radius, p.position(v).distance(center)) }
     let part = Part {
         first: [p.indices.len().to_u32(); 4], count: [indices.len().to_u32(); 4], error: [0.0; 4],
-        material, center: [center.x, center.y, center.z], radius, name: name_hash(name),
+        material, center: [center.x, center.y, center.z], radius,
     }
     for v in indices { p.indices.push(v) }
     let steps: [f32; 3] = [110.0, 45.0, 16.0]

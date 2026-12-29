@@ -56,7 +56,7 @@ pub fn World.target(w: World, of: collide.Of) -> Option<Target> {
             if !drone.health.is_alive() { return .None }
             .Some(Target { position: drone.position, velocity: drone.velocity, relation: .Hostile })
         }
-        .Station(_) | .Gate(_) | .Rock(_) => .None
+        .Station(_) | .Gate(_) | .Rock(_) | .Lump(_) => .None
     }
 }
 

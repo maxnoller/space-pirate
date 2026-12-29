@@ -1,0 +1,132 @@
+/// Rocks in the sectors of a game: after the last part of `game/tests/test_asteroids.gd`.
+namespace session
+
+/// The small galaxy with ore in Alpha and ice in Beta.
+priv fn rocky_galaxy() -> sim.Galaxy {
+    let g = small_galaxy(core.vec3(200.0, 0.0, 2000.0))
+    let at = core.vec3(600.0, -150.0, -2800.0)
+    g.sectors[0].fields.push(sim.Field { ware: .Ore, position: at, radius: 4000.0, amount: 1.0e6, full: 1.0e6 })
+    g.sectors[1].fields.push(sim.Field { ware: .Gas, position: at, radius: 4000.0, amount: 1.0e6, full: 1.0e6 })
+    g.sectors[1].fields.push(sim.Field { ware: .Ice, position: at, radius: 4000.0, amount: 1.0e6, full: 1.0e6 })
+    g
+}
+
+/// Does what the world wants worked out on other threads, as the engine should.
+priv fn help(mut s: Session) needs { std.tasks.Tasks } {
+    let jobs: Vec<world.Job> = []
+    while s.world.next_job() is .Some(job) { jobs.push(job) }
+    if jobs.is_empty() { return }
+    for answer in move std.tasks.par_map(jobs, { job => job.run() }) { s.world.finish(answer) }
+}
+
+test "rocks are dug into, broken and mined in every sector" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = play(rocky_galaxy())?
+        for ware in [data.Ware.Ore, .Ice] {
+            assert s.world.belt.waiting.len() > 60 && s.world.belt.far.len() > 400
+            help(mut s)
+            idle(mut s)
+            assert s.world.belt.waiting.is_empty() && s.world.rocks.len() > 60
+            for r in s.world.rocks { if r.vein is .Some(vein) { assert vein.ware == ware } }
+            mine(mut s, ware)
+            if ware == .Ore {
+                load_sector(mut s, 1)
+                assert s.world.rocks.is_empty() && s.world.lumps.is_empty() && s.world.ore.is_empty()
+                board(mut s)
+            }
+        }
+    }
+}
+
+/// The player shoots a rock of middle size to pieces and picks up what comes out.
+priv fn mine(mut s: Session, ware: data.Ware) needs { std.tasks.Tasks } {
+    let best: Option<u64> = .None
+    let least = std.f64.INFINITY
+    for i in 0..s.world.rocks.len() {
+        let r = s.world.rocks[i]
+        if r.vein is .None || s.world.space.bodies[r.body].inverse_mass > 0.0 || (r.radius - 18.0).abs() >= least { continue }
+        least = (r.radius - 18.0).abs()
+        best = .Some(i)
+    }
+    let .Some(target) = best else { assert false; return }
+    let id = s.world.rocks[target].id
+    let middle = s.world.space.bodies[s.world.rocks[target].body].position
+    let from = middle.add(math.Vec3.Z.scale((s.world.rocks[target].radius * 1.3 + 60.0).to_f32()))
+    s.world.place(own(s), from, math.Quat.IDENTITY, math.Vec3.ZERO)
+    idle(mut s)
+    // What miners ask.
+    assert s.world.find_rock(own(s)) is .Some(_)
+    let whole = s.world.stone(s.world.rocks[target]).solid
+    // The guns first, then the cannon until it breaks.
+    for _ in 0..90 { s.step(.Some(Hands { fire: true }), DT) }
+    let .Some(k) = s.world.rock(id) else { assert false; return }
+    assert s.world.rocks[k].own_shape && s.world.stone(s.world.rocks[k]).solid < whole - 50.0
+    for k in 0..3600 {
+        if s.world.rock(id) is .None { break }
+        help(mut s)
+        s.step(.Some(Hands { fire: true, fire_cannon: k % 80 < 70 }), DT)
+        s.world.place(own(s), from, math.Quat.IDENTITY, math.Vec3.ZERO)
+    }
+    assert s.world.rock(id) is .None
+    assert s.world.rocks.count({ r => r.kind is .None }) >= 2
+    let start = held(s, ware)
+    s.news.clear()
+    for _ in 0..600 {
+        if s.world.ore.is_empty() || held(s, ware) > start { break }
+        s.world.place(own(s), s.world.ore[0].position.add(math.Vec3.Z.scale(8.0)), math.Quat.IDENTITY, math.Vec3.ZERO)
+        idle(mut s)
+    }
+    assert held(s, ware) > start
+    assert says(s, "Picked up")
+}
+
+priv fn held(s: Session, ware: data.Ware) -> i64 { if ship_of(s, s.player.ship) is .Some(ship) { ship.units(ware) } else { 0 } }
+
+test "a sector without helpers gets its rocks, too" {
+    provide { std.sys.Host } {
+        let s = play(rocky_galaxy())?
+        for _ in 0..60 { idle(mut s) }
+        assert s.world.belt.waiting.is_empty()
+        assert s.world.crafts[own(s)].health.hull_share() == 1.0
+    }
+}
+
+/// Does jobs until there will be no more.
+priv fn work(jobs: std.sync.Channel<world.Job>, answers: std.sync.Channel<world.Answer>) {
+    loop {
+        let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => return }
+        let _ = answers.try_send(job.run())
+    }
+}
+
+/// How the engine should run the game: helpers wait for jobs on other threads, and the steps never do such work.
+test "helpers make the shapes while the game goes on" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = play(rocky_galaxy())?
+        let jobs: std.sync.Channel<world.Job> = std.sync.Channel.new(0)
+        let answers: std.sync.Channel<world.Answer> = std.sync.Channel.new(0)
+        let slowest: u64 = 0
+        let steps: u64 = 0
+        scope {
+            let helpers = fork { std.tasks.par_for([0u64, 1, 2, 3], { _ => work(jobs, answers) }) }
+            while !s.world.belt.waiting.is_empty() && steps < 2000 {
+                while s.world.next_job() is .Some(job) { let _ = jobs.try_send(job) }
+                while answers.try_recv() is .Ok(answer) { s.world.finish(answer) }
+                let start = std.sys.Clock.now()
+                idle(mut s)
+                slowest = std.num.max(slowest, std.sys.Clock.now() - start)
+                steps += 1
+                // The rest of the frame.
+                while std.sys.Clock.now() - start < 8_000_000 && !s.world.belt.waiting.is_empty() {
+                    if answers.try_recv() is .Ok(answer) { s.world.finish(answer) }
+                }
+            }
+            jobs.close()
+            helpers.join_ok()
+        }
+        std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move answers)
+        std.sys.Stdio.eprintln("session: rocks ready after $steps steps, the slowest took ${micros(slowest)} us")
+        assert s.world.belt.waiting.is_empty() && s.world.rocks.len() > 60
+    }
+}

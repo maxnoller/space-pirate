@@ -44,12 +44,12 @@ priv fn read_album_options(args: [str]) -> AlbumOptions fails { std.Malformed, s
 }
 
 @derive(Copy, Eq, std.EnumTag)
-priv enum Shot {
+priv enum Sheet {
     Main, NewGame, Display, Graphics, Audio, Controls, Bindings, Gameplay, Accessibility, Pause, Load, Save, Help, Credits, Loading
     Trial, Listen, Conflict, Leave, List, Tip
 }
 
-priv const SHOTS: [(Shot, str); 21] = [
+priv const SHEETS: [(Sheet, str); 21] = [
     (.Main, "main_menu"), (.NewGame, "new_game"), (.Display, "settings_display"), (.Graphics, "settings_graphics"), (.Audio, "settings_audio"),
     (.Controls, "settings_controls"), (.Bindings, "settings_bindings"), (.Gameplay, "settings_gameplay"), (.Accessibility, "settings_accessibility"),
     (.Pause, "pause"), (.Load, "load"), (.Save, "save"), (.Help, "controls"), (.Credits, "credits"), (.Loading, "loading"),
@@ -93,7 +93,7 @@ priv fn click_on(mut s: Stage, mut m: ui.Menus, text: str) needs { engine.sdl.Sd
 }
 
 /// Brings the menus to the page of a picture.
-priv fn arrange(shot: Shot, mut s: Stage, mut m: ui.Menus, g: sim.Galaxy) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
+priv fn arrange(shot: Sheet, mut s: Stage, mut m: ui.Menus, g: sim.Galaxy) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
     m.close()
     m.u.watch = true
     let in_flight = shot == .Pause || shot == .Save || shot == .Help || shot == .Leave
@@ -134,16 +134,16 @@ priv fn arrange(shot: Shot, mut s: Stage, mut m: ui.Menus, g: sim.Galaxy) needs 
 }
 
 /// The scene behind the pause menu.
-priv fn draw_flight(mut r: engine.Renderer, models: [u64; 3], rocks: [sector.Rock], mut group: Vec<engine.Object>, mut exhaust: Exhaust) {
+priv fn draw_flight(mut r: engine.Renderer, models: [u64; 2], rocks: [sector.Rock], mut group: Vec<engine.Object>, mut exhaust: Exhaust, nozzles: [Nozzle]) {
+    let stones = sector.rock_models(mut r)
     let rotation = math.Quat.from_rotation_y(0.35)
     let camera = engine.Camera { position: math.DVec3.from_f32(rotation.mul_vec3(math.Vec3.new(0.0, 4.2, 19.0))), rotation: rotation.mul(math.Quat.from_rotation_x(-0.06)), fov: 1.18 }
-    r.env = sector.environment()
     r.begin(camera, .Some(sector.planet()), 4.0)
     exhaust.update(0.5, 0.8, false, math.DVec3.ZERO, 1.0 / 30.0)
     r.draw(models[0], .Solid, [engine.Object { position: math.DVec3.ZERO, rotation, params: [exhaust.model_glow(), 0.0, 0.0, 0.0] }])
     r.draw(models[1], .Solid, [engine.Object { position: math.DVec3.from_f32(sector.STATION) }])
-    sector.draw_belt(mut r, rocks, models[2], 4.0, mut group)
-    exhaust.draw(mut r, math.DVec3.ZERO, rotation, marlin_nozzles())
+    sector.draw_belt(mut r, rocks, stones, 4.0, mut group)
+    exhaust.draw(mut r, math.DVec3.ZERO, rotation, nozzles)
 }
 
 priv fn games(mut m: ui.Menus, r: engine.Renderer) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, engine.GpuError } {
@@ -156,7 +156,7 @@ priv fn games(mut m: ui.Menus, r: engine.Renderer) needs { engine.sdl.Sdl, std.s
     }
 }
 
-priv fn take_album(o: AlbumOptions) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { engine.GpuError, std.sys.IoError, image.Error } {
+priv fn take_album(o: AlbumOptions) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { engine.GpuError, std.sys.IoError, image.Error, shapes.Malformed } {
     if !engine.sdl.Sdl.init(engine.sdl.INIT_VIDEO) { fail engine.failure("start") }
     defer engine.sdl.Sdl.quit()
     let gpu = engine.Gpu.open(0, false, 1.0)?
@@ -165,9 +165,10 @@ priv fn take_album(o: AlbumOptions) needs { engine.sdl.Sdl, std.sys.Clock, std.s
     let r = engine.Renderer.new(gpu, o.shaders, font, engine.Quality {}, sector.environment(), sector.galaxy(), o.width, o.height)?
     // Changed at run time, as the settings page does it.
     if o.samples != 4 || o.render != 1.0 { r.set_quality(quality)? }
-    let models: [u64; 3] = [0; 3]
-    let names: [str; 3] = ["marlin", "trade_hub", "rocks"]
-    for i in 0u64..3 { models[i] = r.add_model(std.sys.Fs.read("${o.packs}/${names[i]}.pack")?, i == 2)? }
+    for name in ["marlin", "models", "rocks"] { r.add_pack(std.sys.Fs.read("${o.packs}/$name.pack")?)? }
+    let models: [u64; 2] = [r.model("marlin"), r.model("trade_hub")]
+    let library = shapes.Library.open(std.sys.Fs.read("${o.packs}/shapes.bin")?)?
+    let nozzles = nozzles_of(.Marlin, library.ships[data.ShipClass.Marlin.tag()])
     let rocks = sector.make_belt(math.DVec3.ZERO, 1500)
     let group: Vec<engine.Object> = []
     let exhaust = Exhaust {}
@@ -178,12 +179,12 @@ priv fn take_album(o: AlbumOptions) needs { engine.sdl.Sdl, std.sys.Clock, std.s
     m.machine.monitors = [engine.Monitor { name: "Main", width: 2560, height: 1440 }, engine.Monitor { name: "Side", width: 1920, height: 1080 }]
     let g = ui.Begin { seed: 42, credits: 10_000, start: .Pilot, pilot: "Mara Voss" }.galaxy()
     for _ in 0u32..60 { exhaust.update(0.5, 0.8, false, math.DVec3.ZERO, 1.0 / 30.0) }
-    draw_flight(mut r, models, rocks, mut group, mut exhaust)
+    draw_flight(mut r, models, rocks, mut group, mut exhaust, nozzles)
     r.end(true)?
     m.saves.refresh()
     games(mut m, r)?
 
-    for (shot, name) in SHOTS {
+    for (shot, name) in SHEETS {
         if o.only != "" && !name.contains(o.only) { continue }
         m.settings = ui.Settings.new()
         m.settings.set(.UiScale, o.scale)
@@ -203,10 +204,10 @@ priv fn take_album(o: AlbumOptions) needs { engine.sdl.Sdl, std.sys.Clock, std.s
         }
         let in_flight = m.facts.is_some()
         let backdrop = Backdrop {}
-        if in_flight { draw_flight(mut r, models, rocks, mut group, mut exhaust) }
+        if in_flight { r.set_sky(sector.environment(), math.Quat.IDENTITY); draw_flight(mut r, models, rocks, mut group, mut exhaust, nozzles) }
         else {
-            r.env = Backdrop.environment(sector.environment())
-            for _ in 0u32..90 { backdrop.draw(mut r, models[0], shot == .Main, false, 1.0 / 30.0) }
+            r.set_sky(Backdrop.environment(), math.Quat.IDENTITY)
+            for _ in 0u32..90 { backdrop.draw(mut r, models[0], nozzles, shot == .Main, false, 1.0 / 30.0) }
         }
         m.fetch_picture(mut r)
         if shot == .Loading { for _ in 0u32..20 { m.loading_frame(s.input, s.width, s.height, 1.0 / 30.0, "Reading the galaxy", 0.6) } } else { frames(mut s, mut m, 1) }

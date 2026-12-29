@@ -4,7 +4,7 @@
 #include "frame.glsl"
 #include "scene.glsl"
 // Flat shapes in pixels, 4 vectors: box (x, y, w, h) or line (x0, y0, x1, y1); atlas box; colour;
-// kind (0 box, 1 glyph, 2 line, 3 arc, 4 triangle: corners in the first two, 5 picture), then per kind.
+// kind (0 box, 1 glyph, 2 line, 3 arc, 4 triangle: corners in the first two, 5 cover, 6 picture), then per kind.
 layout(location = 0) out vec2 at;
 layout(location = 1) out vec2 uv;
 layout(location = 2) out flat vec4 box;

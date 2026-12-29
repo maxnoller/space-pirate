@@ -1,0 +1,71 @@
+/// Light surfaces of whole rocks, for the distance.
+namespace rock
+
+/// The rock with that outline as a ball of triangles that is pushed out of shape. `level` 0 is 20 triangles, and
+/// every further one has four times as many.
+pub fn Outline.ball(o: Outline, level: u64) -> Surface {
+    let (points, corners) = ball(level)
+    let out = Surface { normals: Vec.filled(points.len(), math.Vec3.ZERO), corners }
+    for n in points {
+        let height = o.height(n)
+        out.points.push(n.scale((1.0 + height).to_f32()).mul(o.squash))
+        out.looks.push(Look { brightness: brightness(height).to_f32(), depth: 0.0 })
+    }
+    for t in 0..out.corners.len() / 3 {
+        let a = out.points[out.corners[t * 3]]
+        let b = out.points[out.corners[t * 3 + 1]]
+        let c = out.points[out.corners[t * 3 + 2]]
+        let normal = core.normalized(b.sub(a).cross(c.sub(a)))
+        for k in 0..3 {
+            let i = out.corners[t * 3 + k]
+            out.normals[i] = out.normals[i].add(normal)
+        }
+    }
+    for i in 0..out.normals.len() { out.normals[i] = core.normalized(out.normals[i]) }
+    out
+}
+
+/// The corners of the 20 triangles, by their number, anticlockwise from outside.
+priv const TRIANGLES: [[u32; 3]; 20] = [
+    [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
+    [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+    [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
+    [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+]
+
+/// Points on a ball of radius 1, and three for each triangle.
+priv fn ball(level: u64) -> (Vec<math.Vec3>, Vec<u32>) {
+    let long: f32 = 1.618_034
+    let points: Vec<math.Vec3> = []
+    for (x, y, z) in [
+        (-1.0f32, long, 0.0f32), (1.0, long, 0.0), (-1.0, -long, 0.0), (1.0, -long, 0.0),
+        (0.0, -1.0, long), (0.0, 1.0, long), (0.0, -1.0, -long), (0.0, 1.0, -long),
+        (long, 0.0, -1.0), (long, 0.0, 1.0), (-long, 0.0, -1.0), (-long, 0.0, 1.0),
+    ] { points.push(core.normalized(math.Vec3 { x, y, z })) }
+    let corners: Vec<u32> = []
+    for triangle in TRIANGLES { for corner in triangle { corners.push(corner) } }
+    for _ in 0..level {
+        let halves: std.Map<u64, u32> = std.Map.new()
+        let finer: Vec<u32> = Vec.with_capacity(corners.len() * 4)
+        for t in 0..corners.len() / 3 {
+            let a = corners[t * 3]
+            let b = corners[t * 3 + 1]
+            let c = corners[t * 3 + 2]
+            let ab = halfway(a, b, mut points, mut halves)
+            let bc = halfway(b, c, mut points, mut halves)
+            let ca = halfway(c, a, mut points, mut halves)
+            for corner in [a, ab, ca, b, bc, ab, c, ca, bc, ab, bc, ca] { finer.push(corner) }
+        }
+        corners = finer
+    }
+    (points, corners)
+}
+
+/// The point in the middle of an edge, which two triangles share.
+priv fn halfway(a: u32, b: u32, mut points: Vec<math.Vec3>, mut known: std.Map<u64, u32>) -> u32 {
+    let key = std.num.min(a, b).to_u64() << 32 | std.num.max(a, b).to_u64()
+    if known.get_cloned(key) is .Some(i) { return i }
+    points.push(core.normalized(points[a].add(points[b]).scale(0.5)))
+    known.insert(key, points.len().to_u32() - 1)
+    points.len().to_u32() - 1
+}

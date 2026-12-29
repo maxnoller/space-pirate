@@ -1,4 +1,4 @@
 Workspace {
-    members: ["core", "data", "flight", "sim", "collide", "shapes", "combat", "world", "ai", "session", "parity", "engine", "acceptance", "bake", "game", "sector", "ui"]
+    members: ["core", "data", "flight", "sim", "collide", "shapes", "combat", "world", "ai", "session", "parity", "engine", "acceptance", "bake", "game", "sector", "rock", "ui"]
     toolchain: "0.0.26"
 }

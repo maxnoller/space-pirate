@@ -1,16 +1,16 @@
-/// Loads files on other threads: the game gets a number at once and uses it; until the file is there, nothing
-/// is drawn or heard for it.
+/// Loads files on other threads: the game gets numbers at once and uses them; until the file is there, nothing
+/// is drawn or heard for them.
 namespace engine
 
 pub enum Job {
-    Read { id: u64, count: u64, path: str }
-    Upload { id: u64, count: u64, path: str, place: Place, pack: Vec<u8> }
+    Read { path: str }
+    Upload { path: str, place: Place, pack: Vec<u8> }
     Hear { clip: ClipId, path: str }
 }
 
 pub enum Loaded {
-    Pack { id: u64, count: u64, path: str, pack: Vec<u8> }
-    Model { id: u64, count: u64, model: Model }
+    Pack { path: str, pack: Vec<u8> }
+    Models(Vec<Model>)
     Sound { clip: ClipId, sound: Clip }
     Failed { path: str, why: str }
 }
@@ -34,12 +34,8 @@ priv fn Loader.ask(mut l: Loader, jobs: std.sync.Channel<Job>, move job: Job) {
     match jobs.try_send(move job) { .Ok(_) => {}, .Err(_) => { l.waiting = l.waiting - 1; l.problems.push("the loader is closed") } }
 }
 
-/// Loads a pack. `count` above 1: its parts are separate shapes and become as many models. Returns the first.
-pub fn Loader.model(mut l: Loader, jobs: std.sync.Channel<Job>, mut r: Renderer, path: str, count: u64) -> u64 {
-    let id = r.new_models(count)
-    l.ask(jobs, .Read { id, count, path: path.clone() })
-    id
-}
+/// Loads all models of a pack. `Renderer.model` knows their numbers, also before they are there.
+pub fn Loader.pack(mut l: Loader, jobs: std.sync.Channel<Job>, path: str) { l.ask(jobs, .Read { path: path.clone() }) }
 
 pub fn Loader.sound(mut l: Loader, jobs: std.sync.Channel<Job>, mut s: Sounds, path: str) -> ClipId {
     let clip = s.new_clip()
@@ -60,18 +56,13 @@ pub fn Loader.poll(mut l: Loader, jobs: std.sync.Channel<Job>, done: std.sync.Ch
 
 priv fn Loader.take(mut l: Loader, jobs: std.sync.Channel<Job>, move news: Loaded, mut r: Renderer, mut s: Sounds) {
     match move news {
-        .Pack { id, count, path, pack } => {
+        .Pack { path, pack } => {
             let place = r.geometry.reserve(pack) catch { GpuError { what } => { l.waiting = l.waiting - 1; l.problems.push("$path: $what"); return } }
-            match jobs.try_send(.Upload { id, count, path: move path, place, pack: move pack }) { .Ok(_) => {}, .Err(_) => { l.waiting = l.waiting - 1 } }
+            match jobs.try_send(.Upload { path: move path, place, pack: move pack }) { .Ok(_) => {}, .Err(_) => { l.waiting = l.waiting - 1 } }
         }
-        .Model { id, count, model } => {
+        .Models(models) => {
             l.waiting = l.waiting - 1
-            if count == 1 { r.models[id] = move model; return }
-            let at = id
-            for shape in move model.split() {
-                if at < id + count { r.models[at] = move shape }
-                at = at + 1
-            }
+            r.take_models(move models)
         }
         .Sound { clip, sound } => { l.waiting = l.waiting - 1; s.fill(clip, move sound) }
         .Failed { path, why } => { l.waiting = l.waiting - 1; l.problems.push("$path: $why") }
@@ -80,13 +71,13 @@ priv fn Loader.take(mut l: Loader, jobs: std.sync.Channel<Job>, move news: Loade
 
 priv fn work(move job: Job, into: LoadInto) -> Loaded needs { sdl.Sdl, std.sys.Fs } {
     match move job {
-        .Read { id, count, path } => {
+        .Read { path } => {
             let pack = std.sys.Fs.read(path) catch { _ => return .Failed { path: move path, why: "cannot be read" } }
-            .Pack { id, count, path: move path, pack: move pack }
+            .Pack { path: move path, pack: move pack }
         }
-        .Upload { id, count, path, place, pack } => {
-            let model = upload_model(into.gpu, into.vertices, into.indices, place, pack, into.blank) catch { GpuError { what } => return .Failed { path: move path, why: what } }
-            .Model { id, count, model: move model }
+        .Upload { path, place, pack } => {
+            let models = upload_model(into.gpu, into.vertices, into.indices, place, pack, into.blank) catch { GpuError { what } => return .Failed { path: move path, why: what } }
+            .Models(move models)
         }
         .Hear { clip, path } => {
             let file = std.sys.Fs.read(path) catch { _ => return .Failed { path: move path, why: "cannot be read" } }

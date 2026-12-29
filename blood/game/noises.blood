@@ -1,0 +1,141 @@
+/// The sounds of the game. The player's own guns are heard as they are, everything else from where it happens.
+/// After `combat_audio.gd`.
+namespace game
+
+/// Variants of one sound: a random one plays, never the same twice in a row.
+priv struct Take { clips: Vec<engine.ClipId>, last: u64 = 0, pitch: f64 }
+
+pub struct Noises {
+    gun: Take
+    plasma: Take
+    hit: Take
+    metal: Take
+    rock: Take
+    explosion: Take
+    tail: engine.ClipId
+    charge: engine.ClipId
+    hold: engine.ClipId
+    overheat: engine.ClipId
+    dry: engine.ClipId
+    ready: engine.ClipId
+    kill: engine.ClipId
+    plasma_impact: engine.ClipId
+    pub hum: engine.ClipId
+
+    charging: Option<engine.VoiceId> = .None
+    holding: Option<engine.VoiceId> = .None
+    was_firing: bool = false
+    /// Seconds until the next impact and the next shot of somebody else may be heard, so that a big fight does not
+    /// become a hiss.
+    impact_wait: f32 = 0.0
+    shot_wait: f32 = 0.0
+    rng: core.Rng = core.Rng.new(17)
+}
+
+/// `folder`: the one with the folders `ui` and `weapons`.
+pub fn Noises.new(folder: str, mut l: engine.Loader, jobs: std.sync.Channel<engine.Job>, mut s: engine.Sounds) -> Noises {
+    Noises {
+        gun: takes(folder, "weapons/wing_gun", 6, 1.03, mut l, jobs, mut s)
+        plasma: takes(folder, "weapons/plasma_fire", 2, 1.02, mut l, jobs, mut s)
+        hit: takes(folder, "weapons/hit_confirm", 4, 1.02, mut l, jobs, mut s)
+        metal: takes(folder, "weapons/impact_metal", 6, 1.06, mut l, jobs, mut s)
+        rock: takes(folder, "weapons/impact_rock", 4, 1.08, mut l, jobs, mut s)
+        explosion: takes(folder, "weapons/explosion", 3, 1.05, mut l, jobs, mut s)
+        tail: l.sound(jobs, mut s, "$folder/weapons/wing_gun_tail.wav")
+        charge: l.sound(jobs, mut s, "$folder/weapons/plasma_charge.wav")
+        hold: l.sound(jobs, mut s, "$folder/weapons/plasma_hold.wav")
+        overheat: l.sound(jobs, mut s, "$folder/weapons/overheat.wav")
+        dry: l.sound(jobs, mut s, "$folder/weapons/dry_fire.wav")
+        ready: l.sound(jobs, mut s, "$folder/weapons/plasma_ready.wav")
+        kill: l.sound(jobs, mut s, "$folder/weapons/kill_confirm.wav")
+        plasma_impact: l.sound(jobs, mut s, "$folder/weapons/plasma_impact.wav")
+        hum: l.sound(jobs, mut s, "$folder/ui/engine_idle.wav")
+    }
+}
+
+priv fn takes(folder: str, name: str, count: u32, pitch: f64, mut l: engine.Loader, jobs: std.sync.Channel<engine.Job>, mut s: engine.Sounds) -> Take {
+    let clips: Vec<engine.ClipId> = []
+    for i in 1u32..count + 1 { clips.push(l.sound(jobs, mut s, "$folder/${name}_$i.wav")) }
+    Take { clips, pitch }
+}
+
+/// One of them, and a pitch up to the take's factor higher or lower.
+priv fn Take.pick(mut t: Take, mut rng: core.Rng) -> (engine.ClipId, f32) {
+    let n = t.clips.len()
+    t.last = (t.last + 1 + rng.index(n - 1)) % n
+    (t.clips[t.last], t.pitch.pow(rng.randf_range(-1.0, 1.0)).to_f32())
+}
+
+priv const NEAR: f32 = 90.0
+priv const FAR: f32 = 3500.0
+
+priv fn here(volume: f32, pitch: f32) -> engine.Play { engine.Play { bus: .Effects, volume: engine.db(volume), pitch } }
+priv fn there(at: math.Vec3, volume: f32, pitch: f32) -> engine.Play { engine.Play { bus: .Effects, volume: engine.db(volume), pitch, place: .Some(place_of(at)), reach: NEAR, silent_at: FAR } }
+
+/// Once per frame. `firing`: the player's guns; `full`: their cannon holds a full charge.
+pub fn Noises.update(mut n: Noises, mut s: engine.Sounds, firing: bool, full: bool, dt: f32) {
+    n.impact_wait = n.impact_wait - dt
+    n.shot_wait = n.shot_wait - dt
+    if n.was_firing && !firing { let _ = s.play(n.tail, here(-8.0, 1.0)) }
+    n.was_firing = firing
+    if full && n.holding is .None { n.holding = .Some(s.play(n.hold, engine.Play { looped: true, ..here(-6.0, 1.0) })) }
+    if !full && n.holding is .Some(voice) { s.stop(voice, 0.03); n.holding = .None }
+}
+
+/// A gun of the player's.
+pub fn Noises.own_gun(mut n: Noises, mut s: engine.Sounds, cannon: bool, what: combat.GunEvent) {
+    match what {
+        .Fired { power, .. } => {
+            if cannon {
+                n.stop_charge(mut s)
+                let (clip, pitch) = n.plasma.pick(mut n.rng)
+                let p = power.to_f32()
+                let _ = s.play(clip, here(-10.0 + 7.5 * p, pitch * (1.25 - 0.25 * p)))
+            } else {
+                let (clip, pitch) = n.gun.pick(mut n.rng)
+                let _ = s.play(clip, here(-7.0, pitch))
+            }
+        }
+        .DryFired => { let _ = s.play(n.dry, here(-3.0, 1.0)) }
+        .Overheated => { let _ = s.play(n.overheat, here(-4.0, 1.0)) }
+        .ChargeStarted => n.charging = .Some(s.play(n.charge, here(-6.0, 1.0)))
+        .ChargeCancelled => n.stop_charge(mut s)
+        .Rearmed => { let _ = s.play(n.ready, here(-4.0, 1.0)) }
+        .Cooled => {}
+    }
+}
+
+priv fn Noises.stop_charge(mut n: Noises, mut s: engine.Sounds) {
+    if n.charging is .Some(voice) { s.stop(voice, 0.03) }
+    n.charging = .None
+}
+
+/// Somebody else fires.
+pub fn Noises.other_gun(mut n: Noises, mut s: engine.Sounds, at: math.Vec3, player: math.Vec3) {
+    if n.shot_wait > 0.0 || core.distance(at, player) > 1500.0 { return }
+    n.shot_wait = 0.07
+    let (clip, pitch) = n.gun.pick(mut n.rng)
+    let _ = s.play(clip, there(at, -4.0, pitch))
+}
+
+pub fn Noises.impact(mut n: Noises, mut s: engine.Sounds, i: world.Impact) {
+    if data.WEAPONS[i.weapon.tag()].blast is .Some(_) { let _ = s.play(n.plasma_impact, there(i.point, 6.0, 1.0)); return }
+    if n.impact_wait > 0.0 { return }
+    n.impact_wait = 0.045
+    let on_hull = if i.on is .Some(of) { match of { .Ship(_) | .Drone(_) => true, .Station(_) | .Gate(_) | .Rock(_) | .Lump(_) => false } } else { false }
+    let (clip, pitch) = if on_hull { n.metal.pick(mut n.rng) } else { n.rock.pick(mut n.rng) }
+    let _ = s.play(clip, there(i.point, 2.0, pitch))
+}
+
+pub fn Noises.explosion(mut n: Noises, mut s: engine.Sounds, at: math.Vec3, volume: f32) {
+    let (clip, pitch) = n.explosion.pick(mut n.rng)
+    let _ = s.play(clip, there(at, volume, pitch))
+}
+
+/// The player hit something with `left` of its hull, 0 to 1, or destroyed it.
+pub fn Noises.hit(mut n: Noises, mut s: engine.Sounds, killed: bool, left: f32) {
+    if killed { let _ = s.play(n.kill, here(-7.0, 1.0)); return }
+    // Climbs as the target gets closer to breaking.
+    let (clip, pitch) = n.hit.pick(mut n.rng)
+    let _ = s.play(clip, here(-9.0, pitch * (1.35 - 0.4 * left)))
+}
