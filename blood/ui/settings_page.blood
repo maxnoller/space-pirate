@@ -3,6 +3,7 @@
 namespace ui
 
 priv const ROW: f32 = 46.0
+priv const SWITCH: f32 = 122.0
 priv const TRIAL_SECONDS: f32 = 10.0
 
 fn Menus.settings_page(mut m: Menus) needs { engine.sdl.Sdl } {
@@ -26,7 +27,7 @@ fn Menus.settings_page(mut m: Menus) needs { engine.sdl.Sdl } {
     let all = foot.cut_right(m.u.button_width("Reset this page", 160.0), 12.0)
     let reset = m.u.button(all, "Reset this page", .Normal)
     let keys = m.tab == .Bindings
-    m.footer(sheet.foot, if m.u.on_pad { if keys { "LB / RB  change page      X  clear field      B  back" } else { "LB / RB  change page      X  default      B  back" } }
+    m.footer(foot, if m.u.on_pad { if keys { "LB / RB  change page      X  clear field      B  back" } else { "LB / RB  change page      X  default      B  back" } }
         else if keys { "Page Up / Page Down  change page      Delete  clear field      Esc  back" } else { "Page Up / Page Down  change page      Delete  default      Esc  back" })
     if reset {
         if m.tab == .Bindings { m.ask(.ResetBindings, Dialog { title: "Reset all bindings?", text: "Every action returns to its default keys and buttons.", buttons: [("Reset", .Danger), ("Cancel", .Normal)] }) }
@@ -93,7 +94,7 @@ priv fn Menus.setting_row(mut m: Menus, k: Setting, row: Rect) {
     let idle = m.settings.idle_reason(k) != ""
     let wide = std.f32.clamp(row.w * 0.5, 260.0, 340.0)
     let rest = row.inset(14.0, 0.0)
-    let box = rest.cut_right(wide, 10.0).inset(0.0, 3.0)
+    let box = rest.cut_right(if d.kind == .Switch { SWITCH } else { wide }, 10.0).inset(0.0, 3.0)
     let reset = rest.cut_right(28.0, 6.0)
     m.u.label(rest, d.label, BODY, if idle { faded(TEXT_DIM, 0.6) } else { TEXT }, .Left)
     let usual = m.settings.is_usual(k)
@@ -104,7 +105,7 @@ priv fn Menus.setting_row(mut m: Menus, k: Setting, row: Rect) {
 
     let count = d.count()
     match d.kind {
-        .Switch => { let on = value != 0.0; let _ = m.u.switch(one, Rect { x: box.right() - 122.0, w: 122.0, ..box }, mut on, d.label, true); value = if on { 1.0 } else { 0.0 } }
+        .Switch => { let on = value != 0.0; let _ = m.u.switch(one, box, mut on, d.label, true); value = if on { 1.0 } else { 0.0 } }
         .Range => {
             let line = box
             let number = line.cut_right(62.0, 8.0)

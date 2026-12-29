@@ -250,16 +250,17 @@ fn Menus.sheet(mut m: Menus, title: str) -> Sheet {
     Sheet { body: all, foot }
 }
 
-/// The way back, and a line of help in the middle.
+/// The way back, and a line of help in what other buttons left of the footer.
 fn Menus.footer(mut m: Menus, foot: Rect, help: str) {
-    if m.u.quiet_button(Rect { w: 130.0, ..foot }, "Back") { m.back() }
-    if help != "" { m.u.label(foot.inset(340.0, 0.0), help, SMALL, TEXT_DIM, .Middle) }
+    let rest = foot
+    if m.u.quiet_button(rest.cut_left(130.0, 20.0), "Back") { m.back() }
+    if help != "" { m.u.label(rest, help, SMALL, TEXT_DIM, .Middle) }
 }
 
 /// Names and values below each other; returns where they end.
 fn Ui.fact(mut u: Ui, x: f32, y: f32, w: f32, name: str, value: str) -> f32 {
-    u.label(Rect.new(x, y, 124.0, 30.0), name, 16.0, TEXT_DIM, .Left)
-    u.label(Rect.new(x + 130.0, y, w - 130.0, 30.0), value, 16.0, TEXT, .Left)
+    u.label(Rect.new(x, y, 104.0, 30.0), name, 16.0, TEXT_DIM, .Left)
+    u.label(Rect.new(x + 112.0, y, w - 112.0, 30.0), value, 16.0, TEXT, .Left)
     y + 31.0
 }
 

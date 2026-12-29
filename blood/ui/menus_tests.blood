@@ -1,0 +1,475 @@
+/// The menus as a player uses them.
+namespace ui
+
+priv const UP: engine.Source = .Key(82)
+priv const DOWN: engine.Source = .Key(81)
+priv const RIGHT: engine.Source = .Key(79)
+priv const ENTER: engine.Source = .Key(40)
+priv const ESC: engine.Source = .Key(41)
+priv const DELETE: engine.Source = .Key(76)
+
+/// In flight with a game that was played for a while.
+priv fn a_game(credits: i64) -> sim.Galaxy { Begin { seed: 42, credits, difficulty: .Easy, pilot: "Mara Voss" }.galaxy() }
+
+test "keys lead through the main menu and back to the same entry" {
+    let font = provide { std.sys.Host } { measures()? }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let p = Player.new(font, 1920.0, 1080.0)
+        p.m.open_main()
+        p.frames(2)
+        // Nothing is saved, so there is nothing to continue or to load.
+        assert p.at() == "New game" && !p.sees("Continue") && !p.sees("Load")
+        p.tap(DOWN)
+        assert p.at() == "Settings"
+        p.tap(ENTER)
+        assert p.m.page() == .Some(.Settings)
+        p.tap(ESC)
+        assert p.m.page() == .Some(.Main) && p.at() == "Settings"
+        // Esc does not close the main menu.
+        p.tap(ESC)
+        assert p.m.page() == .Some(.Main)
+        p.tap(DOWN)
+        p.tap(DOWN)
+        p.tap(ENTER)
+        assert p.wish() is .Some(.Quit)
+    }
+}
+
+test "the gamepad does the same" {
+    let font = provide { std.sys.Host } { measures()? }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let p = Player.new(font, 1920.0, 1080.0)
+        p.m.open_main()
+        p.frames(2)
+        p.tap(.Pad(12))
+        p.tap(.Pad(0))
+        assert p.m.page() == .Some(.Settings)
+        p.tap(.Pad(10))
+        assert p.m.tab == .Graphics && p.sees("LB / RB")
+        p.tap(.Pad(9))
+        p.tap(.Pad(9))
+        assert p.m.tab == .Accessibility
+        p.tap(.Pad(1))
+        assert p.m.page() == .Some(.Main)
+    }
+}
+
+test "a new game begins as it was chosen" {
+    let font = provide { std.sys.Host } { measures()? }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let p = Player.new(font, 1600.0, 900.0)
+        p.m.settings.set(.Difficulty, 0.0)
+        p.m.open_main()
+        p.frames(2)
+        p.click("New game")
+        assert p.sees("60,000 Cr") && p.sees("Relaxed")
+        p.click("Small hauler")
+        let level = p.box_of("Difficulty")
+        p.click_at(level.right() - 10.0, level.middle().y)
+        assert p.sees("Standard") && p.sees("10,000 Cr")
+        let field = p.box_of("")
+        p.click_at(field.x + 5.0, field.middle().y)
+        p.write("Test Pilot")
+        // The seed: everything in the field is replaced.
+        for n in p.m.u.notes { if n.id == id("galaxy seed") && n.kind == .Field { field = n.box } }
+        p.click_at(field.x + 20.0, field.middle().y)
+        p.i.feed(.Down { key: .Key(224), label: .None, repeat: false })
+        p.i.feed(.Down { key: .Key(4), label: .Label(97), repeat: false })
+        p.frames(1)
+        p.i.feed(.Up { key: .Key(4) })
+        p.i.feed(.Up { key: .Key(224) })
+        p.write("77")
+        p.click("Start")
+        let .Some(.Start(b)) = p.wish() else { assert false; return }
+        assert b.seed == 77 && b.credits == 10_000 && b.difficulty == .Normal && b.start == .Hauler && b.pilot == "Test Pilot"
+    }
+}
+
+test "each beginning keeps its promises" {
+    let g = Begin { seed: 5, credits: 10_000, difficulty: .Hard, start: .Hauler, pilot: "Ada" }.galaxy()
+    let me = g.player_slot() ?? 9999
+    assert g.credits == 10_000 && g.difficulty == .Hard && g.ships[me].pilot == "Ada"
+    // The freighter has a pilot and trades.
+    let mules = [s for s in g.fleet if g.ships[s].owner == .Player && g.ships[s].class == .Mule]
+    assert mules.len() == 1 && g.ships[mules[0]].pilot != "" && g.ships[mules[0]].orders.len() == 1
+    let g = Begin { seed: 5, start: .Frontier }.galaxy()
+    let me = g.player_slot() ?? 9999
+    assert g.sectors[g.ships[me].sector].security < 0.2
+    let gate = g.sectors[g.ships[me].sector].gates[0].position
+    assert std.f32.abs(core.distance(gate, g.ships[me].position) - 600.0) < 1.0
+    assert seed_from(" 123 ") == 123 && seed_from("Lantern") == seed_from("Lantern") && seed_from("Lantern") != seed_from("lantern")
+}
+
+test "every visible setting has a row that takes the focus" {
+    let font = provide { std.sys.Host } { measures()? }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let p = Player.new(font, 1280.0, 720.0)
+        p.m.open_main()
+        p.m.push(.Settings)
+        for tab in SETTING_PAGES {
+            if tab == .Bindings { continue }
+            p.m.show_tab(tab)
+            p.frames(2)
+            p.click(tab.label())
+            p.tap(RIGHT)
+            for _ in 0u32..20 { p.tap(UP) }
+            let seen: Vec<u64> = []
+            for _ in 0u32..20 {
+                let here = p.m.u.focused()
+                if !seen.contains(here) { seen.push(here) }
+                p.tap(DOWN)
+            }
+            let missed = [d.label.clone() for d in DEFS if d.page == tab && !d.hidden && !seen.contains(setting_id(d.setting))]
+            assert std.text.join(missed, ", ") == ""
+        }
+    }
+}
+
+test "changes apply at once, Delete restores the default" {
+    let font = provide { std.sys.Host } { measures()? }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let p = Player.new(font, 1920.0, 1080.0)
+        p.m.open_main()
+        p.m.push(.Settings)
+        p.frames(2)
+        p.click("Graphics")
+        let box = p.box_of("Shadows")
+        p.click_at(box.x + 10.0, box.middle().y)
+        assert p.m.settings.pick(.Shadows) == 1 && p.m.settings.pick(.Preset) == 3
+        assert p.m.settings.changed == [.Shadows, .Preset]
+        assert p.sees("Sharpness of the shadows")
+        p.tap(DELETE)
+        assert p.m.settings.is_usual(.Shadows) && p.m.settings.pick(.Preset) == 2
+        p.click("Reset this page")
+        p.tap(ENTER)
+        assert p.m.settings.pick(.Preset) == 2
+        // Written by itself soon after.
+        p.m.settings.set(.Music, 10.0)
+        p.m.settings.changed = []
+        p.wait(0.7)
+        assert std.sys.Fs.read_text("/home/me/space/settings.toml")?.contains("music = 10")
+    }
+}
+
+test "a new window mode returns by itself unless it is kept" {
+    let font = provide { std.sys.Host } { measures()? }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let p = Player.new(font, 1920.0, 1080.0)
+        p.m.open_main()
+        p.m.push(.Settings)
+        p.frames(2)
+        let box = p.box_of("Window mode")
+        p.click_at(box.right() - 10.0, box.middle().y)
+        p.frames(1)
+        assert p.m.settings.pick(.WindowMode) == 1
+        assert p.sees("Keep this display setting?")
+        p.wait(9.0)
+        assert p.m.settings.pick(.WindowMode) == 1
+        p.wait(1.2)
+        assert p.m.settings.pick(.WindowMode) == 0 && !p.sees("Keep this display setting?")
+        p.click_at(box.right() - 10.0, box.middle().y)
+        p.frames(2)
+        p.click("Keep")
+        p.wait(11.0)
+        assert p.m.settings.pick(.WindowMode) == 1 && !p.m.settings.is_trying()
+        // The size has no effect now, and the card says why.
+        let size = p.box_of("Window size")
+        p.point(size.x + 5.0, size.middle().y)
+        p.frames(1)
+        assert p.sees("Borderless uses the")
+    }
+}
+
+test "a slider is heard once it is let go, and the interface scale waits for it" {
+    let font = provide { std.sys.Host } { measures()? }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let p = Player.new(font, 1920.0, 1080.0)
+        p.m.open_main()
+        p.m.push(.Settings)
+        p.m.show_tab(.Audio)
+        p.frames(2)
+        let box = p.box_of("Weapons and impacts")
+        p.point(box.x + 60.0, box.middle().y)
+        p.i.feed(.Down { key: .Mouse(1), label: .None, repeat: false })
+        p.frames(5)
+        assert p.m.wishes.len() == 0 && p.m.settings.get(.Effects) < 50.0
+        p.i.feed(.Up { key: .Mouse(1) })
+        p.frames(2)
+        assert p.wish() is .Some(.Sample(.Effects)) && p.wish() is .None
+        p.m.show_tab(.Accessibility)
+        p.frames(2)
+        let box = p.box_of("Interface scale")
+        p.point(box.right() - 2.0, box.middle().y)
+        p.i.feed(.Down { key: .Mouse(1), label: .None, repeat: false })
+        p.frames(3)
+        assert p.m.settings.get(.UiScale) == 150.0 && p.m.u.scale == 1.0
+        p.i.feed(.Up { key: .Mouse(1) })
+        p.frames(2)
+        assert p.m.u.scale == 1.5
+    }
+}
+
+test "keys are found, bound, taken over and cleared" {
+    let font = provide { std.sys.Host } { measures()? }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let p = Player.new(font, 1920.0, 1080.0)
+        let (dock, aim, boost, pause) = (spot(p.m.actions, "dock"), spot(p.m.actions, "cycle_aim_assist"), spot(p.m.actions, "boost"), spot(p.m.actions, "pause_menu"))
+        p.m.open_main()
+        p.m.push(.Settings)
+        p.m.show_tab(.Bindings)
+        p.frames(2)
+        // By name, by key and by group.
+        for n in p.m.u.notes { if n.id == id("search") { p.click_at(n.box.x + 5.0, n.box.middle().y); break } }
+        p.write("boost")
+        p.frames(1)
+        assert p.sees("Boost") && !p.sees("Fire guns")
+        p.m.search = "shift"
+        p.frames(1)
+        assert p.sees("Boost") && !p.sees("Fire guns")
+        p.m.search = "combat"
+        p.frames(1)
+        assert p.sees("Fire guns") && !p.sees("Boost")
+        p.m.search = "xyz"
+        p.frames(1)
+        assert p.sees("Nothing matches.")
+        p.m.search = ""
+        p.frames(1)
+
+        // A free key is bound at once.
+        p.click("F")
+        assert p.sees("Dock / undock") && p.sees("Waiting 8 seconds.")
+        p.tap(.Key(11))
+        assert p.m.actions.list[dock].slots[0] == .Key(11) && p.m.settings.bindings_changed && p.m.question is .None
+        // One in use asks. The aim assist has it as a place, the map as a letter.
+        p.click("H")
+        p.tap(.Key(10))
+        assert p.sees("G is already in use") && p.sees("Aim assist level") && p.m.actions.list[dock].slots[0] == .Key(11)
+        p.click("Replace")
+        assert p.m.actions.list[dock].slots[0] == .Key(10) && p.m.actions.list[aim].slots[0] == .None
+        p.click("G")
+        p.tap(.Key(16))
+        assert p.sees("M is already in use")
+        p.click("Keep both")
+        assert p.m.actions.list[dock].slots[0] == .Key(16) && p.m.actions.list[spot(p.m.actions, "open_map")].slots[0] == .Label(109)
+        p.frames(1)
+        assert p.m.keys.doubles[dock * 4] == "Map"
+
+        // Another device does not count, Esc leaves everything as it is.
+        p.click("A")
+        p.tap(.Key(4))
+        assert p.m.question is .Some(_)
+        p.tap(ESC)
+        assert p.m.question is .None && p.m.page() == .Some(.Settings) && p.m.actions.list[boost].slots[2] == .Pad(0)
+        // Neither does the click on Cancel.
+        p.click("Shift")
+        p.frames(2)
+        p.click("Cancel")
+        assert p.m.question is .None && p.m.actions.list[boost].slots[0] == .Key(225)
+        // Time runs out.
+        p.click("Shift")
+        p.wait(8.5)
+        assert p.m.question is .None
+
+        // Delete clears, but never the last key of the pause menu.
+        p.click("Shift")
+        p.tap(ESC)
+        p.tap(DELETE)
+        assert p.m.actions.list[boost].slots[0] == .None
+        p.click("Esc")
+        p.tap(ESC)
+        p.tap(DELETE)
+        assert p.m.actions.list[pause].slots[0] == .Label(27)
+        p.click("Reset this page")
+        p.frames(1)
+        p.click("Reset")
+        assert p.m.actions.list[boost].slots == p.m.actions.list[boost].defaults && p.m.actions.list[dock].slots[0] == .Key(9)
+    }
+}
+
+test "Esc pauses and resumes, and leads back page by page" {
+    let font = provide { std.sys.Host } { measures()? }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let p = Player.new(font, 1920.0, 1080.0)
+        p.i.feed(.Down { key: ESC, label: .Label(27), repeat: false })
+        assert p.m.pauses(p.i) && !p.m.is_open()
+        p.m.open_pause(a_game(1234))
+        p.i.next_frame()
+        p.i.feed(.Up { key: ESC })
+        p.frames(2)
+        assert p.at() == "Resume" && p.sees("Mara Voss") && p.sees("1,234 Cr") && p.sees("Relaxed") && p.sees("not saved yet")
+        p.click("Controls")
+        assert p.sees("Fire guns") && p.sees("Left mouse")
+        p.click("Change bindings")
+        p.frames(1)
+        assert p.m.page() == .Some(.Settings) && p.m.tab == .Bindings
+        p.tap(ESC)
+        assert p.m.page() == .Some(.Controls)
+        p.tap(ESC)
+        p.tap(ESC)
+        assert !p.m.is_open() && p.wish() is .Some(.Resume)
+    }
+}
+
+test "games are saved, listed, overwritten, loaded and deleted" {
+    let font = provide { std.sys.Host } { measures()? }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let p = Player.new(font, 1920.0, 1080.0)
+        let g = a_game(5000)
+        p.m.open_pause(g)
+        p.frames(2)
+        p.click("Save")
+        assert p.sees("No saved games yet.")
+        p.click("New save...")
+        p.frames(1)
+        assert p.at() == "Cinder Reach 1"
+        // The suggestion is selected: typing replaces it.
+        p.write("Before the storm")
+        p.tap(ENTER)
+        let .Some(.Save { slot, title }) = p.wish() else { assert false; return }
+        assert title == "Before the storm"
+        p.m.save_game(g, .Some(image.Image { w: 16, h: 9, pixels: Vec.filled(16 * 9 * 4, 90u8) }), slot, title)
+        assert p.m.told == ["GAME SAVED"] && p.m.page() == .Some(.Pause)
+        p.frames(1)
+        assert p.sees("just now")
+
+        std.sys.Clock.Test.advance(std.time.seconds(60))
+        g.advance(90.0)
+        p.m.close()
+        p.m.quick_save(g, .None)
+        p.m.open_pause(g)
+        p.frames(2)
+        p.click("Save")
+        // The newest first; the game writes it, not the player.
+        assert p.m.slot == QUICK && p.sees("written by the game")
+        p.click("Overwrite")
+        p.frames(1)
+        assert p.m.question is .None
+        p.click("Before the storm")
+        p.frames(1)
+        p.click("Overwrite")
+        p.frames(1)
+        assert p.sees("The game saved there is lost.")
+        p.tap(ESC)
+        assert p.m.question is .None && p.wish() is .None
+        p.click("Overwrite")
+        p.frames(1)
+        let yes = p.box_of("Overwrite")
+        p.click_at(yes.middle().x, yes.middle().y)
+        assert p.wish() is .Some(.Save { slot: s, .. }) && s == slot
+
+        // From the main menu there is something to continue.
+        p.m.open_main()
+        p.frames(2)
+        assert p.at() == "Continue" && p.sees("Cinder Reach, just now")
+        p.click("Load")
+        assert p.at() == "Quick save"
+        p.tap(DOWN)
+        assert p.m.slot == slot && p.sees("5,000 Cr")
+        p.tap(ENTER)
+        let .Some(.Load(wanted)) = p.wish() else { assert false; return }
+        let .Some(back) = p.m.load_game(wanted) else { assert false; return }
+        assert back.credits == 5000 && back.difficulty == .Easy && back.time < g.time
+        p.click("Delete")
+        p.frames(1)
+        p.tap(ESC)
+        assert p.m.saves.list.len() == 2
+        p.tap(DELETE)
+        p.frames(1)
+        p.click("Delete")
+        assert p.m.saves.list.len() == 1 && !std.sys.Fs.exists("/home/me/space/saves/$slot.save")? && !std.sys.Fs.exists("/home/me/space/saves/$slot.jpg")?
+    }
+}
+
+test "a damaged save explains itself" {
+    let font = provide { std.sys.Host } { measures()? }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let p = Player.new(font, 1920.0, 1080.0)
+        std.sys.Fs.make_dir_all("/home/me/space/saves")?
+        std.sys.Fs.write("/home/me/space/saves/save_1.save", std.bytes.of_str("{\"title\":\"Old\",\"saved\":5}\n{\"version\":1,\"galaxy\":{\"credits\":[]}}"))?
+        std.sys.Fs.write("/home/me/space/saves/save_2.save", std.bytes.of_str("garbage"))?
+        std.sys.Fs.write("/home/me/space/saves/save_3.save", std.bytes.of_str("{\"title\":\"From tomorrow\",\"saved\":4}\n{\"version\":99}"))?
+        p.m.open_main()
+        p.frames(2)
+        assert p.m.saves.list.len() == 2
+        p.m.push(.Load)
+        assert p.m.load_game("save_1") is .None
+        p.frames(2)
+        assert p.sees("This saved game is damaged.")
+        p.tap(ENTER)
+        assert p.m.load_game("save_3") is .None
+        p.frames(2)
+        assert p.sees("newer version")
+        // In flight it is only a line.
+        p.m.close()
+        p.m.quick_load()
+        assert p.m.told == ["NO QUICK SAVE YET"] && p.wish() is .None
+    }
+}
+
+test "autosaves take turns" {
+    provide { std.sys.Host } {
+        let font = measures()?
+        provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+            let p = Player.new(font, 1920.0, 1080.0)
+            let g = a_game(1)
+            assert !p.m.is_autosave_due(599.0) && p.m.is_autosave_due(2.0)
+            for _ in 0u32..4 { p.m.autosave(g, .None); std.sys.Clock.Test.advance(std.time.seconds(5)) }
+            assert !p.m.is_autosave_due(1.0)
+            assert std.text.join([e.slot.clone() for e in p.m.saves.list], " ") == "autosave_1 autosave_3 autosave_2"
+            assert p.m.told[0] == "AUTOSAVED"
+            p.m.settings.set(.Autosave, 0.0)
+            assert !p.m.is_autosave_due(1.0e6)
+        }
+    }
+}
+
+test "leaving with unsaved progress warns, and can save first" {
+    let font = provide { std.sys.Host } { measures()? }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let p = Player.new(font, 1920.0, 1080.0)
+        let g = a_game(1)
+        p.m.open_pause(g)
+        p.frames(2)
+        p.click("Main menu")
+        p.frames(1)
+        assert p.sees("This game has not been saved.")
+        p.tap(ESC)
+        assert p.wish() is .None && p.m.is_open()
+        p.click("Quit")
+        p.frames(1)
+        p.click("Save first")
+        let .Some(.Save { slot, title }) = p.wish() else { assert false; return }
+        assert p.wish() is .None
+        p.m.save_game(g, .None, slot, title)
+        assert p.wish() is .Some(.Quit)
+        // Now nothing is lost.
+        p.frames(1)
+        p.click("Main menu")
+        assert p.wish() is .Some(.Leave)
+        g.advance(300.0)
+        p.m.open_pause(g)
+        p.frames(2)
+        p.click("Load")
+        p.frames(1)
+        p.click("Load")
+        p.frames(1)
+        assert p.sees("since the last save (5 min)")
+        p.click("Load")
+        assert p.wish() is .Some(.Load(_))
+    }
+}
+
+test "reduced motion skips fades, and the loading screen shows progress" {
+    let font = provide { std.sys.Host } { measures()? }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let p = Player.new(font, 1280.0, 720.0)
+        p.m.start_loading("Cinder Reach")
+        for _ in 0u32..30 { p.m.loading_frame(p.i, p.w, p.h, 1.0 / 60.0, "Reading", 0.5) }
+        assert p.sees("Cinder Reach") && p.sees("Reading") && p.m.is_loading() && p.misplaced() == ""
+        // No name of an action is left in a tip.
+        for n in 0u64..11 { let t = p.m.tip_text(n); assert !t.contains("<") || !t.contains(">") }
+        p.m.end_loading()
+        for _ in 0u32..30 { p.m.loading_frame(p.i, p.w, p.h, 1.0 / 60.0, "", 1.0) }
+        assert !p.m.is_loading()
+    }
+}

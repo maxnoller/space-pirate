@@ -97,6 +97,8 @@ pub struct Ui {
     stops: Vec<Stop> = []
     prefer: bool = false
     page: u64 = 0
+    /// Another page opened in this frame.
+    turned: bool = false
     pages: Vec<Memory> = []
     /// Pressed with the mouse and not let go yet.
     active: u64 = 0
@@ -164,6 +166,7 @@ pub fn Ui.begin(mut u: Ui, i: engine.Input, width: f32, height: f32, dt: f32, ba
     u.highest = 0
     u.area = 0
     u.stops.clear()
+    u.turned = false
     u.prefer = false
     u.wheel_area = 0
     u.hot_next = 0
@@ -231,8 +234,10 @@ priv fn held_direction(i: engine.Input) -> Nav {
 pub fn Ui.end(mut u: Ui) {
     u.draw_popup()
     u.draw_tip()
+    // While a page or a layer opens or closes, the widgets of this frame belong to the old one.
+    let settled = u.top == u.highest && !u.turned
     u.top = u.highest
-    u.move_focus()
+    if settled { u.move_focus() }
     u.scroll()
     if u.hot_next != u.hot {
         u.hot = u.hot_next
@@ -248,6 +253,7 @@ pub fn Ui.open_page(mut u: Ui, page: u64, fresh: bool) {
     u.pages.retain(|m: Memory| -> bool { m.page != old })
     u.pages.push(Memory { page: old, focus })
     u.page = page
+    u.turned = true
     u.focus[0] = 0
     if !fresh { for m in u.pages { if m.page == page { u.focus[0] = m.focus } } }
     u.focus_box = Rect.new(0.0, 0.0, 0.0, 0.0)
@@ -350,7 +356,8 @@ fn Ui.neighbour(u: Ui, from: Stop, nav: Nav) -> Option<Stop> {
             .Left => b.right() <= a.middle().x + 1.0
             _ => b.x >= a.middle().x - 1.0
         }
-        if !beyond || ahead <= 0.0 { continue }
+        // At the edge of a page the focus stays rather than jump to the far side.
+        if !beyond || ahead <= 0.0 || aside > ahead + 300.0 { continue }
         let off = if flat { std.f32.abs(b.x - a.x).min(std.f32.abs(b.middle().x - a.middle().x)) } else { std.f32.abs(b.middle().y - a.middle().y) }
         let cost = ahead + aside * 3.0 + off * 0.2 + (if s.area == from.area { 0.0 } else { 40.0 })
         if cost < least { least = cost; best = .Some(s) }
@@ -361,8 +368,6 @@ fn Ui.neighbour(u: Ui, from: Stop, nav: Nav) -> Option<Stop> {
 /// Moves the focus after the frame, and gives it to somebody if its owner is gone.
 fn Ui.move_focus(mut u: Ui) {
     if u.stops.len() == 0 { return }
-    // A layer that opened or closed in this frame has not told its stops to the right one yet.
-    if u.layer != 0 { return }
     let focus = u.focus[u.top]
     let now: Option<Stop> = .None
     for s in u.stops { if s.id == focus { now = .Some(s) } }

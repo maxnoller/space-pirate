@@ -1,0 +1,110 @@
+namespace ui
+
+/// Another value than the default.
+priv fn other(k: Setting) -> f64 {
+    let d = DEFS[k.tag()]
+    match d.kind {
+        .Switch => 1.0 - d.usual
+        .Range => if d.usual + d.step * 2.0 <= d.high { d.usual + d.step * 2.0 } else { d.usual - d.step * 2.0 }
+        .Choice => if d.usual == 0.0 { 1.0 } else { 0.0 }
+        .Monitor => 1.0
+        .Size => 12800720.0
+    }
+}
+
+test "every setting has a page, a description, a name of its own and a default that fits" {
+    let codes: Vec<str> = []
+    for n in 0..COUNT {
+        let d = DEFS[n]
+        assert d.setting.tag() == n
+        assert d.label != "" && d.help != "" && d.section != "" && d.page != .Bindings
+        assert d.setting.fitting(d.usual) == d.usual
+        if d.kind == .Choice { assert d.count() >= 2; for i in 0..d.count() { assert d.picks[i].code != "" } }
+        let code = "${d.page.code()}/${d.code}"
+        assert !codes.contains(code)
+        codes.push(code)
+    }
+    // Nothing in the game uses these yet.
+    let hidden = [d.setting for d in DEFS if d.hidden]
+    assert hidden == [.AsteroidDistance, .Dust, .Voice, .Subtitles]
+}
+
+test "changed settings survive the file, and the file names nothing else" {
+    let a = some_actions()
+    let s = Settings.new()
+    assert !s.to_text(a).contains("[")
+    for d in DEFS { if d.setting != .Preset { s.set(d.setting, other(d.setting)) } }
+    let text = s.to_text(a)
+    assert text.contains("version = 1")
+    let back = Settings.new()
+    assert back.read_text(mut a, text) == 0
+    let lost = [d.code.clone() for d in DEFS if back.get(d.setting) != s.get(d.setting)]
+    assert std.text.join(lost, ", ") == ""
+    assert back.get(.Preset) == 3.0
+}
+
+test "unknown and broken entries leave the defaults" {
+    let a = some_actions()
+    let s = Settings.new()
+    let bad = s.read_text(mut a, "version = 7\n[display]\nvsync = \"sometimes\"\nfov_cockpit = 900\nfov_chase = nan\nbrightness = 103\nwindow_size = \"9x9\"\nmonitor =\nteapot = 4\n[kitchen]\nsink = 1\n[audio]\nmaster = -20\nmusic 40\nmute_unfocused = yes\n[bindings]\nboost = [\"key:225\"\ndock = [\"pad:3\", \"\", \"\", \"\"]\nfire = [\"mouse:2\", \"\", \"\", \"\"]\npause_menu = [\"\", \"\", \"\", \"\"]\nnobody = [\"\", \"\", \"\", \"\"]")
+    assert bad >= 9
+    assert s.get(.Sync) == 1.0 && s.get(.FovCockpit) == 100.0 && s.get(.FovChase) == 68.0 && s.get(.Brightness) == 105.0 && s.get(.WindowSize) == 16000900.0
+    assert s.get(.Master) == 0.0 && s.get(.Music) == 70.0 && !s.on(.MuteUnfocused)
+    assert a.list[spot(a, "boost")].slots == a.list[spot(a, "boost")].defaults
+    assert a.list[spot(a, "dock")].slots == a.list[spot(a, "dock")].defaults
+    assert a.list[spot(a, "fire")].slots[0] == .Mouse(2)
+    // The way back into the settings stays.
+    assert a.list[spot(a, "pause_menu")].slots[0] == .Label(27)
+}
+
+test "bindings survive the file" {
+    let a = some_actions()
+    let s = Settings.new()
+    a.list[0].slots = [.Key(98), .Mouse(5), .Axis { axis: 5, positive: true }, .None]
+    let text = s.to_text(a)
+    assert text.contains("thrust_forward = [\"key:98\", \"mouse:5\", \"axis:5:+\", \"\"]") && !text.contains("boost")
+    let b = some_actions()
+    assert s.read_text(mut b, text) == 0
+    assert b.list[0].slots == a.list[0].slots
+}
+
+test "a preset sets the single options, and they decide its name" {
+    let s = Settings.new()
+    s.set(.Preset, 0.0)
+    assert s.pick(.Smoothing) == 0 && s.pick(.Shadows) == 0 && s.pick(.ModelDetail) == 0
+    assert s.changed.contains(.Shadows)
+    s.set(.Shadows, 2.0)
+    assert s.pick(.Preset) == 3
+    s.set(.Shadows, 0.0)
+    assert s.pick(.Preset) == 0
+}
+
+test "a risky change is not in the file until it is confirmed" {
+    let a = some_actions()
+    let s = Settings.new()
+    s.try_out(.WindowSize)
+    s.set(.WindowSize, 12800720.0)
+    assert !s.to_text(a).contains("window_size")
+    s.revert()
+    assert s.get(.WindowSize) == 16000900.0 && !s.is_trying()
+    s.try_out(.WindowSize)
+    s.set(.WindowSize, 12800720.0)
+    s.keep()
+    assert s.to_text(a).contains("window_size = \"1280x720\"")
+}
+
+test "the engine gets what the player chose" {
+    let s = Settings.new()
+    s.set(.WindowMode, 1.0)
+    s.set(.Sync, 2.0)
+    s.set(.FrameLimit, 5.0)
+    s.set(.WindowSize, 25601440.0)
+    let w = s.window()
+    assert w.mode == .Borderless && w.present == .Mailbox && w.frame_limit == 144 && w.width == 2560 && w.height == 1440 && w.monitor == -1
+    s.set(.Preset, 0.0)
+    s.set(.RenderScale, 75.0)
+    let q = s.quality()
+    assert q.samples == 1 && q.shadow_size == 1024 && q.scale == 0.75 && q.anisotropy == 2.0
+    s.set(.Autosave, 1.0)
+    assert s.autosave() == 300.0
+}

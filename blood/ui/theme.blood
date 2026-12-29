@@ -40,10 +40,10 @@ pub enum Vision { Standard, Deuteranopia, Protanopia, Tritanopia }
 priv fn rgb(r: f32, g: f32, b: f32) -> engine.Color { engine.Color { r, g, b, a: 1.0 } }
 
 priv const SIGNALS: [Signals; 4] = [
-    Signals { good: rgb(0.50, 0.88, 0.60), warn: rgb(1.0, 0.74, 0.36), bad: rgb(1.0, 0.42, 0.35) },
+    Signals { good: rgb(0.50, 0.88, 0.60), warn: rgb(1.0, 0.74, 0.36), bad: rgb(1.0, 0.45, 0.38) },
     Signals { good: rgb(0.42, 0.72, 1.0), warn: rgb(0.98, 0.92, 0.55), bad: rgb(1.0, 0.52, 0.10) },
     Signals { good: rgb(0.40, 0.74, 1.0), warn: rgb(0.97, 0.94, 0.62), bad: rgb(1.0, 0.62, 0.05) },
-    Signals { good: rgb(0.25, 0.86, 0.80), warn: rgb(0.96, 0.92, 0.95), bad: rgb(1.0, 0.30, 0.42) },
+    Signals { good: rgb(0.25, 0.86, 0.80), warn: rgb(0.96, 0.92, 0.95), bad: rgb(1.0, 0.42, 0.50) },
 ]
 
 pub fn Vision.signals(v: Vision) -> Signals { SIGNALS[v.tag()] }

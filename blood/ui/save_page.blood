@@ -66,7 +66,7 @@ fn Menus.saves_page(mut m: Menus, saving: bool) {
         m.ask(.Delete(m.slot.clone()), Dialog { title: "Delete \"${m.title_of(m.slot)}\"?", text: "This cannot be undone.", buttons: [("Delete", .Danger), ("Cancel", .Normal)] })
         act = false
     }
-    m.footer(sheet.foot, if saving && written { "Quick saves and autosaves are written by the game." } else { "" })
+    m.footer(foot, if saving && written { "Quick saves and autosaves are written by the game." } else { "" })
     if act && at.is_some() { if saving { if !written { m.ask_overwrite() } } else { m.ask_load() } }
 }
 
@@ -85,7 +85,7 @@ priv fn Menus.save_row(mut m: Menus, i: u64, row: Rect, saving: bool) -> bool {
     else if t.over || by_keys { m.u.fill(row, faded(FILL_HOVER, 0.07), 0.0) }
     else { m.u.fill(row, faded(FILL, 0.03), 0.0) }
     let inner = row.inset(18.0, 7.0)
-    let right = inner.cut_right(190.0, 14.0)
+    let right = inner.cut_right(150.0, 14.0)
     m.u.label(inner.cut_top(26.0, 0.0), m.saves.list[i].title, BODY, TEXT, .Left)
     m.u.label(inner, m.saves.list[i].facts.sector, SMALL, TEXT_DIM, .Left)
     m.u.label(right.cut_top(26.0, 0.0), credits(m.saves.list[i].facts.credits), BODY, TEXT, .Right)
@@ -97,7 +97,8 @@ priv fn Menus.save_row(mut m: Menus, i: u64, row: Rect, saving: bool) -> bool {
 priv fn Menus.save_card(mut m: Menus, card: Rect, i: u64) {
     let rest = card.inset(18.0, 18.0)
     // The picture gives way on small screens, the facts do not.
-    let below = 54.0 + 31.0 * 6.0
+    let title = m.u.paragraph_height(rest.w, m.saves.list[i].title, HEADING)
+    let below = title + 22.0 + 31.0 * 6.0
     let tall = std.f32.min(rest.w * 9.0 / 16.0, std.f32.max(rest.h - below, 0.0))
     m.u.panel(Rect { h: 36.0 + below + (if tall > 60.0 { tall } else { -12.0 }), ..card }, PANEL, LINE)
     if tall > 60.0 {
@@ -108,7 +109,8 @@ priv fn Menus.save_card(mut m: Menus, card: Rect, i: u64) {
         else { m.u.fill(box, WELL, CORNER); m.u.label(box, "No picture", SMALL, TEXT_DIM, .Middle) }
         m.u.outline(box, LINE, 1.0, CORNER)
     }
-    m.u.label(rest.cut_top(32.0, 10.0), m.saves.list[i].title, HEADING, TEXT, .Left)
+    let name = rest.cut_top(title, 10.0)
+    let _ = m.u.paragraph(name.x, name.y, name.w, m.saves.list[i].title, HEADING, TEXT)
     let y = m.game_facts(rest.x, rest.y, rest.w, m.saves.list[i].facts, false)
     let _ = m.u.fact(rest.x, y, rest.w, "Saved", m.saves.list[i].date)
 }

@@ -77,6 +77,8 @@ pub fn Ui.field(mut u: Ui, id: u64, box: Rect, mut text: str, hint: str, most: u
         u.typing_next = true
         let c = u.caret
         if c.owner != id { c = Caret { owner: id, at: text.len(), from: 0 } }
+        // The owner may have put another text in.
+        if c.at > text.len() || c.from > text.len() || !text.is_char_boundary(c.at) || !text.is_char_boundary(c.from) { c.at = text.len(); c.from = c.at }
         c.still += u.dt
         let old = c.at
         if (u.press || t.held) && u.active == id {

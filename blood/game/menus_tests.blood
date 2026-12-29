@@ -1,0 +1,81 @@
+/// The menus with the game's own actions: whether everything has room, in every window and at every scale.
+namespace game
+
+priv struct Screen { w: f32, h: f32 }
+
+priv const SCREENS: [Screen; 6] = [Screen { w: 1280.0, h: 720.0 }, Screen { w: 1600.0, h: 900.0 }, Screen { w: 1920.0, h: 1080.0 }, Screen { w: 2560.0, h: 1440.0 }, Screen { w: 3440.0, h: 1440.0 }, Screen { w: 1280.0, h: 1024.0 }]
+
+/// What does not fit on the page: text that is cut short, things beside the screen or on top of each other.
+priv fn misplaced(m: ui.Menus) -> str {
+    let s = m.u.screen
+    for i in 0..m.u.notes.len() {
+        let a = m.u.notes[i]
+        if a.kind == .Text && a.cut { return "shortened: ${a.text}" }
+        if a.box.x < -0.5 || a.box.right() > s.right() + 0.5 { return "beside the screen: ${a.text}" }
+        // Below the edge is fine for what scrolls.
+        if a.clip.h >= s.h && (a.box.y < -0.5 || a.box.bottom() > s.bottom() + 0.5) { return "above or below the screen: ${a.text}" }
+        if a.kind == .Panel || a.kind == .Row { continue }
+        for j in i + 1..m.u.notes.len() {
+            let b = m.u.notes[j]
+            // A label belongs to the widget it lies in.
+            if b.kind == .Panel || b.kind == .Row || a.layer != b.layer || (a.kind == .Text) != (b.kind == .Text) || a.id != 0 && a.id == b.id { continue }
+            let both = a.box.meet(b.box).meet(a.clip).meet(b.clip)
+            if both.w > 2.0 && both.h > 2.0 { return "\"${a.text}\" lies over \"${b.text}\"" }
+        }
+    }
+    ""
+}
+
+priv fn look(mut m: ui.Menus, s: Screen, page: str, mut out: Vec<str>) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
+    let i = engine.Input {}
+    for _ in 0u32..2 { m.frame(i, s.w, s.h, 1.0) }
+    let wrong = misplaced(m)
+    if wrong != "" { out.push("$page at ${s.w.to_u32()}x${s.h.to_u32()}, ${m.u.percent.to_u32()} %: $wrong") }
+}
+
+test "every page fits every window at every interface scale" {
+    let font = provide { std.sys.Host } { engine.Font.read(std.sys.Fs.read("engine/data/font_measures.bin")?)? }
+    let wrong: Vec<str> = []
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let m = ui.Menus.new(font, default_actions(), "/home/me/space")
+        m.machine.monitors = [engine.Monitor { name: "Main", width: 3440, height: 1440 }]
+        m.u.watch = true
+        // Long names and large numbers.
+        let g = ui.Begin { seed: 42, credits: 123_456_789, difficulty: .Normal, pilot: "Maximiliane Oberschneider-W" }.galaxy()
+        for n in 1u32..30 { m.saves.write("save_$n", "Before the long haul to Aurum Court $n", g, .None)? }
+        for s in SCREENS {
+            for percent in [75.0f64, 100.0, 125.0, 150.0] {
+                m.settings.set(.UiScale, percent)
+                m.open_main()
+                look(mut m, s, "main menu", mut wrong)
+                for page in [ui.Page.NewGame, .Load, .Credits, .Controls] { m.push(page); look(mut m, s, "$page", mut wrong); m.back() }
+                m.open_pause(g)
+                look(mut m, s, "pause menu", mut wrong)
+                m.push(.Save)
+                look(mut m, s, "save", mut wrong)
+                m.back()
+                m.push(.Settings)
+                for tab in ui.SETTING_PAGES { m.show_tab(tab); look(mut m, s, tab.label(), mut wrong) }
+                m.ask_leave(false)
+                look(mut m, s, "question", mut wrong)
+                m.close()
+            }
+        }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "the default keys have names and no conflicts" {
+    provide { engine.sdl.Sdl } {
+        let a = default_actions()
+        for k in 0..a.list.len() {
+            for s in 0..engine.SLOTS {
+                let source = a.list[k].slots[s]
+                if source == .None { continue }
+                assert engine.Source.from_code(source.code()) == .Some(source)
+                assert !source.describe(false).starts_with("Key ")
+                assert a.conflicts(k, s, source).is_empty()
+            }
+        }
+    }
+}
