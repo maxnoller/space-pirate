@@ -12,6 +12,11 @@
 +0.1 on Start
 +0.5 until flight 60
 
+# F1 lays the keys over the flight.
++1 key 58
++0.3 picture build/p00.jpg
++0.2 key 58
+
 # The first steps lead to a station; the autopilot flies and docks.
 +0.2 key 15
 +0.2 on Set course

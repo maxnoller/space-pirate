@@ -87,6 +87,10 @@ whatever can be pointed at. There is nothing to rebuild: every picture draws wha
 Keys and gamepad work on what is under the cross in the middle. The menu shows only orders the ship can carry out. Esc ends the placing
 of a station first, then the search, then the page.
 
+**Help in flight** (F1) is not a page: the ship flies on, there is no pointer, so nothing in it can be clicked. `Menus.help_over` draws the list of
+keys on top of the instruments, as small as it takes to show all of it at once; `Shell.helps` says whether it is there. The lower right corner of the
+instruments names the key. `Shell.name_keys` renews such names when the player changes a key or takes up the gamepad.
+
 The owner opens the station when `News.Docked` comes (or tells it, if another page is open), hides the instruments, and hands the controls back when
 `is_open` ends.
 

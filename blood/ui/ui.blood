@@ -149,9 +149,12 @@ pub fn Ui.new(move font: engine.Font) -> Ui { Ui { font: move font } }
 /// Layouts never get less room than this, however large the interface scale.
 priv const LEAST: math.Vec2 = math.Vec2.new(1200.0, 675.0)
 
-/// Pixels per unit for a picture of this size. Small windows show a little more than their share, for legibility.
+/// Pixels per unit at 100 %. Small windows show a little more than their share, for legibility.
+fn plain_scale(height: f32) -> f32 { std.f32.max(height / 1080.0, 0.8) }
+
+/// Pixels per unit for a picture of this size.
 pub fn unit_scale(width: f32, height: f32, percent: f32) -> f32 {
-    std.f32.clamp(std.f32.max(height / 1080.0, 0.8) * percent / 100.0, 0.25, std.f32.max(std.f32.min(width / LEAST.x, height / LEAST.y), 0.25))
+    std.f32.clamp(plain_scale(height) * percent / 100.0, 0.25, std.f32.max(std.f32.min(width / LEAST.x, height / LEAST.y), 0.25))
 }
 
 priv const KEY_NAVS: [(u32, Nav); 15] = [(82, .Up), (81, .Down), (80, .Left), (79, .Right), (40, .Accept), (88, .Accept), (44, .Accept), (41, .Back),

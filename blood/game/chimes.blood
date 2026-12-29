@@ -1,4 +1,5 @@
-/// What menus and screens sound like, the music of the main menu, and samples for the volume settings.
+/// What menus and screens sound like, the music of the main menu with the engines of the ship that flies behind it,
+/// and samples for the volume settings.
 /// After `ui_runtime.gd`.
 namespace game
 
@@ -12,6 +13,7 @@ pub struct Chimes {
     clips: Vec<engine.ClipId>
     tune: engine.ClipId
     music: Option<engine.VoiceId> = .None
+    engines: Option<engine.VoiceId> = .None
     /// What a volume setting lets hear, and how long it goes on.
     sample: Option<engine.VoiceId> = .None
     sample_left: f32 = 0.0
@@ -25,8 +27,8 @@ pub fn Chimes.new(folder: str, mut l: engine.Loader, jobs: std.sync.Channel<engi
     Chimes { clips, tune: l.sound(jobs, mut s, "$folder/ui/menu_music.wav") }
 }
 
-/// Plays what the interface wanted. Once per frame; `music`: the main menu is open.
-pub fn Chimes.update(mut c: Chimes, mut s: engine.Sounds, move wanted: Vec<ui.Sound>, music: bool, dt: f32) {
+/// Plays what the interface wanted. Once per frame; `music`: the main menu is open; `hum`: of engines.
+pub fn Chimes.update(mut c: Chimes, mut s: engine.Sounds, move wanted: Vec<ui.Sound>, music: bool, hum: engine.ClipId, dt: f32) {
     c.tick_wait -= dt
     for w in wanted {
         if w == .Tick {
@@ -35,8 +37,15 @@ pub fn Chimes.update(mut c: Chimes, mut s: engine.Sounds, move wanted: Vec<ui.So
         }
         let _ = s.play(c.clips[w.tag()], engine.Play { bus: .Interface, volume: engine.db(CHIMES[w.tag()].1) })
     }
-    if music && c.music is .None { c.music = .Some(s.play(c.tune, engine.Play { bus: .Music, volume: engine.db(-9.0), looped: true, fade_in: 1.5 })) }
-    if !music && c.music is .Some(v) { s.stop(v, 0.8); c.music = .None }
+    if music && c.music is .None {
+        c.music = .Some(s.play(c.tune, engine.Play { bus: .Music, volume: engine.db(-9.0), looped: true, fade_in: 1.5 }))
+        c.engines = .Some(s.play(hum, engine.Play { bus: .Engine, volume: engine.db(-20.0), looped: true, fade_in: 1.5 }))
+    }
+    if !music {
+        for one in [c.music, c.engines] { if one is .Some(v) { s.stop(v, 0.8) } }
+        c.music = .None
+        c.engines = .None
+    }
     if c.sample is .Some(v) {
         c.sample_left -= dt
         if c.sample_left <= 0.0 { s.stop(v, 0.3); c.sample = .None }
@@ -44,7 +53,7 @@ pub fn Chimes.update(mut c: Chimes, mut s: engine.Sounds, move wanted: Vec<ui.So
 }
 
 /// Everything was silenced from outside.
-pub fn Chimes.forget(mut c: Chimes) { c.music = .None; c.sample = .None }
+pub fn Chimes.forget(mut c: Chimes) { c.music = .None; c.engines = .None; c.sample = .None }
 
 /// Lets the player hear a volume that they changed.
 pub fn Chimes.sample(mut c: Chimes, mut s: engine.Sounds, n: Noises, what: ui.Setting) {

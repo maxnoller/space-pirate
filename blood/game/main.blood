@@ -444,7 +444,7 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
         shell.menus.actions.update(input)
         if captured && !shell.menus.actions.held(input, FREE_LOOK) { f.controls.move_mouse(input.motion, (r.height().to_f32() * f.hud.circle).to_f64()) }
 
-        if !(f.session.player.docking is .None) { f.hud.dock_key = shell.menus.actions.prompt(DOCK, input).upper(); f.hud.enter_key = if input.on_pad { "A" } else { "ENTER" } }
+        shell.name_keys(mut f, input)
         if !reading { f.keys(input, shell.menus.actions) }
         // The demo waits for the helpers, so that its pictures are always the same.
         if o.demo > 0.0 && !o.every {
@@ -459,7 +459,7 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
             if reading { math.Vec2.ZERO } else { math.Vec2.new(shell.menus.actions.axis(input, YAW_RIGHT, YAW_LEFT), shell.menus.actions.axis(input, PITCH_DOWN, PITCH_UP)) }, passed.to_f32())
         let over = o.demo > 0.0 && f.time + passed >= o.demo
         f.draw(mut r, mut scene, mut rocks, looking, captured || o.demo > 0.0, passed.to_f32())
-        if reading { shell.page(mut f, mut r, mut window, input, passed.to_f32()) }
+        if reading { shell.page(mut f, mut r, mut window, input, passed.to_f32()) } else { shell.help_over(mut r, input) }
         watch.mark("drawing")
         let (firing, full) = f.guns()
         noises.update(mut sounds, firing, full, passed.to_f32())

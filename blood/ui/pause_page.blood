@@ -63,30 +63,69 @@ fn Menus.controls_page(mut m: Menus) needs { engine.sdl.Sdl } {
     m.u.read_with_keys(a)
 }
 
-/// All actions with their keys in three columns; also for the help in flight. Returns where it ends.
-pub fn Menus.controls_help(mut m: Menus, body: Rect) -> f32 needs { engine.sdl.Sdl } {
+/// All actions with their keys in two or three columns. Returns where it ends.
+priv fn Menus.controls_help(mut m: Menus, body: Rect) -> f32 needs { engine.sdl.Sdl } {
     m.look_up_keys()
-    let bottom = body.y
-    let columns: u64 = if body.w < 1250.0 { 2 } else { 3 }
+    let columns = help_columns(body.w)
     for c in 0..columns {
-        let column = body.column(c, columns, 34.0)
+        let column = body.column(c, columns, HELP_GAP)
         let y = column.y
         for (group, of_three, of_two) in COLUMN_OF {
             if (if columns == 3 { of_three } else { of_two }) != c { continue }
+            let next = y + m.group_height(group, column.w)
             m.u.section(Rect.new(column.x, y, column.w, 28.0), group)
             y += 34.0
             if group == "Mouse" { y += m.u.paragraph(column.x, y, column.w, MOUSE_NOTE, SMALL, TEXT_DIM) }
             for k in 0..m.actions.list.len() {
                 if m.actions.list[k].group != group { continue }
-                let row = Rect.new(column.x, y, column.w, 25.0)
-                y += 25.0
+                let row = Rect.new(column.x, y, column.w, KEY_LINE)
+                y += KEY_LINE
                 if m.u.is_seen(row) { m.control_line(k, row) }
             }
-            y += 14.0
+            y = next
         }
-        bottom = std.f32.max(bottom, y)
     }
-    bottom
+    body.y + m.help_height(body.w)
+}
+
+priv const HELP_GAP: f32 = 34.0
+priv const KEY_LINE: f32 = 25.0
+priv fn help_columns(w: f32) -> u64 { if w < 1250.0 { 2 } else { 3 } }
+
+/// A heading, its lines and the space below them.
+priv fn Menus.group_height(m: Menus, group: str, w: f32) -> f32 {
+    let lines = 0.0f32
+    for a in m.actions.list { if a.group == group { lines += KEY_LINE } }
+    if group == "Mouse" { lines += m.u.paragraph_height(w, MOUSE_NOTE, SMALL) }
+    34.0 + lines + 14.0
+}
+
+/// How high `controls_help` is in a body so wide.
+priv fn Menus.help_height(m: Menus, w: f32) -> f32 {
+    let columns = help_columns(w)
+    let heights: [f32; 3] = [0.0, 0.0, 0.0]
+    for (group, of_three, of_two) in COLUMN_OF { heights[if columns == 3 { of_three } else { of_two }] += m.group_height(group, (w - HELP_GAP * (columns - 1).to_f32()) / columns.to_f32()) }
+    std.f32.max(heights[0], std.f32.max(heights[1], heights[2]))
+}
+
+priv const HELP: math.Vec2 = math.Vec2.new(1290.0, 24.0)
+
+/// The keys on top of what is already on `canvas`, while the ship flies on. There is no pointer in flight, so everything
+/// is in view at once: where the interface scale is too large for that, the help is smaller.
+pub fn Menus.help_over(mut m: Menus, mut canvas: engine.Canvas, i: engine.Input, width: f32, height: f32) needs { engine.sdl.Sdl } {
+    if m.keys.playstation != i.playstation { m.keys.playstation = i.playstation; m.keys.stale = true }
+    let tall = m.help_height(HELP.x)
+    let usual = m.u.percent
+    let fitting = std.f32.min(width / (HELP.x + HELP.y * 2.0 + 48.0), height / (tall + HELP.y * 2.0 + 48.0)) / plain_scale(height) * 100.0
+    m.u.percent = std.f32.min(usual, fitting)
+    m.u.begin(engine.Input { on_pad: i.on_pad, playstation: i.playstation }, width, height, 0.0, false)
+    m.u.percent = usual
+    std.mem.swap(mut canvas, mut m.u.canvas)
+    let panel = m.u.screen.centered(HELP.x + HELP.y * 2.0, tall + HELP.y * 2.0)
+    m.u.panel(panel, faded(BG, 0.93), LINE)
+    let _ = m.controls_help(panel.inset(HELP.y, HELP.y))
+    std.mem.swap(mut canvas, mut m.u.canvas)
+    m.u.end()
 }
 
 priv fn Menus.control_line(mut m: Menus, action: u64, row: Rect) {
@@ -94,7 +133,7 @@ priv fn Menus.control_line(mut m: Menus, action: u64, row: Rect) {
     let pad = m.both(action, 2)
     if keys == "" { keys = if STICK.any(|n: str| -> bool { n == m.actions.list[action].name }) { "Mouse" } else { "–" } }
     let rest = row
-    let right = rest.cut_right(row.w * 0.30, 8.0)
+    let right = rest.cut_right(row.w * 0.33, 8.0)
     let middle = rest.cut_right(row.w * 0.24, 8.0)
     m.u.label(rest, m.actions.list[action].label, SMALL, TEXT, .Left)
     m.u.label(middle, keys, SMALL, ACCENT, .Left)
