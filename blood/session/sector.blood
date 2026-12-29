@@ -59,15 +59,29 @@ priv fn build_belt(mut s: Session) {
 }
 
 priv fn show_station(mut s: Session, station: u64) {
-    if s.world.find_station(station) is .Some(_) { return }
     let kind = s.galaxy.stations[station].kind
     let position = s.galaxy.stations[station].position
     s.world.add_station(station, kind, position)
 }
 
+/// Shows stations that were founded while the player was here, as soon as no ship is in the way.
+priv fn show_new_stations(mut s: Session) {
+    if s.world.stations.len() == s.galaxy.sectors[s.sector].stations.len() { return }
+    for station in s.galaxy.sectors[s.sector].stations {
+        if s.world.find_station(station) is .Some(_) { continue }
+        let position = s.galaxy.stations[station].position
+        let reach = s.world.shapes.stations[s.world.shapes.station(s.galaxy.stations[station].kind)].reach
+        if s.world.crafts.any({ c => core.distance(c.ship.position, position) < reach + c.half.to_f32() }) { continue }
+        show_station(mut s, station)
+    }
+}
+
 /// The sector's part of a step.
 priv fn run_sector(mut s: Session, dt: f64) {
-    if s.steps % LOOK_STEPS == 0 { look_around(mut s) }
+    if s.steps % LOOK_STEPS == 0 {
+        show_new_stations(mut s)
+        look_around(mut s)
+    }
     if own_craft(s) is .Some(i) { s.world.approach(s.world.crafts[i].ship.position, s.world.crafts[i].ahead()) }
     // Backwards: a pilot may dock or jump away during its own update.
     let k = s.crew.len()

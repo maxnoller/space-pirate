@@ -168,7 +168,7 @@ priv fn lines_of(list: [(u64, str)]) -> str {
 priv fn scene_of(s: session.Session, p: Player) -> str {
     let w = s.world
     let bodies = "${w.crafts.len()} crafts, ${w.rounds.len()} rounds, ${w.rocks.len()} rocks, ${w.lumps.len()} lumps, ${w.events.len()} events"
-    "$bodies, ${p.describe(s)}"
+    "at ${s.galaxy.time.round()} s: $bodies, ${p.describe(s)}"
 }
 
 /// Another pass through the game. Only the last one is reported.
