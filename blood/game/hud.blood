@@ -28,6 +28,7 @@ pub struct Hud {
     message: str = ""
     message_left: f32 = 0.0
     fps: f32 = 60.0
+    pub perf: Perf = Perf {}
     /// How far away the crosshair is drawn: as far as the target, because the chase camera is not on the gun line.
     nose: f32 = NOSE_DISTANCE
     hit_left: f32 = 0.0
@@ -94,7 +95,7 @@ pub fn Hud.draw(mut h: Hud, mut c: engine.Canvas, r: engine.Renderer, s: session
     if flying { h.draw_contacts(mut c, r, s, scene, shown, dt) }
     h.draw_panels(mut c, r, s, camera, flying, shown, dt)
     if flying { if s.world.find(s.player.ship) is .Some(i) { h.instruments(mut c, r, s, i, stick, camera, shown, dt) } }
-    h.text(mut c, r.font, w - 24.0 * ui, 36.0 * ui, "${h.fps.round().to_i32()} FPS", 17.0, HUD_LABEL, .Right)
+    if h.perf.is_on { h.perf.draw(mut c, r) } else { h.text(mut c, r.font, w - 24.0 * ui, 36.0 * ui, "${h.fps.round().to_i32()} FPS", 17.0, HUD_LABEL, .Right) }
     if !shown.captured { h.text(mut c, r.font, w * 0.5, height * 0.3, "MOUSE RELEASED  -  CLICK TO FLY", 22.0, HUD_WARN, .Middle) }
     if h.message_left > 0.0 {
         h.text(mut c, r.font, w * 0.5, height * 0.2, h.message, 30.0, faded(HUD_MAIN, std.f32.min(h.message_left / 0.4, 1.0)), .Middle)

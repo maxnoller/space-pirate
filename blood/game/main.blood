@@ -2,8 +2,9 @@
 ///      [--present vsync|mailbox|immediate] [--limit FPS] [--mute]
 ///      [--demo SECONDS OUT.png]   without a window: flies by itself and takes a picture
 ///      [--scene NAME]             what the demo shows: range, station, dock, docked, gate, jump, travel, death,
-///                                fleet, stations
-///      [--cockpit] [--validate]   the second: Vulkan's validation layer watches
+///                                fleet, stations, belt, mining, cannon, breaking
+///      [--every]                  the demo draws every picture and does not wait for meshes, like the game
+///      [--cockpit] [--perf] [--validate]   the last: Vulkan's validation layer watches
 namespace game
 
 pub struct Options {
@@ -17,6 +18,8 @@ pub struct Options {
     cockpit: bool = false
     mute: bool = false
     validate: bool = false
+    perf: bool = false
+    every: bool = false
 }
 
 priv fn read_options(args: [str]) -> Options fails { std.Malformed, std.Overflow } {
@@ -26,6 +29,8 @@ priv fn read_options(args: [str]) -> Options fails { std.Malformed, std.Overflow
         let a = args[i]
         if a == "--cockpit" { o.cockpit = true; i = i + 1; continue }
         if a == "--validate" { o.validate = true; i = i + 1; continue }
+        if a == "--every" { o.every = true; i = i + 1; continue }
+        if a == "--perf" { o.perf = true; i = i + 1; continue }
         if a == "--mute" { o.mute = true; i = i + 1; continue }
         if i + 1 >= args.len() { fail std.Malformed { at: i } }
         let v = args[i + 1]
@@ -57,9 +62,10 @@ pub struct Flight {
     effects: Effects
     sky: Sky
     sky_is_new: bool = true
+    /// The meshes of the last sector are to go.
+    new_sector: bool = false
     /// Of every class, `[class.tag()]`.
     jets: Vec<Vec<Jet>>
-    rocks: Vec<sector.Rock>
     /// The player's ship as it was last shown; it stays when the ship is lost.
     seen: flight.View = flight.View {}
     /// How much of the screen is covered, and whether by the rush of a jump.
@@ -68,6 +74,8 @@ pub struct Flight {
     /// Seconds since the ship went to the dock.
     docked: f64 = 0.0
     dock_lamp: Option<(math.DVec3, f32)> = .None
+    /// Where a demo looks from.
+    staged: Option<Shot> = .None
     time: f64 = 0.0
 }
 
@@ -88,7 +96,7 @@ pub fn Flight.new(move galaxy: sim.Galaxy, bytes: [u8]) -> Flight fails { shapes
     }
     let s = session.Session.new(galaxy, shapes.Library.open(bytes)?)
     let sky = sky_of(s.galaxy.sectors[s.sector].look, s.sector == 0)
-    let f = Flight { jets, sky, hud: Hud.new(), effects: Effects.new(), rocks: sector.make_belt(math.DVec3.ZERO, 1500), session: move s }
+    let f = Flight { jets, sky, hud: Hud.new(), effects: Effects.new(), session: move s }
     f.sit_down()
     f
 }
@@ -122,6 +130,7 @@ pub fn Flight.keys(mut f: Flight, i: engine.Input, a: engine.Actions) {
         f.hud.say("AIM ASSIST: ${match f.session.player.assist { .Off => "OFF", .Low => "LOW", .High => "HIGH" }}")
     }
     if a.pressed(i, TOGGLE_CAMERA) { f.camera.toggle(); f.hud.say(if f.camera.mode == .Chase { "CHASE VIEW" } else { "COCKPIT VIEW" }) }
+    if a.pressed(i, TOGGLE_PERF) { f.hud.perf.toggle() }
     if a.pressed(i, ZOOM_IN) { f.camera.zoom_by(1.0 / 1.12) }
     if a.pressed(i, ZOOM_OUT) { f.camera.zoom_by(1.12) }
 }
@@ -137,7 +146,7 @@ pub fn Flight.step(mut f: Flight, i: engine.Input, mut a: engine.Actions, captur
 }
 
 /// Shows and plays what happened since the last picture.
-pub fn Flight.hear(mut f: Flight, mut scene: Scene, mut n: Noises, mut s: engine.Sounds) {
+pub fn Flight.hear(mut f: Flight, mut scene: Scene, mut rocks: Rocks, mut n: Noises, mut s: engine.Sounds) {
     let own = f.session.player.ship
     let events = std.mem.replace(mut f.session.world.events, [])
     for e in events {
@@ -156,7 +165,7 @@ pub fn Flight.hear(mut f: Flight, mut scene: Scene, mut n: Noises, mut s: engine
             .Impact(i) => { f.effects.impact_of(i); n.impact(mut s, i) }
             .Hit { target, by, harm, .. } => f.hear_hit(target, by == .Some(own), harm, mut n, mut s)
             .Drill { point, normal, .. } => f.effects.impact(point, normal, math.Vec3.ZERO, math.Vec3.new(1.0, 0.7, 0.35))
-            .Rock(_) => {}                                       // rocks are not drawn from the world yet
+            .Rock(what) => rocks.tell(mut f.effects, mut n, mut s, what)
         }
     }
     let news = std.mem.replace(mut f.session.news, [])
@@ -168,6 +177,7 @@ pub fn Flight.hear(mut f: Flight, mut scene: Scene, mut n: Noises, mut s: engine
                 f.sky_is_new = true
                 f.effects.clear()
                 scene.clear()
+                f.new_sector = true
                 f.hud.arrive(f.session.galaxy.sectors[k])
             }
             .Boarded => { f.sit_down(); f.controls.let_go() }
@@ -259,7 +269,7 @@ priv fn Flight.watch_dock(mut f: Flight, mut r: engine.Renderer, dt: f64) {
 }
 
 /// Everything in the picture.
-pub fn Flight.draw(mut f: Flight, mut r: engine.Renderer, mut scene: Scene, looking: bool, captured: bool, dt: f32) {
+pub fn Flight.draw(mut f: Flight, mut r: engine.Renderer, mut scene: Scene, mut rocks: Rocks, looking: bool, captured: bool, dt: f32) {
     f.time = f.time + dt.to_f64()
     let fraction = f.steps.fraction()
     let own = f.session.world.find(f.session.player.ship)
@@ -285,8 +295,7 @@ pub fn Flight.draw(mut f: Flight, mut r: engine.Renderer, mut scene: Scene, look
     if f.sky_is_new { r.set_sky(f.sky.env, f.sky.turn); f.sky_is_new = false }
     r.begin(camera, .Some(f.sky.planet), f.time.to_f32())
     scene.draw(mut r, f.session, fraction, f.exhaust.model_glow(), dt)
-    // Until the rocks come from the world.
-    if f.session.sector == 0 { scene.draw_rocks(mut r, f.rocks) }
+    rocks.draw(mut r, f.session.world, fraction, dt)
     if f.dock_lamp is .Some((at, range)) { r.lamp(at, range, math.Vec3.new(1.0, 0.8469, 0.6376).scale(6.0), 0.6) }
     if own is .Some(i) {
         let craft = f.session.world.crafts[i]
@@ -317,7 +326,8 @@ priv fn Flight.draw_cover(mut f: Flight, mut c: engine.Canvas, w: f32, h: f32, d
 }
 
 /// Flies until the window is closed or the demo is over.
-priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engine.Window, jobs: std.sync.Channel<engine.Job>, done: std.sync.Channel<engine.Loaded>, line: std.sync.Channel<Vec<engine.SoundCommand>>, start: u64)
+priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engine.Window, jobs: std.sync.Channel<engine.Job>, done: std.sync.Channel<engine.Loaded>, line: std.sync.Channel<Vec<engine.SoundCommand>>,
+    errands: std.sync.Channel<Errand>, outcomes: std.sync.Channel<Outcome>, start: u64)
     needs { engine.sdl.Sdl, std.sys.Stdio } fails { engine.GpuError } {
     let sounds = engine.Sounds {}
     let loader = engine.Loader {}
@@ -325,12 +335,15 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
     for name in ["marlin", "models", "rocks"] { loader.pack(jobs, "${o.packs}/$name.pack") }
     let noises = Noises.new(o.sounds, mut loader, jobs, mut sounds)
     let scene = Scene.new(mut r, f.session.world.shapes)
+    let rocks = Rocks.new(mut r, errands)
     f.stage(o.scene)
+    if o.perf { f.hud.perf.toggle() }
     if o.cockpit { f.camera.mode = .Cockpit; f.camera.blend = 0.0 }
     let actions = default_actions()
     let input = engine.Input {}
     let pacer = engine.Pacer {}
     let last = engine.now()
+    let work = engine.thread_time()
     let ready = false
     let told: u64 = 0
     loop {
@@ -350,6 +363,9 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
         let time = engine.now()
         // The demo runs on its own clock, so that its pictures are always the same.
         let passed = if o.demo > 0.0 { 1.0 / 30.0 } else { std.f64.min((time - last).to_f64() / 1.0e9, 0.25) }
+        let worked = engine.thread_time()
+        f.hud.perf.count(r, (time - last).to_f32() / 1.0e9, worked - work, match o.window.present { .Vsync => "vsync", .Mailbox => "mailbox", .Immediate => "no sync" })
+        work = worked
         last = time
         loader.poll(jobs, done, mut r, mut sounds)
         while told < loader.problems.len() { std.sys.Stdio.eprintln(loader.problems[told]); told = told + 1 }
@@ -362,20 +378,26 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
 
         if !(f.session.player.docking is .None) { f.hud.dock_key = actions.prompt(DOCK, input).upper() }
         f.keys(input, actions)
+        if f.new_sector { f.new_sector = false; rocks.clear(mut r) }
+        rocks.update(mut r, mut f.session.world, errands, outcomes)
+        // The demo waits for the helpers, so that its pictures are always the same.
+        if o.demo > 0.0 && !o.every {
+            r.finish_shapes()?
+            if rocks.waiting > 0 || rocks.is_behind() { engine.sdl.Sdl.delay(1); continue }
+        }
         f.step(input, mut actions, captured, passed, if o.demo > 0.0 { .Some(f.act(o.scene, f.time)) } else { .None })
-        f.hear(mut scene, mut noises, mut sounds)
+        f.hear(mut scene, mut rocks, mut noises, mut sounds)
         let looking = actions.held(input, FREE_LOOK)
         f.camera.look(looking, if captured { input.motion } else { math.Vec2.ZERO },
             math.Vec2.new(actions.axis(input, YAW_RIGHT, YAW_LEFT), actions.axis(input, PITCH_DOWN, PITCH_UP)), passed.to_f32())
         let over = o.demo > 0.0 && f.time + passed >= o.demo
-        // Only the last picture of a demo is drawn.
-        f.draw(mut r, mut scene, looking, captured || o.demo > 0.0, passed.to_f32())
+        f.draw(mut r, mut scene, mut rocks, looking, captured || o.demo > 0.0, passed.to_f32())
         let (firing, full) = f.guns()
         noises.update(mut sounds, firing, full, passed.to_f32())
         f.exhaust.sound(mut sounds, noises.hum, !f.session.player.is_dead)
         sounds.listen(r.view.camera.position, r.view.camera.rotation)
         sounds.send(line)
-        if o.demo == 0.0 || over { r.end(o.demo > 0.0)? }
+        if o.demo == 0.0 || over || o.every { r.end(o.demo > 0.0)? }
         if over { break }
     }
 }
@@ -394,22 +416,31 @@ priv fn run(o: Options, start: u64) needs { engine.sdl.Sdl, std.sys.Fs, std.sys.
     let jobs: std.sync.Channel<engine.Job> = std.sync.Channel.new(0)
     let done: std.sync.Channel<engine.Loaded> = std.sync.Channel.new(0)
     let line: std.sync.Channel<Vec<engine.SoundCommand>> = std.sync.Channel.new(0)
+    let errands: std.sync.Channel<Errand> = std.sync.Channel.new(0)
+    let outcomes: std.sync.Channel<Outcome> = std.sync.Channel.new(0)
     let trouble = scope {
+        let three = fork { run_errands(errands, outcomes) }
+        let four = fork { run_errands(errands, outcomes) }
         let mixing = fork { engine.run_sound(line, shown) }
         let one = fork { engine.run_loader(jobs, done, into) }
         let two = fork { engine.run_loader(jobs, done, into) }
         let trouble: Option<str> = .None
-        play(o, mut f, mut r, mut window, jobs, done, line, start) catch { engine.GpuError { what } => { trouble = .Some(what) } }
+        play(o, mut f, mut r, mut window, jobs, done, line, errands, outcomes, start) catch { engine.GpuError { what } => { trouble = .Some(what) } }
         jobs.close()
+        errands.close()
         line.close()
         one.join_ok()
         two.join_ok()
+        three.join_ok()
+        four.join_ok()
         mixing.join_ok()
         trouble
     }
     jobs.release()
     done.release()
     line.release()
+    errands.release()
+    outcomes.release()
     if trouble is .None && o.out != "" { std.sys.Fs.write(o.out, image.png_encode(r.picture()?)?)? }
     engine.Renderer.close(move r)
     engine.Window.close(move window)

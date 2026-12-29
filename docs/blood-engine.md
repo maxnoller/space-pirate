@@ -74,8 +74,27 @@ sound files.
 | `hud`, `contacts`, `panels` | instruments; markers and docking guide; text at the edges |
 | `sky` | a sector's look |
 | `demo` | scripted scenes for pictures: `--scene range --demo 2 OUT.png` |
+| `rocks` | rocks, lumps, ore, chips and dust |
+| `perf` | the performance display (F2, or `--perf`) |
 
-The asteroids are still the fixed belt of the `sector` package, only in the first sector.
+`--every` draws every picture of a demo and does not wait for meshes, as the game does: for the validation layer.
+
+## Rocks and other shapes that change
+
+`Renderer.new_shape` gives a number, `Renderer.shape` a mesh for it (`MeshData`, made on any thread), `drop_shape` takes
+both back. Meshes live in a part of the shared buffers of their own, where free places are joined again. At most 1 MB goes to the
+card per picture, and the old mesh is drawn until all of the new one is there. `part_of` makes a model from some triangles of another.
+
+What `Renderer.rock(RockLook)` is told (ore, wounds, cracks) goes into the frame's data once per rock, and its answer into
+`params[1]`; 0 is plain stone. `rock.frag` is `asteroid.gdshader`; its four textures come with `rocks.pack`.
+
+`game/rocks.blood` keeps the meshes up with the world:
+
+- Two threads run `Errand`s: the world's jobs, the mesh of each kind of rock (its chunks one after the other, and three coarser levels
+  from its outline), the balls for the distance, and lumps.
+- A rock is drawn with the mesh of its kind until it is dug into; from then on in chunks, of which only the touched ones are
+  its own. These are made on the main thread, up to 8 per picture.
+- A piece of a broken rock gets a mesh of its own. Until all pieces have theirs, the old rock stays in the picture.
 
 ## Files
 
