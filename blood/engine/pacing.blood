@@ -1,0 +1,49 @@
+/// When things happen: the simulation in steps of one length, pictures no faster than wanted.
+namespace engine
+
+/// Turns the uneven time between pictures into even steps of 1/60 s, plus the place between the last two
+/// steps to draw things at.
+@derive(Copy) pub struct Steps {
+    waiting: f64 = 0.0
+    /// Steps done so far.
+    pub count: u64 = 0
+}
+
+pub const STEP: f64 = 1.0 / 60.0
+/// After a hitch the simulation slows down instead of taking ever longer to catch up.
+priv const MOST_STEPS: f64 = 8.0
+
+/// `passed` seconds went by: how many steps to do now.
+pub fn Steps.advance(mut s: Steps, passed: f64) -> u32 {
+    s.waiting = std.f64.min(s.waiting + std.f64.max(passed, 0.0), STEP * MOST_STEPS)
+    let n: u32 = 0
+    // The tiny allowance keeps rounding from moving a step into the next picture.
+    while s.waiting >= STEP - 1.0e-9 {
+        s.waiting = std.f64.max(s.waiting - STEP, 0.0)
+        n = n + 1
+    }
+    s.count = s.count + n.to_u64()
+    n
+}
+
+/// 0 at the last step, almost 1 just before the next. Draw what moves at `before + (last - before) * fraction`.
+pub fn Steps.fraction(s: Steps) -> f32 { (s.waiting / STEP).to_f32() }
+
+/// Keeps pictures a fixed time apart.
+@derive(Copy) pub struct Pacer { due: u64 = 0 }
+
+/// How long to wait before the next picture, in nanoseconds; `now` and the result are on one clock.
+pub fn Pacer.next(mut p: Pacer, now: u64, limit: u32) -> u64 {
+    if limit == 0 { p.due = 0; return 0 }
+    let gap = 1000000000 / limit.to_u64()
+    // Late by more than a picture: start over instead of hurrying.
+    if p.due == 0 || now > p.due + gap { p.due = now + gap; return 0 }
+    let wait = if p.due > now { p.due - now } else { 0 }
+    p.due = p.due + gap
+    wait
+}
+
+pub fn Pacer.wait(mut p: Pacer, limit: u32) needs { sdl.Sdl } {
+    let ns = p.next(now(), limit)
+    if ns > 0 { sdl.Sdl.delay_precise(ns) }
+}

@@ -1,0 +1,280 @@
+/// Keyboard, mouse and gamepad as one list of things that can be held, and named actions bound to them.
+///
+/// `Input` is plain state fed with `InputEvent`s, so tests press keys without a window.
+namespace engine
+
+/// Something a player can press, or push for an axis.
+@derive(Copy, Eq, Show)
+pub enum Source {
+    None
+    /// A place on the keyboard, whatever is printed there: SDL's scancode. For WASD.
+    Key(u32)
+    /// The key with this on it, wherever it is: SDL's keycode. For letters that stand for a word.
+    Label(u32)
+    Mouse(u32)
+    Pad(u32)
+    /// A stick or trigger in one direction.
+    Axis { axis: u32, positive: bool }
+}
+
+pub const MOUSE_LEFT: u32 = 1
+pub const MOUSE_MIDDLE: u32 = 2
+pub const MOUSE_RIGHT: u32 = 3
+pub const WHEEL_UP: u32 = 32
+pub const WHEEL_DOWN: u32 = 33
+
+@derive(Copy)
+pub enum InputEvent {
+    Down { key: Source, label: Source, repeat: bool }
+    Up { key: Source }
+    /// Movement of the mouse: raw counts while it is captured.
+    Motion { x: f32, y: f32 }
+    Pointer { x: f32, y: f32 }
+    Axis { axis: u32, value: f32 }
+    Focus(bool)
+}
+
+@derive(Copy) priv struct Held { key: Source, label: Source }
+
+pub struct Input {
+    held: Vec<Held> = []
+    pressed: Vec<Held> = []
+    released: Vec<Held> = []
+    repeated: Vec<Held> = []
+    axes: [f32; 6] = [0.0; 6]
+    axes_before: [f32; 6] = [0.0; 6]
+    /// How far the mouse moved since the last frame.
+    pub motion: math.Vec2 = math.Vec2.ZERO
+    pub pointer: math.Vec2 = math.Vec2.ZERO
+    /// What was typed since the last frame, while `Window.type_text` is on.
+    pub text: str = ""
+    pub focused: bool = true
+    /// The last thing used was a gamepad: prompts name its buttons.
+    pub on_pad: bool = false
+    pub playstation: bool = false
+    pub quit: bool = false
+}
+
+/// Forgets what lasted only one frame. Call before feeding the events of the next one.
+pub fn Input.next_frame(mut i: Input) {
+    i.pressed.clear()
+    i.released.clear()
+    i.repeated.clear()
+    i.motion = math.Vec2.ZERO
+    i.text = ""
+    i.axes_before = i.axes
+}
+
+pub fn Input.feed(mut i: Input, event: InputEvent) {
+    match event {
+        .Down { key, label, repeat } => {
+            let one = Held { key, label }
+            if repeat { i.repeated.push(one); return }
+            i.on_pad = key is .Pad(_)
+            i.pressed.push(one)
+            // The wheel has no "up".
+            if key == .Mouse(WHEEL_UP) || key == .Mouse(WHEEL_DOWN) { return }
+            if !i.held.any(|h: Held| -> bool { h.key == key }) { i.held.push(one) }
+        }
+        .Up { key } => {
+            for h in i.held { if h.key == key { i.released.push(h) } }
+            i.held.retain(|h: Held| -> bool { h.key != key })
+        }
+        .Motion { x, y } => i.motion = i.motion.add(math.Vec2.new(x, y))
+        .Pointer { x, y } => i.pointer = math.Vec2.new(x, y)
+        .Axis { axis, value } => {
+            if axis >= 6 { return }
+            i.axes[axis.to_u64()] = value
+            if std.f32.abs(value) > 0.5 { i.on_pad = true }
+        }
+        .Focus(on) => {
+            i.focused = on
+            // Keys let go in another window never report it.
+            if !on {
+                i.released.append_copy(i.held)
+                i.held.clear()
+                i.axes = [0.0; 6]
+            }
+        }
+    }
+}
+
+priv fn has(list: [Held], s: Source) -> bool {
+    for h in list { if h.key == s || h.label == s { return true } }
+    false
+}
+
+priv fn pushed(axes: [f32; 6], s: Source) -> f32 {
+    if s is .Axis { axis, positive } && axis < 6 {
+        let v = axes[axis.to_u64()]
+        return std.f32.max(if positive { v } else { -v }, 0.0)
+    }
+    0.0
+}
+
+/// Anything that could be bound and went down in this frame, for the page where the player sets keys.
+pub fn Input.just_used(i: Input) -> Source {
+    if i.pressed.len() > 0 { return i.pressed[0].key }
+    for a in 0u32..6 {
+        for positive in [false, true] {
+            let s = Source.Axis { axis: a, positive }
+            if pushed(i.axes, s) > 0.6 && pushed(i.axes_before, s) <= 0.6 { return s }
+        }
+    }
+    .None
+}
+
+/// The key repeats (held in a text field or a list) or was just pressed.
+pub fn Input.typed(i: Input, s: Source) -> bool { has(i.pressed, s) || has(i.repeated, s) }
+
+pub const SLOTS: u64 = 4
+
+/// Something the player can do. `slots`: keyboard or mouse 1 and 2, gamepad 1 and 2.
+pub struct Action {
+    /// For settings files; never changes.
+    pub name: str
+    /// For people.
+    pub label: str
+    pub group: str
+    pub slots: [Source; 4]
+    pub defaults: [Source; 4]
+    /// An axis counts from here on.
+    pub deadzone: f32
+    /// Press once for on, again for off, instead of holding.
+    pub toggles: bool = false
+    latched: bool = false
+}
+
+pub fn Action.new(name: str, label: str, group: str, slots: [Source; 4], deadzone: f32) -> Action {
+    Action { name: name.clone(), label: label.clone(), group: group.clone(), slots, defaults: slots, deadzone }
+}
+
+/// The game's actions; it refers to them by their place in the list.
+pub struct Actions { pub list: Vec<Action> = [] }
+
+/// How far the action is pushed, 0..1. Keys and buttons are all or nothing.
+pub fn Actions.strength(a: Actions, i: Input, id: u64) -> f32 {
+    let best: f32 = 0.0
+    let dead = a.list[id].deadzone
+    for s in a.list[id].slots {
+        if s == .None { continue }
+        if has(i.held, s) || has(i.pressed, s) { return 1.0 }
+        let v = pushed(i.axes, s)
+        if v > dead { best = std.f32.max(best, std.f32.min((v - dead) / (1.0 - dead), 1.0)) }
+    }
+    best
+}
+
+/// `positive` against `negative`, -1..1.
+pub fn Actions.axis(a: Actions, i: Input, negative: u64, positive: u64) -> f32 { a.strength(i, positive) - a.strength(i, negative) }
+
+pub fn Actions.pressed(a: Actions, i: Input, id: u64) -> bool {
+    let dead = a.list[id].deadzone
+    for s in a.list[id].slots {
+        if s == .None { continue }
+        if has(i.pressed, s) || pushed(i.axes, s) > dead && pushed(i.axes_before, s) <= dead { return true }
+    }
+    false
+}
+
+/// Held down, or switched on if the action `toggles`. `update` must run every frame.
+pub fn Actions.held(a: Actions, i: Input, id: u64) -> bool {
+    if a.list[id].toggles { a.list[id].latched } else { a.strength(i, id) > 0.0 }
+}
+
+pub fn Actions.update(mut a: Actions, i: Input) {
+    for id in 0..a.list.len() {
+        if a.list[id].toggles && a.pressed(i, id) { a.list[id].latched = !a.list[id].latched }
+    }
+}
+
+pub fn Actions.release(mut a: Actions, id: u64) { a.list[id].latched = false }
+
+pub fn Actions.release_all(mut a: Actions) { for id in 0..a.list.len() { a.list[id].latched = false } }
+
+pub fn Actions.find(a: Actions, name: str) -> Option<u64> { a.list.find_index(|x: Action| -> bool { x.name == name }) }
+
+/// The other places that react to the same thing.
+pub fn Actions.conflicts(a: Actions, id: u64, slot: u64, wanted: Source) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if wanted == .None { return out }
+    for k in 0..a.list.len() {
+        for s in 0..SLOTS { if (k != id || s != slot) && a.list[k].slots[s] == wanted { out.push((k, s)) } }
+    }
+    out
+}
+
+/// Binds it here and nowhere else.
+pub fn Actions.bind(mut a: Actions, id: u64, slot: u64, to: Source) {
+    for (k, s) in a.conflicts(id, slot, to) { a.list[k].slots[s] = .None }
+    a.list[id].slots[slot] = to
+}
+
+pub fn Actions.reset(mut a: Actions, id: u64) { a.list[id].slots = a.list[id].defaults }
+
+/// Text for the settings file: `key:26`, `label:109`, `mouse:1`, `pad:0`, `axis:1:-`; empty: not bound.
+pub fn Source.code(s: Source) -> str {
+    match s {
+        .None => ""
+        .Key(n) => "key:$n"
+        .Label(n) => "label:$n"
+        .Mouse(n) => "mouse:$n"
+        .Pad(n) => "pad:$n"
+        .Axis { axis, positive } => if positive { "axis:$axis:+" } else { "axis:$axis:-" }
+    }
+}
+
+pub fn Source.from_code(code: str) -> Option<Source> {
+    if code == "" { return .Some(.None) }
+    let parts = code.split(":")
+    if parts.len() < 2 { return .None }
+    let n = std.num.parse_u32(parts[1]) ?? std.u32.MAX
+    if n == std.u32.MAX { return .None }
+    let kind = parts[0]
+    if kind == "axis" {
+        if parts.len() != 3 || n >= 6 { return .None }
+        return if parts[2] == "+" { .Some(.Axis { axis: n, positive: true }) } else if parts[2] == "-" { .Some(.Axis { axis: n, positive: false }) } else { .None }
+    }
+    if parts.len() != 2 { return .None }
+    if kind == "key" { .Some(.Key(n)) } else if kind == "label" { .Some(.Label(n)) } else if kind == "mouse" { .Some(.Mouse(n)) } else if kind == "pad" { .Some(.Pad(n)) } else { .None }
+}
+
+priv const PAD_NAMES: [str; 21] = ["A", "B", "X", "Y", "Back", "Guide", "Start", "L stick click", "R stick click", "LB", "RB", "D-pad up", "D-pad down", "D-pad left", "D-pad right", "Share", "Paddle 1", "Paddle 2", "Paddle 3", "Paddle 4", "Touchpad"]
+priv const PLAYSTATION_NAMES: [str; 11] = ["Cross", "Circle", "Square", "Triangle", "Create", "PS", "Options", "L3", "R3", "L1", "R1"]
+priv const AXIS_NAMES: [str; 12] = ["L stick left", "L stick right", "L stick up", "L stick down", "R stick left", "R stick right", "R stick up", "R stick down", "LT", "LT", "RT", "RT"]
+
+/// What the player reads: "W", "Left mouse", "RT". Keys are named as printed on the keyboard.
+pub fn Source.describe(s: Source, playstation: bool) -> str needs { sdl.Sdl } {
+    match s {
+        .None => ""
+        .Key(n) => {
+            let key = sdl.Sdl.key_of(n, 0, false)
+            let name = if key == 0 { sdl.Sdl.scancode_name(n).to_str() ?? "" } else { sdl.Sdl.key_name(key).to_str() ?? "" }
+            if name == "" { "Key $n" } else { shorter(name) }
+        }
+        .Label(n) => shorter(sdl.Sdl.key_name(n).to_str() ?? "Key $n")
+        .Mouse(n) => {
+            if n == MOUSE_LEFT { "Left mouse" } else if n == MOUSE_RIGHT { "Right mouse" } else if n == MOUSE_MIDDLE { "Middle mouse" }
+            else if n == WHEEL_UP { "Wheel up" } else if n == WHEEL_DOWN { "Wheel down" } else { "Mouse $n" }
+        }
+        .Pad(n) => if playstation && n < 11 { PLAYSTATION_NAMES[n.to_u64()].clone() } else if n < 21 { PAD_NAMES[n.to_u64()].clone() } else { "Button $n" }
+        .Axis { axis, positive } => {
+            if playstation && axis == 4 { "L2" } else if playstation && axis == 5 { "R2" }
+            else if axis < 6 { AXIS_NAMES[axis.to_u64() * 2 + (if positive { 1 } else { 0 })].clone() } else { "Axis $axis" }
+        }
+    }
+}
+
+/// SDL says "Left Shift", "Keypad 5" and "Escape".
+priv fn shorter(name: str) -> str {
+    if name == "Escape" { "Esc" } else if name == "Return" { "Enter" } else if name == "Left Shift" { "Shift" } else if name == "Left Ctrl" { "Ctrl" }
+    else if name == "Left Alt" { "Alt" } else if name == "Left GUI" { "Super" } else { name.replace("Keypad ", "Num ") }
+}
+
+/// "F" or "Shift, Mouse 4"; "not bound" if there is nothing.
+pub fn Actions.prompt(a: Actions, id: u64, i: Input) -> str needs { sdl.Sdl } {
+    let from: u64 = if i.on_pad { 2 } else { 0 }
+    let one = a.list[id].slots[from].describe(i.playstation)
+    let two = a.list[id].slots[from + 1].describe(i.playstation)
+    if one == "" && two == "" { "not bound" } else if one == "" { two } else if two == "" { one } else { "$one, $two" }
+}

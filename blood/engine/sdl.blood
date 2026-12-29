@@ -9,9 +9,31 @@ pub const WINDOW_BORDERLESS: u64 = 0x10
 pub const WINDOW_RESIZABLE: u64 = 0x20
 pub const WINDOW_HIGH_PIXEL_DENSITY: u64 = 0x2000
 
+pub const INIT_AUDIO: u32 = 0x10
+pub const INIT_GAMEPAD: u32 = 0x2000
+pub const INIT_EVENTS: u32 = 0x4000
+
 pub const EVENT_QUIT: u32 = 0x100
+pub const EVENT_WINDOW_FOCUS_GAINED: u32 = 0x20E
+pub const EVENT_WINDOW_FOCUS_LOST: u32 = 0x20F
 pub const EVENT_WINDOW_CLOSE: u32 = 0x210
 pub const EVENT_KEY_DOWN: u32 = 0x300
+pub const EVENT_KEY_UP: u32 = 0x301
+pub const EVENT_TEXT_INPUT: u32 = 0x303
+pub const EVENT_MOUSE_MOTION: u32 = 0x400
+pub const EVENT_MOUSE_DOWN: u32 = 0x401
+pub const EVENT_MOUSE_UP: u32 = 0x402
+pub const EVENT_MOUSE_WHEEL: u32 = 0x403
+pub const EVENT_PAD_AXIS: u32 = 0x650
+pub const EVENT_PAD_DOWN: u32 = 0x651
+pub const EVENT_PAD_UP: u32 = 0x652
+pub const EVENT_PAD_ADDED: u32 = 0x653
+pub const EVENT_PAD_REMOVED: u32 = 0x654
+
+pub const AUDIO_F32: u32 = 0x8120
+pub const DEFAULT_PLAYBACK: u32 = 0xFFFFFFFF
+/// Or this with a monitor's id for a window position.
+pub const CENTERED: u32 = 0x2FFF0000
 
 pub const R8G8B8A8_UNORM: u32 = 4
 pub const R8_UNORM: u32 = 2
@@ -237,6 +259,24 @@ pub const MAILBOX: u32 = 2
     pub words: [u32; 32]
 }
 
+@repr(C) @derive(Copy) pub struct DisplayMode {
+    pub display: u32
+    pub format: u32
+    pub w: i32
+    pub h: i32
+    pub density: f32
+    pub refresh: f32
+    pub refresh_over: i32
+    pub refresh_under: i32
+    pub private: u64
+}
+
+@repr(C) @derive(Copy) pub struct AudioSpec {
+    pub format: u32
+    pub channels: i32
+    pub rate: i32
+}
+
 @repr(C) @derive(Copy) pub struct TimeSpec {
     pub seconds: i64
     pub nanos: i64
@@ -250,18 +290,57 @@ pub shareable extern service Sdl {
     fn create_window(title: std.ffi.CStr, w: i32, h: i32, flags: u64) -> u64 = "SDL_CreateWindow"
     fn destroy_window(window: u64) = "SDL_DestroyWindow"
     fn poll_event(mut event: Event) -> bool = "SDL_PollEvent"
+    fn push_event(event: Event) -> bool = "SDL_PushEvent"
+    fn version() -> i32 = "SDL_GetVersion"
+    fn string_length(text: u64) -> u64 = "SDL_strlen"
+
+    fn set_fullscreen(window: u64, on: bool) -> bool = "SDL_SetWindowFullscreen"
+    fn set_fullscreen_mode(window: u64, mode: DisplayMode) -> bool = "SDL_SetWindowFullscreenMode"
+    fn set_borderless_fullscreen(window: u64, no_mode: u64) -> bool = "SDL_SetWindowFullscreenMode"
+    fn closest_mode(display: u32, w: i32, h: i32, refresh: f32, high_density: bool, mut mode: DisplayMode) -> bool = "SDL_GetClosestFullscreenDisplayMode"
+    fn set_window_size(window: u64, w: i32, h: i32) -> bool = "SDL_SetWindowSize"
+    fn set_window_position(window: u64, x: i32, y: i32) -> bool = "SDL_SetWindowPosition"
+    fn sync_window(window: u64) -> bool = "SDL_SyncWindow"
+    fn display_of(window: u64) -> u32 = "SDL_GetDisplayForWindow"
+    fn pixel_density(window: u64) -> f32 = "SDL_GetWindowPixelDensity"
+    /// An array of `count` ids, to be freed.
+    fn displays(mut count: i32) -> u64 = "SDL_GetDisplays"
+    fn display_name(display: u32) -> Option<std.ffi.CStr> = "SDL_GetDisplayName"
+    fn capture_mouse(window: u64, on: bool) -> bool = "SDL_SetWindowRelativeMouseMode"
+    fn start_text(window: u64) -> bool = "SDL_StartTextInput"
+    fn stop_text(window: u64) -> bool = "SDL_StopTextInput"
+
+    fn scancode_name(code: u32) -> std.ffi.CStr = "SDL_GetScancodeName"
+    fn key_name(key: u32) -> std.ffi.CStr = "SDL_GetKeyName"
+    fn key_of(code: u32, modifiers: u16, as_event: bool) -> u32 = "SDL_GetKeyFromScancode"
+    fn open_pad(id: u32) -> u64 = "SDL_OpenGamepad"
+    fn close_pad(pad: u64) = "SDL_CloseGamepad"
+    /// 4 to 6: PlayStation.
+    fn pad_kind(pad: u64) -> u32 = "SDL_GetGamepadType"
+    fn rumble(pad: u64, low: u16, high: u16, milliseconds: u32) -> bool = "SDL_RumbleGamepad"
+
+    fn open_audio(device: u32, spec: AudioSpec, no_callback: u64, no_data: u64) -> u64 = "SDL_OpenAudioDeviceStream"
+    fn resume_audio(stream: u64) -> bool = "SDL_ResumeAudioStreamDevice"
+    fn close_audio(stream: u64) = "SDL_DestroyAudioStream"
+    fn put_audio(stream: u64, @ptr samples: [f32], size: i32) -> bool = "SDL_PutAudioStreamData"
+    fn queued_audio(stream: u64) -> i32 = "SDL_GetAudioStreamQueued"
+    /// 0 low to 3 time critical.
+    fn thread_priority(level: u32) -> bool = "SDL_SetCurrentThreadPriority"
+
     fn ticks_ns() -> u64 = "SDL_GetTicksNS"
     fn delay_precise(ns: u64) = "SDL_DelayPrecise"
+    fn delay(milliseconds: u32) = "SDL_Delay"
     fn clock(id: i32, mut time: TimeSpec) -> i32 = "clock_gettime"
 
     /// Memory outside of Blood, for data a C struct points to: the address of a Blood value is only good
-    /// during the call it is passed to.
+    /// until its last use in Blood.
     fn allocate(size: u64) -> u64 = "SDL_malloc"
     fn free(memory: u64) = "SDL_free"
     fn copy_colors(target: u64, @ptr source: [ColorDescription], size: u64) -> u64 = "SDL_memcpy"
     fn copy_in(target: u64, @ptr source: [u8], size: u64) -> u64 = "SDL_memcpy"
     fn copy_floats(target: u64, @ptr source: [f32], size: u64) -> u64 = "SDL_memcpy"
     fn copy_words(target: u64, @ptr source: [u32], size: u64) -> u64 = "SDL_memcpy"
+    fn copy_ids(@ptr mut target: [u32], source: u64, size: u64) -> u64 = "SDL_memcpy"
     fn copy_out(@ptr mut target: [u8], source: u64, size: u64) -> u64 = "SDL_memcpy"
 
     fn create_device(formats: u32, debug: bool, name: Option<std.ffi.CStr>) -> u64 = "SDL_CreateGPUDevice"

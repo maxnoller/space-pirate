@@ -12,4 +12,6 @@ test "structs are as large as in SDL_gpu.h" {
     assert std.mem.size_of<TextureTransfer>() == 24
     assert std.mem.size_of<TextureRegion>() == 40
     assert std.mem.size_of<Event>() == 128
+    assert std.mem.size_of<DisplayMode>() == 40
+    assert std.mem.size_of<AudioSpec>() == 12
 }

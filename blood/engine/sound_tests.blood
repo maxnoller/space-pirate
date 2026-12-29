@@ -1,0 +1,159 @@
+namespace engine
+
+/// A tone of `hertz` at volume `size`, a second long.
+priv fn tone(hertz: f32, size: f32) -> Clip {
+    let samples: Vec<f32> = []
+    for i in 0u32..RATE { samples.push(size * std.f32.sin(std.f32.TAU * hertz * i.to_f32() / RATE.to_f32())) }
+    Clip { samples: move samples, stereo: false, rate: RATE }
+}
+
+/// The left and right channel of so many blocks.
+priv fn listen(mut m: Mixer, blocks: u64) -> (Vec<f32>, Vec<f32>) {
+    let (left, right) = (Vec.with_capacity<f32>(blocks * BLOCK), Vec.with_capacity<f32>(blocks * BLOCK))
+    let out: Vec<f32> = Vec.filled(512, 0.0f32)
+    for _ in 0..blocks {
+        m.mix(mut out)
+        for i in 0..BLOCK { left.push(out[i * 2]); right.push(out[i * 2 + 1]) }
+    }
+    (move left, move right)
+}
+
+priv fn loudness(x: [f32]) -> f32 {
+    let sum: f32 = 0.0
+    for v in x { sum = sum + v * v }
+    std.f32.sqrt(sum / x.len().to_f32())
+}
+
+priv fn upward(x: [f32]) -> u32 {
+    let n: u32 = 0
+    for i in 1..x.len() { if x[i - 1] < 0.0 && x[i] >= 0.0 { n = n + 1 } }
+    n
+}
+
+/// The largest step from one sample to the next.
+priv fn jump(x: [f32]) -> f32 {
+    let most: f32 = 0.0
+    for i in 1..x.len() { most = std.f32.max(most, std.f32.abs(x[i] - x[i - 1])) }
+    most
+}
+
+/// A mixer with one tone playing as voice 1.
+priv fn with_tone(hertz: f32, size: f32, how: Play) -> Mixer {
+    let m = Mixer {}
+    m.handle(.Add(tone(hertz, size)))
+    m.handle(.Play { voice: VoiceId { number: 1 }, clip: ClipId { index: 0 }, how })
+    m
+}
+
+priv const ONE: VoiceId = VoiceId { number: 1 }
+
+test "a sound plays once and is over" {
+    let m = with_tone(480.0, 0.5, Play {})
+    let (left, right) = listen(mut m, 190)
+    assert m.playing() == 0
+    assert left == right
+    assert upward(left) >= 478 && upward(left) <= 481
+    assert std.f32.abs(loudness(left[1000..40000]) - 0.3535) < 0.002
+}
+
+test "the pitch changes while a loop plays, without a click" {
+    let m = with_tone(480.0, 0.5, Play { looped: true })
+    let _ = listen(mut m, 188)
+    m.handle(.Tune { voice: ONE, volume: 1.0, pitch: 2.0 })
+    let (left, _) = listen(mut m, 188)
+    assert upward(left) >= 950 && upward(left) <= 965
+    // A 960 Hz tone at 0.5 moves by at most 0.063 per sample.
+    assert jump(left) < 0.066
+    assert m.playing() == 1
+}
+
+test "volume glides, and stopping fades out" {
+    let m = with_tone(480.0, 0.5, Play { looped: true })
+    let _ = listen(mut m, 20)
+    m.handle(.Tune { voice: ONE, volume: 0.1, pitch: 1.0 })
+    let (left, _) = listen(mut m, 20)
+    assert jump(left) < 0.034 && loudness(left[2000..5000]) < 0.036
+    m.handle(.Stop { voice: ONE, fade: 0.05 })
+    let (left, _) = listen(mut m, 20)
+    assert jump(left) < 0.034 && m.playing() == 0 && loudness(left[4000..5000]) == 0.0
+}
+
+test "sounds come from their side and fade with distance" {
+    let m = with_tone(480.0, 0.5, Play { looped: true, place: .Some(math.DVec3.new(20090.0, 0.0, 0.0)), reach: 90.0, silent_at: 100000.0 })
+    m.handle(.Listen { at: math.DVec3.new(20000.0, 0.0, 0.0), rotation: math.Quat.IDENTITY })
+    let _ = listen(mut m, 4)
+    let (left, right) = listen(mut m, 40)
+    assert loudness(right) > loudness(left) * 2.0
+    // Turned to face it, both ears hear the same.
+    m.handle(.Listen { at: math.DVec3.new(20000.0, 0.0, 0.0), rotation: math.Quat.from_axis_angle(math.Vec3.Y, -std.f32.PI * 0.5) })
+    let _ = listen(mut m, 4)
+    let (left, right) = listen(mut m, 40)
+    assert std.f32.abs(loudness(right) - loudness(left)) < 0.001
+    let near = loudness(left)
+    m.handle(.Place { voice: ONE, at: math.DVec3.new(20900.0, 0.0, 0.0) })
+    let _ = listen(mut m, 4)
+    let (left, _) = listen(mut m, 40)
+    assert std.f32.abs(loudness(left) / near - 0.099) < 0.002
+}
+
+test "groups have their own volume" {
+    let m = with_tone(480.0, 0.5, Play { looped: true, bus: .Engine })
+    m.handle(.Bus { bus: .Effects, volume: 0.0 })
+    let _ = listen(mut m, 4)
+    let (left, _) = listen(mut m, 10)
+    assert loudness(left) > 0.3
+    m.handle(.Bus { bus: .Engine, volume: 0.0 })
+    let _ = listen(mut m, 4)
+    let (left, _) = listen(mut m, 10)
+    assert loudness(left) == 0.0 && m.playing() == 1
+}
+
+test "many sounds at once never clip, and too many are refused gently" {
+    let m = Mixer {}
+    m.handle(.Add(tone(300.0, 0.9)))
+    for i in 0..200 { m.handle(.Play { voice: VoiceId { number: i }, clip: ClipId { index: 0 }, how: Play {} }) }
+    assert m.playing() == MOST_VOICES
+    let (left, _) = listen(mut m, 100)
+    for x in left { assert std.f32.abs(x) <= CEILING + 0.0001 }
+    assert loudness(left) > 0.5
+    // Afterwards the limiter lets go again.
+    let _ = listen(mut m, 400)
+    m.handle(.Play { voice: ONE, clip: ClipId { index: 0 }, how: Play { volume: 0.5 } })
+    let _ = listen(mut m, 4)
+    let (left, _) = listen(mut m, 40)
+    assert std.f32.abs(loudness(left) - 0.318) < 0.003
+}
+
+test "WAV files are read, broken ones refused" {
+    let file: Vec<u8> = []
+    for word in [0x46464952u32, 0u32, 0x45564157u32, 0x5453494Cu32, 4u32, 0u32, 0x20746D66u32, 16u32, 0x00020001u32, 22050u32, 88200u32, 0x00100004u32, 0x61746164u32, 8u32] { file.push_u32_le(word) }
+    for s in [0x4000u16, 0xC000u16, 0x7FFFu16, 0x8000u16] { file.push_u16_le(s) }
+    let c = Clip.from_wav(file)?
+    assert c.stereo && c.rate == 22050 && c.frames() == 2
+    assert c.samples[0] == 0.5 && c.samples[1] == -0.5 && c.samples[3] == -1.0
+    for n in 0..file.len() - 8 {
+        let ok = Clip.from_wav(file[0..n]) catch { _ => continue }
+        assert ok.frames() == 0
+    }
+}
+
+test "without a device the sound thread runs silently until the end" {
+    provide { sdl.Sdl, std.tasks.PoolTasks } {
+        let _ = sdl.Sdl.set_hint(c"SDL_AUDIO_DRIVER", c"nothing")
+        let line: std.sync.Channel<Vec<SoundCommand>> = std.sync.Channel.new(64)
+        let s = Sounds {}
+        scope {
+            let mixing = fork { run_sound(line) }
+            let clip = s.add(tone(480.0, 0.5))
+            let voice = s.play(clip, Play { looped: true })
+            s.tune(voice, 0.5, 1.2)
+            s.send(line)
+            sdl.Sdl.delay(30)
+            s.stop_all()
+            s.send(line)
+            line.close()
+            mixing.join_ok()
+        }
+        line.release()
+    }
+}

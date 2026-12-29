@@ -1,0 +1,172 @@
+namespace engine
+
+priv const JUMP: u64 = 0
+priv const LEFT: u64 = 1
+priv const RIGHT: u64 = 2
+
+priv fn some_actions() -> Actions {
+    let a = Actions {}
+    a.list.push(Action.new("jump", "Jump", "Moves", [.Key(44), .None, .Pad(0), .None], 0.2))
+    a.list.push(Action.new("left", "Left", "Moves", [.Key(4), .None, .Axis { axis: 0, positive: false }, .None], 0.2))
+    a.list.push(Action.new("right", "Right", "Moves", [.Key(7), .Mouse(WHEEL_UP), .Axis { axis: 0, positive: true }, .None], 0.2))
+    a
+}
+
+priv fn down(key: Source) -> InputEvent { .Down { key, label: .None, repeat: false } }
+
+test "a press lasts one frame, a held key until it is let go" {
+    let a = some_actions()
+    let i = Input {}
+    i.feed(down(.Key(44)))
+    assert a.pressed(i, JUMP) && a.held(i, JUMP)
+    i.next_frame()
+    i.feed(.Down { key: .Key(44), label: .None, repeat: true })
+    assert !a.pressed(i, JUMP) && a.held(i, JUMP) && i.typed(.Key(44))
+    i.next_frame()
+    i.feed(.Up { key: .Key(44) })
+    assert !a.held(i, JUMP)
+}
+
+test "a key tapped within one frame still counts" {
+    let a = some_actions()
+    let i = Input {}
+    i.feed(down(.Key(44)))
+    i.feed(.Up { key: .Key(44) })
+    assert a.held(i, JUMP) && a.pressed(i, JUMP)
+    i.next_frame()
+    assert !a.held(i, JUMP)
+}
+
+test "sticks start at the dead zone and reach the full way" {
+    let a = some_actions()
+    let i = Input {}
+    i.feed(.Axis { axis: 0, value: -0.2 })
+    assert a.axis(i, LEFT, RIGHT) == 0.0
+    i.feed(.Axis { axis: 0, value: -0.6 })
+    assert std.f32.abs(a.axis(i, LEFT, RIGHT) + 0.5) < 0.0001
+    assert a.pressed(i, LEFT)
+    i.feed(.Axis { axis: 0, value: 1.0 })
+    assert a.axis(i, LEFT, RIGHT) == 1.0
+    // Opposite keys cancel out.
+    let i = Input {}
+    i.feed(down(.Key(4)))
+    i.feed(down(.Key(7)))
+    assert a.axis(i, LEFT, RIGHT) == 0.0
+}
+
+test "losing the focus lets go of everything" {
+    let a = some_actions()
+    let i = Input {}
+    i.feed(down(.Key(44)))
+    i.feed(.Axis { axis: 0, value: 1.0 })
+    i.next_frame()
+    i.feed(.Focus(false))
+    assert !a.held(i, JUMP) && a.strength(i, RIGHT) == 0.0 && !i.focused
+}
+
+test "an action can switch instead of being held" {
+    let a = some_actions()
+    a.list[JUMP].toggles = true
+    let i = Input {}
+    i.feed(down(.Key(44)))
+    a.update(i)
+    assert a.held(i, JUMP)
+    i.next_frame()
+    i.feed(.Up { key: .Key(44) })
+    a.update(i)
+    assert a.held(i, JUMP)
+    i.next_frame()
+    i.feed(down(.Key(44)))
+    a.update(i)
+    assert !a.held(i, JUMP)
+}
+
+test "binding a key takes it away from the other action" {
+    let a = some_actions()
+    assert a.conflicts(JUMP, 1, .Key(4)).len() == 1
+    a.bind(JUMP, 1, .Key(4))
+    assert a.list[JUMP].slots[1] == .Key(4) && a.list[LEFT].slots[0] == .None
+    a.reset(LEFT)
+    assert a.list[LEFT].slots[0] == .Key(4)
+    assert a.find("right") == .Some(RIGHT) && a.find("nothing") == .None
+}
+
+test "codes for the settings file read back as they were" {
+    let all: [Source; 7] = [.None, .Key(26), .Label(0x4000003a), .Mouse(1), .Pad(20), .Axis { axis: 5, positive: true }, .Axis { axis: 1, positive: false }]
+    for s in all { assert Source.from_code(s.code()) == .Some(s) }
+    for bad in ["key", "key:", "key:x", "key:1:2", "axis:1", "axis:9:+", "axis:1:2", "foo:1"] { assert Source.from_code(bad) == .None }
+}
+
+test "the page for keys sees what is used" {
+    let i = Input {}
+    assert i.just_used() == .None
+    i.feed(.Axis { axis: 4, value: 0.9 })
+    assert i.just_used() == .Axis { axis: 4, positive: true }
+    i.next_frame()
+    assert i.just_used() == .None
+    i.feed(down(.Mouse(WHEEL_DOWN)))
+    assert i.just_used() == .Mouse(WHEEL_DOWN)
+}
+
+test "SDL's events arrive as input" {
+    provide { sdl.Sdl } {
+        assert sdl.Sdl.init(sdl.INIT_EVENTS)
+        let w = Window { handle: 0, settings: WindowSettings {} }
+        let i = Input {}
+        let e = sdl.Event { words: [0; 32] }
+        // Right Ctrl counts as Ctrl.
+        e.words[0] = sdl.EVENT_KEY_DOWN; e.words[6] = 228; e.words[7] = 0x400000e4; e.words[9] = 1
+        assert sdl.Sdl.push_event(e)
+        let e = sdl.Event { words: [0; 32] }
+        e.words[0] = sdl.EVENT_MOUSE_MOTION
+        e.words[7] = (100.0f32).to_bits(); e.words[8] = (50.0f32).to_bits(); e.words[9] = (3.5f32).to_bits(); e.words[10] = (-2.0f32).to_bits()
+        assert sdl.Sdl.push_event(e)
+        assert sdl.Sdl.push_event(e)
+        let e = sdl.Event { words: [0; 32] }
+        e.words[0] = sdl.EVENT_MOUSE_DOWN; e.words[6] = 1 | (1 << 8) | (1 << 16)
+        assert sdl.Sdl.push_event(e)
+        let e = sdl.Event { words: [0; 32] }
+        e.words[0] = sdl.EVENT_PAD_AXIS; e.words[5] = 1; e.words[6] = 0x8000
+        assert sdl.Sdl.push_event(e)
+        w.poll(mut i)
+        assert i.held.any(|h: Held| -> bool { h.key == .Key(224) && h.label == .Label(0x400000e0) })
+        assert i.held.any(|h: Held| -> bool { h.key == .Mouse(MOUSE_LEFT) })
+        assert i.motion.x == 7.0 && i.motion.y == -4.0 && i.pointer.x == 100.0
+        assert i.axes[1] == -1.0
+        w.poll(mut i)
+        assert i.pressed.len() == 0 && i.motion.x == 0.0
+        assert Source.describe(.Mouse(MOUSE_LEFT), false) == "Left mouse" && Source.describe(.Pad(0), true) == "Cross"
+        assert Source.describe(.Label(0x1b), false) == "Esc"
+        sdl.Sdl.quit()
+    }
+}
+
+test "sixty steps in a second at any frame rate" {
+    for rate in [24u32, 60u32, 144u32, 165u32, 1000u32] {
+        let s = Steps {}
+        for _ in 0u32..rate * 10 {
+            let _ = s.advance(1.0 / rate.to_f64())
+            assert s.fraction() >= 0.0 && s.fraction() < 1.0
+        }
+        assert s.count >= 599 && s.count <= 600
+    }
+    let s = Steps {}
+    assert s.advance(5.0) == 8 && s.advance(0.0) == 0
+}
+
+test "the limiter spaces pictures evenly and does not hurry after a hitch" {
+    let p = Pacer {}
+    let now: u64 = 1000000000
+    assert p.next(now, 100) == 0
+    for _ in 0..50 {
+        // Every picture takes 4 of the 10 ms.
+        now = now + 4000000
+        let wait = p.next(now, 100)
+        assert wait == 6000000
+        now = now + wait
+    }
+    now = now + 80000000
+    assert p.next(now, 100) == 0
+    assert p.next(now + 4000000, 100) == 6000000
+    assert p.next(now, 0) == 0
+}

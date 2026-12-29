@@ -2,6 +2,7 @@
 Package {
     name: "engine"
     caps: [.Clock, .Fs, .Stdio]
+    test_caps: [.Scheduler]
     deps: [Dep { name: "math", source: .Blood }, Dep { name: "image", source: .Blood }]
     ffi: Ffi {
         symbols: ["SDL_*", "clock_gettime"]
