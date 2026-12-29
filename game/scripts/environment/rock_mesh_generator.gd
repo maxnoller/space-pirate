@@ -1,6 +1,6 @@
 class_name RockMeshGenerator
 extends RefCounted
-## Procedural asteroid meshes: subdivided icosphere displaced by fractal noise and craters.
+## Light display meshes of an AsteroidShape: subdivided icosphere displaced by noise and craters.
 ## Same seed + different subdivision level = same shape at a different level of detail.
 
 
@@ -9,43 +9,14 @@ static func generate(seed: int, subdivisions: int = 3) -> ArrayMesh:
 	var faces := PackedInt32Array()
 	_icosphere(subdivisions, verts, faces)
 
-	var rng := RandomNumberGenerator.new()
-	rng.seed = seed
-	var noise := FastNoiseLite.new()
-	noise.seed = seed
-	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	noise.frequency = 0.75
-	noise.fractal_type = FastNoiseLite.FRACTAL_FBM
-	noise.fractal_octaves = 4
-	var detail := FastNoiseLite.new()
-	detail.seed = seed + 17
-	detail.noise_type = FastNoiseLite.TYPE_CELLULAR
-	detail.frequency = 2.2
-	detail.cellular_return_type = FastNoiseLite.RETURN_DISTANCE
-
-	var squash := Vector3(rng.randf_range(0.75, 1.2), rng.randf_range(0.55, 0.95), rng.randf_range(0.8, 1.35))
-	var lumpiness := rng.randf_range(0.28, 0.45)
-	var craters: Array[Vector4] = []  # xyz = direction, w = angular radius
-	for i in rng.randi_range(3, 7):
-		var dir := Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)).normalized()
-		craters.append(Vector4(dir.x, dir.y, dir.z, rng.randf_range(0.18, 0.5)))
-
+	var shape := AsteroidShape.new(seed)
 	var colors := PackedColorArray()
 	colors.resize(verts.size())
 	for i in verts.size():
 		var n := verts[i]
-		var disp := noise.get_noise_3dv(n * 1.3) * lumpiness
-		disp += detail.get_noise_3dv(n * 1.0) * 0.1
-		for c in craters:
-			var cdir := Vector3(c.x, c.y, c.z)
-			var ang := n.angle_to(cdir)
-			var x := ang / c.w
-			if x < 1.0:
-				disp -= (1.0 - x * x) * c.w * 0.45
-			elif x < 1.4:
-				disp += sin((x - 1.0) / 0.4 * PI) * c.w * 0.06  # raised rim
-		verts[i] = n * (1.0 + disp) * squash
-		var shade := clampf(0.8 + disp * 1.3, 0.35, 1.1)
+		var disp := shape.displacement(n)
+		verts[i] = n * (1.0 + disp) * shape.squash
+		var shade := AsteroidShape.shade_of(disp)
 		colors[i] = Color(shade, shade * 0.96, shade * 0.92)
 
 	var st := SurfaceTool.new()

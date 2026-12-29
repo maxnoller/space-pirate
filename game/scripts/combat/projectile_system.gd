@@ -138,6 +138,8 @@ func _resolve_hit(i: int, result: Dictionary) -> void:
 	var killed := health != null and health.apply_damage(stats.damage * _power[i])
 	var shooter := instance_from_id(_shooter_ids[i]) as Node if _shooter_ids[i] != 0 else null
 	var power := _power[i]
+	if body.has_method(&"on_projectile_hit"):  # rocks deform instead of losing Health
+		body.on_projectile_hit(point, normal, _dir[i], stats, power, shooter, effects)
 	impacted.emit(point, body, stats)
 	hit.emit(body, shooter, health, killed)
 	if stats.splash_radius > 0.0:
