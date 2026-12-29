@@ -67,12 +67,19 @@ pub fn make_belt(origin: math.DVec3, count: u64) -> Vec<Rock> {
     out
 }
 
+/// The numbers of the shapes.
+pub fn rock_models(mut r: engine.Renderer) -> [u64; 8] {
+    let out: [u64; 8] = [0; 8]
+    for i in 0..8 { out[i] = r.model("rock/$i") }
+    out
+}
+
 /// Draws all of them; `group` is scratch space.
-pub fn draw_belt(mut r: engine.Renderer, rocks: [Rock], first_shape: u64, time: f32, mut group: Vec<engine.Object>) {
+pub fn draw_belt(mut r: engine.Renderer, rocks: [Rock], shapes: [u64; 8], time: f32, mut group: Vec<engine.Object>) {
     let k: u64 = 0
     for shape in 0..8 {
         group.clear()
         while k < rocks.len() && rocks[k].shape == shape { group.push(rocks[k].at(time)); k = k + 1 }
-        r.draw(first_shape + shape, .Rock, group)
+        r.draw(shapes[shape], .Rock, group)
     }
 }
