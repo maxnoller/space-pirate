@@ -1,0 +1,231 @@
+/// game --album OUT_DIR [--size W H] [--scale PERCENT] [--only NAME] [--packs DIR] [--shaders DIR] [--png] [--time]
+///              [--samples 1|4] [--render SCALE]
+///
+/// Draws every page of the menus without a window, as a player would reach it, and writes a picture of each.
+/// `--time` prints what a frame of each page costs instead.
+namespace game
+
+priv struct AlbumOptions {
+    out: str = "build/album"
+    width: u32 = 1920
+    height: u32 = 1080
+    scale: f64 = 100.0
+    only: str = ""
+    packs: str = "build/packs"
+    shaders: str = "engine/shaders/spv"
+    png: bool = false
+    time: bool = false
+    samples: u32 = 4
+    render: f32 = 1.0
+}
+
+priv fn read_album_options(args: [str]) -> AlbumOptions fails { std.Malformed, std.Overflow } {
+    let o = AlbumOptions {}
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        if a == "--png" { o.png = true; continue }
+        if a == "--time" { o.time = true; continue }
+        if !a.starts_with("--") { o.out = a.clone(); continue }
+        if i >= args.len() { fail std.Malformed { at: i } }
+        let v = args[i]
+        i += 1
+        if a == "--scale" { o.scale = std.num.parse_f64(v)? }
+        else if a == "--only" { o.only = v.clone() }
+        else if a == "--packs" { o.packs = v.clone() }
+        else if a == "--shaders" { o.shaders = v.clone() }
+        else if a == "--samples" { o.samples = std.num.parse_u32(v)? }
+        else if a == "--render" { o.render = std.num.parse_f64(v)?.to_f32() }
+        else if a == "--size" && i < args.len() { o.width = std.num.parse_u32(v)?; o.height = std.num.parse_u32(args[i])?; i += 1 }
+        else { fail std.Malformed { at: i } }
+    }
+    o
+}
+
+@derive(Copy, Eq, std.EnumTag)
+priv enum Shot {
+    Main, NewGame, Display, Graphics, Audio, Controls, Bindings, Gameplay, Accessibility, Pause, Load, Save, Help, Credits, Loading
+    Trial, Listen, Conflict, Leave, List, Tip
+}
+
+priv const SHOTS: [(Shot, str); 21] = [
+    (.Main, "main_menu"), (.NewGame, "new_game"), (.Display, "settings_display"), (.Graphics, "settings_graphics"), (.Audio, "settings_audio"),
+    (.Controls, "settings_controls"), (.Bindings, "settings_bindings"), (.Gameplay, "settings_gameplay"), (.Accessibility, "settings_accessibility"),
+    (.Pause, "pause"), (.Load, "load"), (.Save, "save"), (.Help, "controls"), (.Credits, "credits"), (.Loading, "loading"),
+    (.Trial, "dialog_trial"), (.Listen, "dialog_listen"), (.Conflict, "dialog_conflict"), (.Leave, "dialog_leave"), (.List, "open_list"), (.Tip, "tooltip"),
+]
+
+/// A player's hands: feeds events and draws frames.
+priv struct Stage { input: engine.Input, width: f32, height: f32 }
+
+priv fn frames(mut s: Stage, mut m: ui.Menus, n: u64) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
+    for _ in 0..n {
+        m.frame(s.input, s.width, s.height, 1.0 / 30.0)
+        s.input.next_frame()
+    }
+}
+
+priv fn click(mut s: Stage, mut m: ui.Menus, x: f32, y: f32) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
+    point(mut s, mut m, x, y)
+    s.input.feed(.Down { key: .Mouse(1), label: .None, repeat: false })
+    frames(mut s, mut m, 1)
+    s.input.feed(.Up { key: .Mouse(1) })
+    frames(mut s, mut m, 1)
+}
+
+/// In units of the page.
+priv fn point(mut s: Stage, mut m: ui.Menus, x: f32, y: f32) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
+    s.input.feed(.Motion { x: 1.0, y: 1.0 })
+    s.input.feed(.Pointer { x: x * m.u.scale, y: y * m.u.scale })
+    frames(mut s, mut m, 1)
+}
+
+/// The middle of a widget, found by what it says.
+priv fn find(m: ui.Menus, text: str) -> math.Vec2 {
+    for n in m.u.notes { if n.text == text && n.kind != .Text { return n.box.middle() } }
+    math.Vec2.new(-10.0, -10.0)
+}
+
+priv fn click_on(mut s: Stage, mut m: ui.Menus, text: str) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
+    let at = find(m, text)
+    click(mut s, mut m, at.x, at.y)
+}
+
+/// Brings the menus to the page of a picture.
+priv fn arrange(shot: Shot, mut s: Stage, mut m: ui.Menus, g: sim.Galaxy) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } {
+    m.close()
+    m.u.watch = true
+    let in_flight = shot == .Pause || shot == .Save || shot == .Help || shot == .Leave
+    if in_flight { m.saved_at = .None; m.open_pause(g) } else { m.open_main() }
+    point(mut s, mut m, -5.0, -5.0)
+    let ago: [i64; 6] = [240, 5400, 93_000, 180_000, 700_000, 900_000]
+    for i in 0..m.saves.list.len() { m.saves.list[i].saved -= ago[i % 6]; m.saves.list[i].date = ui.when(m.saves.list[i].saved) }
+    let tab: Option<str> = match shot {
+        .Display | .Trial | .List | .Tip => .Some("Display"), .Graphics => .Some("Graphics"), .Audio => .Some("Audio"), .Controls => .Some("Controls"), .Bindings | .Listen | .Conflict => .Some("Key bindings")
+        .Gameplay => .Some("Gameplay"), .Accessibility => .Some("Accessibility"), _ => .None
+    }
+    frames(mut s, mut m, 1)
+    if tab is .Some(name) { click_on(mut s, mut m, "Settings"); frames(mut s, mut m, 1); click_on(mut s, mut m, name); point(mut s, mut m, -5.0, -5.0) }
+    frames(mut s, mut m, 1)
+    match shot {
+        .Main | .Pause => {}
+        .NewGame => { click_on(mut s, mut m, "New game") }
+        .Load => click_on(mut s, mut m, "Load")
+        .Save => click_on(mut s, mut m, "Save")
+        .Help => click_on(mut s, mut m, "Controls")
+        .Credits => click_on(mut s, mut m, "Credits")
+        .Leave => click_on(mut s, mut m, "Main menu")
+        .Loading => m.start_loading("Cinder Reach")
+        .Trial => { let at = find(m, "Window mode"); click(mut s, mut m, at.x + 100.0, at.y) }
+        .List => click_on(mut s, mut m, "Window size")
+        .Tip => { m.settings.set(.Brightness, 130.0); frames(mut s, mut m, 1); let at = find(m, "Back to 100 %"); point(mut s, mut m, at.x, at.y); frames(mut s, mut m, 20) }
+        .Graphics => { let at = find(m, "Shadows"); point(mut s, mut m, at.x, at.y) }
+        .Audio => { let at = find(m, "Weapons and impacts"); point(mut s, mut m, at.x, at.y) }
+        .Listen | .Conflict => {
+            click_on(mut s, mut m, "Shift")
+            if shot == .Conflict { frames(mut s, mut m, 2); s.input.feed(.Down { key: .Key(9), label: .Label(102), repeat: false }); frames(mut s, mut m, 1); s.input.feed(.Up { key: .Key(9) }) }
+        }
+        _ => {}
+    }
+    if shot == .NewGame || shot == .Load || shot == .Save || shot == .Help || shot == .Credits { point(mut s, mut m, -5.0, -5.0) }
+    // The menus' own movements come to rest.
+    if shot != .Loading { frames(mut s, mut m, 24) }
+}
+
+/// The scene behind the pause menu.
+priv fn draw_flight(mut r: engine.Renderer, models: [u64; 3], rocks: [sector.Rock], mut group: Vec<engine.Object>, mut exhaust: Exhaust) {
+    let rotation = math.Quat.from_rotation_y(0.35)
+    let camera = engine.Camera { position: math.DVec3.from_f32(rotation.mul_vec3(math.Vec3.new(0.0, 4.2, 19.0))), rotation: rotation.mul(math.Quat.from_rotation_x(-0.06)), fov: 1.18 }
+    r.env = sector.environment()
+    r.begin(camera, .Some(sector.planet()), 4.0)
+    exhaust.update(0.5, 0.8, false, math.DVec3.ZERO, 1.0 / 30.0)
+    r.draw(models[0], .Solid, [engine.Object { position: math.DVec3.ZERO, rotation, params: [exhaust.model_glow(), 0.0, 0.0, 0.0] }])
+    r.draw(models[1], .Solid, [engine.Object { position: math.DVec3.from_f32(sector.STATION) }])
+    sector.draw_belt(mut r, rocks, models[2], 4.0, mut group)
+    exhaust.draw(mut r, math.DVec3.ZERO, rotation, marlin_nozzles())
+}
+
+priv fn games(mut m: ui.Menus, r: engine.Renderer) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, engine.GpuError } {
+    if m.saves.list.len() >= 5 { return }
+    let wanted: [(str, str, ui.Start, u64); 5] = [("save_1", "Before the long haul", .Hauler, 0), ("save_2", "Cinder Reach 7", .Pilot, 1), ("autosave_1", "Autosave 1", .Frontier, 1), ("save_3", "The Shoals 1", .Frontier, 2), ("quicksave", "Quick save", .Pilot, 1)]
+    for (slot, title, start, level) in wanted {
+        let g = ui.Begin { seed: 42, credits: ui.starting_credits(level, start), start, pilot: "Mara Voss" }.galaxy()
+        let picture = r.snapshot(560, 315)?
+        m.saves.write(slot, title, g, .Some(picture))?
+    }
+}
+
+priv fn take_album(o: AlbumOptions) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { engine.GpuError, std.sys.IoError, image.Error } {
+    if !engine.sdl.Sdl.init(engine.sdl.INIT_VIDEO) { fail engine.failure("start") }
+    defer engine.sdl.Sdl.quit()
+    let gpu = engine.Gpu.open(0, false, 1.0)?
+    let font = std.sys.Fs.read("${o.packs}/font.sdf")?
+    let quality = engine.Quality { samples: o.samples, scale: o.render }
+    let r = engine.Renderer.new(gpu, o.shaders, font, engine.Quality {}, sector.environment(), sector.galaxy(), o.width, o.height)?
+    // Changed at run time, as the settings page does it.
+    if o.samples != 4 || o.render != 1.0 { r.set_quality(quality)? }
+    let models: [u64; 3] = [0; 3]
+    let names: [str; 3] = ["marlin", "trade_hub", "rocks"]
+    for i in 0u64..3 { models[i] = r.add_model(std.sys.Fs.read("${o.packs}/${names[i]}.pack")?, i == 2)? }
+    let rocks = sector.make_belt(math.DVec3.ZERO, 1500)
+    let group: Vec<engine.Object> = []
+    let exhaust = Exhaust {}
+
+    std.sys.Fs.make_dir_all(o.out)?
+    let folder = std.path.join(o.out, "data")
+    let m = ui.Menus.new(engine.Font.read(font)?, default_actions(), folder)
+    m.machine.monitors = [engine.Monitor { name: "Main", width: 2560, height: 1440 }, engine.Monitor { name: "Side", width: 1920, height: 1080 }]
+    let g = ui.Begin { seed: 42, credits: 10_000, start: .Pilot, pilot: "Mara Voss" }.galaxy()
+    for _ in 0u32..60 { exhaust.update(0.5, 0.8, false, math.DVec3.ZERO, 1.0 / 30.0) }
+    draw_flight(mut r, models, rocks, mut group, mut exhaust)
+    r.end(true)?
+    m.saves.refresh()
+    games(mut m, r)?
+
+    for (shot, name) in SHOTS {
+        if o.only != "" && !name.contains(o.only) { continue }
+        m.settings = ui.Settings.new()
+        m.settings.set(.UiScale, o.scale)
+        m.settings.changed = []
+        m.settings.dirty = false
+        for k in 0..m.actions.list.len() { m.actions.reset(k) }
+        let s = Stage { input: engine.Input {}, width: o.width.to_f32(), height: o.height.to_f32() }
+        arrange(shot, mut s, mut m, g)
+        if o.time {
+            m.u.watch = false
+            let n = 400u64
+            let begun = engine.thread_time()
+            for _ in 0..n { if shot == .Loading { m.loading_frame(s.input, s.width, s.height, 0.0, "Reading the galaxy", 0.6) } else { m.frame(s.input, s.width, s.height, 0.0001) } }
+            let took = (engine.thread_time() - begun) / n
+            std.sys.Stdio.eprintln("$name: ${took / 1000} us, ${m.u.canvas.data.len() / 16} shapes")
+            continue
+        }
+        let in_flight = m.facts.is_some()
+        let backdrop = Backdrop {}
+        if in_flight { draw_flight(mut r, models, rocks, mut group, mut exhaust) }
+        else {
+            r.env = Backdrop.environment(sector.environment())
+            for _ in 0u32..90 { backdrop.draw(mut r, models[0], shot == .Main, false, 1.0 / 30.0) }
+        }
+        m.fetch_picture(mut r)
+        if shot == .Loading { for _ in 0u32..20 { m.loading_frame(s.input, s.width, s.height, 1.0 / 30.0, "Reading the galaxy", 0.6) } } else { frames(mut s, mut m, 1) }
+        std.mem.swap(mut r.canvas, mut m.u.canvas)
+        r.end(true)?
+        std.mem.swap(mut r.canvas, mut m.u.canvas)
+        let p = r.picture()?
+        if o.png { std.sys.Fs.write("${o.out}/$name.png", image.png_encode(p)?)? } else { std.sys.Fs.write("${o.out}/$name.jpg", image.jpeg_encode(p, 90)?)? }
+        std.sys.Stdio.eprintln(name)
+    }
+    engine.Renderer.close(move r)
+}
+
+/// The whole of `game --album`; `args` without that word.
+pub fn album(args: [str]) -> u8 needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let o = read_album_options(args) catch { _ => { std.sys.Stdio.eprintln("unknown option; see the top of game/album.blood"); return 2 } }
+    take_album(o) catch {
+        engine.GpuError { what } => { std.sys.Stdio.eprintln("failed: $what"); return 1 }
+        _ => { std.sys.Stdio.eprintln("failed: a file is missing or cannot be written"); return 1 }
+    }
+    0
+}
