@@ -123,3 +123,38 @@ pub fn turned(rotation: math.Quat, turn: math.Vec3) -> math.Quat {
     let l = ((q.x * q.x + q.y * q.y) + (q.z * q.z + q.w * q.w)).sqrt()
     math.Quat { x: q.x / l, y: q.y / l, z: q.z / l, w: q.w / l }
 }
+
+/// The rotation whose forward, -Z, points along `way`, as Godot's
+/// `Basis.looking_at(way, up).get_rotation_quaternion()`. `way` and `up` are not parallel.
+pub fn look_rotation(way: math.Vec3, up: math.Vec3) -> math.Quat {
+    let z = normalized(way).neg()
+    let x = normalized(up.cross(z))
+    quat_of(orthonormalized(math.Mat3 { x_axis: x, y_axis: z.cross(x), z_axis: z }))
+}
+
+/// Godot's `Quaternion(basis)` for a pure rotation.
+pub fn quat_of(b: math.Mat3) -> math.Quat {
+    let x = b.x_axis
+    let y = b.y_axis
+    let z = b.z_axis
+    let trace = x.x + y.y + z.z
+    if trace > 0.0 {
+        let s = (trace + 1.0).sqrt()
+        let k = 0.5 / s
+        return math.Quat { x: (y.z - z.y) * k, y: (z.x - x.z) * k, z: (x.y - y.x) * k, w: s * 0.5 }
+    }
+    // Divide by the largest component.
+    if x.x >= y.y && x.x >= z.z {
+        let s = (x.x - y.y - z.z + 1.0).sqrt()
+        let k = 0.5 / s
+        math.Quat { x: s * 0.5, y: (x.y + y.x) * k, z: (x.z + z.x) * k, w: (y.z - z.y) * k }
+    } else if y.y >= z.z {
+        let s = (y.y - z.z - x.x + 1.0).sqrt()
+        let k = 0.5 / s
+        math.Quat { x: (y.x + x.y) * k, y: s * 0.5, z: (y.z + z.y) * k, w: (z.x - x.z) * k }
+    } else {
+        let s = (z.z - x.x - y.y + 1.0).sqrt()
+        let k = 0.5 / s
+        math.Quat { x: (z.x + x.z) * k, y: (z.y + y.z) * k, z: s * 0.5, w: (x.y - y.x) * k }
+    }
+}

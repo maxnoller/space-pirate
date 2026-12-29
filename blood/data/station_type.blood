@@ -1,0 +1,238 @@
+namespace data
+
+/// Saves hold the names and count on the order: never rename one, add only at the end.
+@derive(Copy, Eq, Hash, Show, std.EnumTag, core.Saved)
+pub enum StationType {
+    SolarPlant, Refinery, Farm, Factory, Shipyard, TradeHub, WaferMill, GasWorks, ChipPlant,
+    MedLab, Arsenal, DriveWorks, Atelier, Habitat, Garrison, BreakerYard, Still, PirateDen,
+}
+
+/// Units of a ware, per hour of simulated time or on a shelf.
+@derive(Copy)
+pub struct Rate { pub ware: Ware, pub units: f64 }
+
+pub struct StationInfo {
+    pub name: str
+    /// Per hour. A station stores two hours of each.
+    pub produces: Vec<Rate> = []
+    pub consumes: Vec<Rate> = []
+    /// Shelves for what is traded without continuous use.
+    pub storage: Vec<Rate> = []
+    /// Sells and buys everything it stores.
+    pub trader: bool = false
+    /// Builds ships.
+    pub yard: bool = false
+    /// What a company needs to build one. The others are not for sale.
+    pub licence: Option<Licence> = .None
+}
+
+/// `fee` is for the plot and the papers, `materials` for the hull.
+pub struct Licence { pub fee: i64, pub materials: Vec<Amount> }
+
+/// `STATIONS[type.tag()]`.
+pub const STATIONS: [StationInfo; 18] = [
+    StationInfo {
+        name: "Solar Plant"
+        produces: [Rate { ware: .EnergyCells, units: 24_000.0 }]
+        licence: .Some(Licence {
+            fee: 1_100_000
+            materials: [Amount { ware: .HullParts, units: 160 }, Amount { ware: .Wafers, units: 240 }]
+        })
+    },
+    StationInfo {
+        name: "Refinery"
+        produces: [Rate { ware: .Metals, units: 2250.0 }]
+        consumes: [Rate { ware: .Ore, units: 3600.0 }, Rate { ware: .EnergyCells, units: 3000.0 }]
+        licence: .Some(Licence {
+            fee: 260_000
+            materials: [Amount { ware: .HullParts, units: 260 }, Amount { ware: .Electronics, units: 60 }]
+        })
+    },
+    StationInfo {
+        name: "Hydroponics"
+        produces: [Rate { ware: .Food, units: 7200.0 }]
+        consumes: [Rate { ware: .Ice, units: 2400.0 }, Rate { ware: .EnergyCells, units: 3600.0 }]
+        licence: .Some(Licence {
+            fee: 520_000
+            materials: [Amount { ware: .HullParts, units: 220 }, Amount { ware: .Polymers, units: 300 }]
+        })
+    },
+    StationInfo {
+        name: "Fabricator"
+        produces: [Rate { ware: .HullParts, units: 720.0 }, Rate { ware: .Electronics, units: 240.0 }]
+        consumes: [
+            Rate { ware: .Metals, units: 1200.0 },
+            Rate { ware: .Wafers, units: 300.0 },
+            Rate { ware: .EnergyCells, units: 3000.0 },
+        ]
+        licence: .Some(Licence {
+            fee: 250_000
+            materials: [Amount { ware: .HullParts, units: 420 }, Amount { ware: .Electronics, units: 160 }]
+        })
+    },
+    StationInfo {
+        name: "Shipyard"
+        consumes: [
+            Rate { ware: .HullParts, units: 90.0 },
+            Rate { ware: .Electronics, units: 45.0 },
+            Rate { ware: .EnergyCells, units: 1500.0 },
+        ]
+        storage: [
+            Rate { ware: .HullParts, units: 1800.0 },
+            Rate { ware: .Electronics, units: 900.0 },
+            Rate { ware: .DriveCores, units: 260.0 },
+            Rate { ware: .WeaponParts, units: 400.0 },
+            Rate { ware: .ShieldEmitters, units: 300.0 },
+        ]
+        yard: true
+    },
+    StationInfo {
+        name: "Trade Hub"
+        consumes: [
+            Rate { ware: .Food, units: 1500.0 },
+            Rate { ware: .Fuel, units: 300.0 },
+            Rate { ware: .Medicine, units: 90.0 },
+            Rate { ware: .Luxuries, units: 60.0 },
+        ]
+        trader: true
+        licence: .Some(Licence {
+            fee: 900_000
+            materials: [Amount { ware: .HullParts, units: 600 }, Amount { ware: .Electronics, units: 240 }]
+        })
+    },
+    StationInfo {
+        name: "Wafer Mill"
+        produces: [Rate { ware: .Wafers, units: 1500.0 }]
+        consumes: [Rate { ware: .Silicates, units: 2700.0 }, Rate { ware: .EnergyCells, units: 3000.0 }]
+        licence: .Some(Licence {
+            fee: 200_000
+            materials: [Amount { ware: .HullParts, units: 260 }, Amount { ware: .Electronics, units: 80 }]
+        })
+    },
+    StationInfo {
+        name: "Gas Works"
+        produces: [Rate { ware: .Polymers, units: 1300.0 }, Rate { ware: .Fuel, units: 1500.0 }]
+        consumes: [Rate { ware: .Gas, units: 3300.0 }, Rate { ware: .EnergyCells, units: 1800.0 }]
+        licence: .Some(Licence {
+            fee: 180_000
+            materials: [Amount { ware: .HullParts, units: 280 }, Amount { ware: .Electronics, units: 50 }]
+        })
+    },
+    StationInfo {
+        name: "Microfoundry"
+        produces: [Rate { ware: .Electronics, units: 600.0 }]
+        consumes: [
+            Rate { ware: .Wafers, units: 660.0 },
+            Rate { ware: .Metals, units: 180.0 },
+            Rate { ware: .EnergyCells, units: 2400.0 },
+        ]
+        licence: .Some(Licence {
+            fee: 250_000
+            materials: [Amount { ware: .HullParts, units: 300 }, Amount { ware: .Electronics, units: 140 }]
+        })
+    },
+    StationInfo {
+        name: "Medical Lab"
+        produces: [Rate { ware: .Medicine, units: 600.0 }]
+        consumes: [
+            Rate { ware: .Food, units: 800.0 },
+            Rate { ware: .Polymers, units: 400.0 },
+            Rate { ware: .EnergyCells, units: 900.0 },
+        ]
+        licence: .Some(Licence {
+            fee: 160_000
+            materials: [Amount { ware: .HullParts, units: 200 }, Amount { ware: .Electronics, units: 120 }]
+        })
+    },
+    StationInfo {
+        name: "Arsenal"
+        produces: [Rate { ware: .WeaponParts, units: 300.0 }]
+        consumes: [
+            Rate { ware: .Metals, units: 400.0 },
+            Rate { ware: .Electronics, units: 100.0 },
+            Rate { ware: .Fuel, units: 250.0 },
+        ]
+        licence: .Some(Licence {
+            fee: 220_000
+            materials: [Amount { ware: .HullParts, units: 340 }, Amount { ware: .Electronics, units: 120 }]
+        })
+    },
+    StationInfo {
+        name: "Drive Works"
+        produces: [Rate { ware: .DriveCores, units: 120.0 }, Rate { ware: .ShieldEmitters, units: 120.0 }]
+        consumes: [
+            Rate { ware: .Metals, units: 400.0 },
+            Rate { ware: .Electronics, units: 130.0 },
+            Rate { ware: .Fuel, units: 350.0 },
+        ]
+        licence: .Some(Licence {
+            fee: 240_000
+            materials: [Amount { ware: .HullParts, units: 360 }, Amount { ware: .Electronics, units: 180 }]
+        })
+    },
+    StationInfo {
+        name: "Atelier"
+        produces: [Rate { ware: .Luxuries, units: 300.0 }]
+        consumes: [
+            Rate { ware: .Polymers, units: 300.0 },
+            Rate { ware: .Food, units: 500.0 },
+            Rate { ware: .Wafers, units: 100.0 },
+        ]
+        licence: .Some(Licence {
+            fee: 120_000
+            materials: [Amount { ware: .HullParts, units: 180 }, Amount { ware: .Electronics, units: 80 }]
+        })
+    },
+    StationInfo {
+        name: "Habitat"
+        consumes: [
+            Rate { ware: .Food, units: 2700.0 },
+            Rate { ware: .Medicine, units: 240.0 },
+            Rate { ware: .Luxuries, units: 120.0 },
+            Rate { ware: .EnergyCells, units: 3600.0 },
+            Rate { ware: .HullParts, units: 60.0 },
+            Rate { ware: .Electronics, units: 45.0 },
+        ]
+    },
+    StationInfo {
+        name: "Garrison"
+        consumes: [
+            Rate { ware: .WeaponParts, units: 90.0 },
+            Rate { ware: .Fuel, units: 450.0 },
+            Rate { ware: .Food, units: 900.0 },
+            Rate { ware: .Medicine, units: 90.0 },
+            Rate { ware: .HullParts, units: 90.0 },
+            Rate { ware: .ShieldEmitters, units: 30.0 },
+        ]
+    },
+    StationInfo {
+        name: "Breaker Yard"
+        produces: [Rate { ware: .HullParts, units: 300.0 }, Rate { ware: .Electronics, units: 120.0 }]
+        consumes: [Rate { ware: .Salvage, units: 900.0 }, Rate { ware: .EnergyCells, units: 1800.0 }]
+        yard: true
+    },
+    StationInfo {
+        name: "Still"
+        produces: [Rate { ware: .Veil, units: 180.0 }]
+        consumes: [Rate { ware: .Food, units: 400.0 }, Rate { ware: .EnergyCells, units: 900.0 }]
+    },
+    StationInfo {
+        name: "Den"
+        consumes: [
+            Rate { ware: .Food, units: 900.0 },
+            Rate { ware: .Veil, units: 60.0 },
+            Rate { ware: .EnergyCells, units: 1500.0 },
+        ]
+        trader: true
+    },
+]
+
+pub const STATION_TYPES: [StationType; 18] = [
+    .SolarPlant, .Refinery, .Farm, .Factory, .Shipyard, .TradeHub, .WaferMill, .GasWorks, .ChipPlant,
+    .MedLab, .Arsenal, .DriveWorks, .Atelier, .Habitat, .Garrison, .BreakerYard, .Still, .PirateDen,
+]
+
+pub fn StationType.name(t: StationType) -> str { STATIONS[t.tag()].name.clone() }
+
+/// What a habitat in a sector with a security of 0.5 or less buys as well.
+pub const BLACK_MARKET: Rate = Rate { ware: .Veil, units: 240.0 }

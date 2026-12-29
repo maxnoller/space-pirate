@@ -1,0 +1,96 @@
+namespace parity
+
+/// State written out in the order the Godot script writes its own: things of one kind, each with its fields.
+/// The names only serve to tell where the two differ.
+pub struct Dump {
+    priv bytes: Vec<u8> = []
+    /// Where each thing begins.
+    priv starts: Vec<u64> = []
+    priv names: Vec<Mark> = []
+}
+
+/// The field that begins at `at`.
+priv struct Mark { at: u64, name: str }
+
+pub fn Dump.new() -> Dump { Dump {} }
+
+/// Begins the next thing.
+pub fn Dump.thing(mut d: Dump) { d.starts.push(d.bytes.len()) }
+
+priv fn mark(mut d: Dump, name: str) { d.names.push(Mark { at: d.bytes.len(), name: name.clone() }) }
+
+pub fn Dump.i(mut d: Dump, name: str, x: i64) {
+    mark(mut d, name)
+    d.bytes.push_u64_le(x.to_u64())
+}
+pub fn Dump.b(mut d: Dump, name: str, x: bool) { d.i(name, if x { 1 } else { 0 }) }
+/// -1 for none.
+pub fn Dump.n(mut d: Dump, name: str, x: Option<u64>) { d.i(name, if x is .Some(v) { v.to_i64() } else { -1 }) }
+pub fn Dump.f(mut d: Dump, name: str, x: f64) {
+    mark(mut d, name)
+    d.bytes.push_u64_le(x.to_bits())
+}
+pub fn Dump.s(mut d: Dump, name: str, x: str) {
+    mark(mut d, name)
+    d.bytes.push_u32_le(x.len().to_u32())
+    d.bytes.push_str(x)
+}
+pub fn Dump.v(mut d: Dump, name: str, v: math.Vec3) {
+    mark(mut d, name)
+    for x in [v.x, v.y, v.z] { d.bytes.push_u32_le(x.to_bits()) }
+}
+pub fn Dump.q(mut d: Dump, name: str, q: math.Quat) {
+    d.v(name, math.Vec3 { x: q.x, y: q.y, z: q.z })
+    d.bytes.push_u32_le(q.w.to_bits())
+}
+
+/// Compares with what the reader has next: either everything, or how many things and a hash. Returns the number
+/// of things that differ and prints the first few.
+pub fn Dump.compare(d: Dump, name: str, mut r: Reader, is_full: bool) -> u64 needs { std.sys.Stdio } {
+    let count = r.count()
+    if count != d.starts.len() { std.sys.Stdio.eprintln("$name: ${d.starts.len()} instead of $count") }
+    if !is_full {
+        let want = r.bytes(8)
+        let got = std.crypto.sha256(d.bytes)
+        let is_same = count == d.starts.len() && want[..] == got[0..8]
+        if !is_same { std.sys.Stdio.eprintln("$name differ") }
+        return if is_same { 0 } else { 1 }
+    }
+    let wrong: u64 = if count == d.starts.len() { 0 } else { 1 }
+    for i in 0..count {
+        let size = r.count()
+        let want = r.bytes(size)
+        if i >= d.starts.len() { continue }
+        let end = if i + 1 < d.starts.len() { d.starts[i + 1] } else { d.bytes.len() }
+        if want[..] == d.bytes[d.starts[i]..end] { continue }
+        wrong += 1
+        if wrong <= 5 { explain(d, "$name $i", d.starts[i], end, want) }
+    }
+    wrong
+}
+
+/// Names the first field that differs.
+priv fn explain(d: Dump, thing: str, start: u64, end: u64, want: [u8]) needs { std.sys.Stdio } {
+    let at: u64 = 0
+    while at < want.len && start + at < end && want[at] == d.bytes[start + at] { at += 1 }
+    let field = ""
+    let from = start
+    for m in d.names {
+        if m.at > start + at { break }
+        if m.at >= start {
+            field = m.name.clone()
+            from = m.at
+        }
+    }
+    let id = std.bytes.load_u64_le(d.bytes, start).to_i64()
+    std.sys.Stdio.eprintln("$thing (begins with $id): $field is ${show(d.bytes[from..end])}, not ${show(want[from - start..])}")
+}
+
+/// All that the bytes of a field may stand for: a text, or a number of some kind.
+priv fn show(bytes: [u8]) -> str {
+    if bytes.len < 8 { return "short" }
+    let size = std.bytes.load_u32_le(bytes, 0).to_u64()
+    if size > 0 && size <= bytes.len - 4 && bytes[4] >= 32 { return "\"${std.text.from_utf8_lossy(bytes[4..4 + size])}\"" }
+    let bits = std.bytes.load_u64_le(bytes, 0)
+    "${bits.to_i64()} | ${std.f64.from_bits(bits)} | ${std.f32.from_bits(bits.to_u32())}"
+}

@@ -1,0 +1,62 @@
+namespace data
+
+/// Who owns ships, stations and sectors. Saves hold the names and count on the order: never rename one, add
+/// only at the end.
+@derive(Copy, Eq, Ord, Hash, Show, std.EnumTag, core.Saved)
+pub enum Faction { Player, Meridian, FreeHaulers, RedWake, Halcyon, Korrin }
+
+pub const FACTIONS: [Faction; 6] = [.Player, .Meridian, .FreeHaulers, .RedWake, .Halcyon, .Korrin]
+
+/// Everybody who is not the player's company.
+pub const NEIGHBOURS: [Faction; 5] = [.Meridian, .FreeHaulers, .RedWake, .Halcyon, .Korrin]
+
+/// Those that keep the law.
+pub const LAWFUL: [Faction; 4] = [.Meridian, .FreeHaulers, .Halcyon, .Korrin]
+
+/// They live on other people's freight: no licences, no fines, no law, and everybody's enemy.
+pub fn Faction.is_pirate(f: Faction) -> bool { f == .RedWake }
+
+pub fn Faction.name(f: Faction) -> str {
+    match f {
+        .Player => "Your Company"
+        .Meridian => "Meridian Combine"
+        .FreeHaulers => "Free Haulers"
+        .RedWake => "Red Wake"
+        .Halcyon => "Halcyon Accord"
+        .Korrin => "Korrin Hegemony"
+    }
+}
+
+/// A line or two for the encyclopedia.
+pub fn Faction.text(f: Faction) -> str {
+    match f {
+        .Player => ""
+        .Meridian => "Old money, long contracts. Runs the core sectors by the book."
+        .FreeHaulers => "A guild of owner-pilots. Trades with everyone, fights for nobody."
+        .RedWake => "Raider clans that live on other people's freight."
+        .Halcyon => "Science cities behind clean glass. Best electronics in known space."
+        .Korrin => "Forge worlds with an officer class. Wants the Span back."
+    }
+}
+
+/// sRGB, 0..=1.
+pub fn Faction.color(f: Faction) -> math.Vec3 {
+    match f {
+        .Player => math.Vec3 { x: 0.35, y: 0.9, z: 1.0 }
+        .Meridian => math.Vec3 { x: 0.95, y: 0.75, z: 0.3 }
+        .FreeHaulers => math.Vec3 { x: 0.5, y: 0.85, z: 0.45 }
+        .RedWake => math.Vec3 { x: 1.0, y: 0.25, z: 0.2 }
+        .Halcyon => math.Vec3 { x: 0.45, y: 0.6, z: 1.0 }
+        .Korrin => math.Vec3 { x: 0.8, y: 0.4, z: 0.85 }
+    }
+}
+
+/// How two factions stand at the beginning, -1..=1. Pairs that are not here are neutral.
+pub const RELATIONS: [(Faction, Faction, f64); 6] = [
+    (.Meridian, .FreeHaulers, 0.4),
+    (.Meridian, .Halcyon, 0.3),
+    (.Meridian, .Korrin, -0.15),
+    (.FreeHaulers, .Halcyon, 0.2),
+    (.FreeHaulers, .Korrin, 0.15),
+    (.Halcyon, .Korrin, -0.7),
+]

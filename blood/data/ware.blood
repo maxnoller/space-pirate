@@ -1,0 +1,64 @@
+namespace data
+
+/// What is traded. Saves hold the names and count on the order: never rename one, add only at the end.
+@derive(Copy, Eq, Ord, Hash, Show, std.EnumTag, core.Saved)
+pub enum Ware {
+    EnergyCells, Ore, Ice, Metals, Food, HullParts, Electronics, Silicates, Gas, Salvage, Wafers,
+    Polymers, Fuel, Medicine, WeaponParts, DriveCores, ShieldEmitters, Luxuries, Veil,
+}
+
+pub const WARES: [Ware; 19] = [
+    .EnergyCells, .Ore, .Ice, .Metals, .Food, .HullParts, .Electronics, .Silicates, .Gas, .Salvage, .Wafers,
+    .Polymers, .Fuel, .Medicine, .WeaponParts, .DriveCores, .ShieldEmitters, .Luxuries, .Veil,
+]
+
+priv struct WareInfo {
+    name: str
+    /// m³ per unit.
+    volume: f64
+    /// Credits per unit on full shelves, on average and on empty ones.
+    low: i64
+    average: i64
+    high: i64
+    tier: Tier
+    /// Lawful stations confiscate it.
+    illegal: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum Tier { Raw, Refined, Component, HighTech }
+
+/// In the order of the enum.
+priv const INFO: [WareInfo; 19] = [
+    WareInfo { name: "Energy Cells", volume: 1.0, low: 8, average: 14, high: 22, tier: .Raw },
+    WareInfo { name: "Ore", volume: 8.0, low: 32, average: 48, high: 66, tier: .Raw },
+    WareInfo { name: "Ice", volume: 6.0, low: 20, average: 30, high: 42, tier: .Raw },
+    WareInfo { name: "Refined Metals", volume: 10.0, low: 95, average: 140, high: 200, tier: .Refined },
+    WareInfo { name: "Food Rations", volume: 2.0, low: 22, average: 36, high: 55, tier: .Refined },
+    WareInfo { name: "Hull Parts", volume: 12.0, low: 210, average: 320, high: 460, tier: .Component },
+    WareInfo { name: "Electronics", volume: 5.0, low: 260, average: 410, high: 600, tier: .Component },
+    WareInfo { name: "Silicates", volume: 7.0, low: 28, average: 42, high: 60, tier: .Raw },
+    WareInfo { name: "Helion Gas", volume: 5.0, low: 18, average: 27, high: 38, tier: .Raw },
+    WareInfo { name: "Wreck Salvage", volume: 9.0, low: 60, average: 95, high: 140, tier: .Raw },
+    WareInfo { name: "Silicon Wafers", volume: 5.0, low: 105, average: 155, high: 220, tier: .Refined },
+    WareInfo { name: "Polymers", volume: 5.0, low: 48, average: 72, high: 104, tier: .Refined },
+    WareInfo { name: "Reactor Fuel", volume: 4.0, low: 38, average: 58, high: 86, tier: .Refined },
+    WareInfo { name: "Medical Supplies", volume: 3.0, low: 130, average: 200, high: 295, tier: .Component },
+    WareInfo { name: "Weapon Parts", volume: 8.0, low: 380, average: 570, high: 830, tier: .Component },
+    WareInfo { name: "Drive Cores", volume: 15.0, low: 650, average: 940, high: 1340, tier: .HighTech },
+    WareInfo { name: "Shield Emitters", volume: 10.0, low: 520, average: 760, high: 1090, tier: .HighTech },
+    WareInfo { name: "Luxury Goods", volume: 4.0, low: 210, average: 320, high: 470, tier: .HighTech },
+    WareInfo { name: "Veil", volume: 1.0, low: 260, average: 420, high: 680, tier: .Component, illegal: true },
+]
+
+pub fn Ware.name(w: Ware) -> str { INFO[w.tag()].name.clone() }
+pub fn Ware.volume(w: Ware) -> f64 { INFO[w.tag()].volume }
+pub fn Ware.low(w: Ware) -> i64 { INFO[w.tag()].low }
+pub fn Ware.average(w: Ware) -> i64 { INFO[w.tag()].average }
+pub fn Ware.high(w: Ware) -> i64 { INFO[w.tag()].high }
+pub fn Ware.tier(w: Ware) -> Tier { INFO[w.tag()].tier }
+pub fn Ware.is_legal(w: Ware) -> bool { !INFO[w.tag()].illegal }
+
+/// So many units of a ware.
+@derive(Copy, Eq, core.Saved)
+pub struct Amount { pub ware: Ware, pub units: i64 }

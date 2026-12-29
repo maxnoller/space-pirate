@@ -51,5 +51,23 @@ pub fn Reader.mat3(mut r: Reader) -> math.Mat3 {
     math.Mat3 { x_axis, y_axis, z_axis }
 }
 
+pub fn Reader.quat(mut r: Reader) -> math.Quat {
+    let v = r.vec3()
+    math.Quat { x: v.x, y: v.y, z: v.z, w: r.f32() }
+}
+
+/// The next `n` bytes.
+pub fn Reader.bytes(mut r: Reader, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(r.bytes[r.at..r.at + n])
+    r.at += n
+    out
+}
+
+pub fn Reader.text(mut r: Reader) -> str {
+    let n = r.count()
+    std.text.from_utf8_lossy(r.bytes(n))
+}
+
 /// Whether everything was read: a leftover means both sides disagree about the order.
 pub fn Reader.at_end(r: Reader) -> bool { r.at == r.bytes.len() }
