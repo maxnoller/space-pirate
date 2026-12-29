@@ -57,9 +57,13 @@ priv fn read_options(args: [str]) -> Options fails { std.Malformed, std.Overflow
 
 priv struct Scene {
     origin: math.DVec3
+    /// The numbers of the models.
     marlin: u64
+    cockpit: u64
     hub: u64
-    shapes: u64
+    /// What turns at the station.
+    wheels: Vec<(u64, engine.Object)>
+    shapes: [u64; 8]
     rocks: Vec<sector.Rock>
     /// Rocks of one shape, refilled every frame.
     group: Vec<engine.Object>
@@ -152,6 +156,7 @@ priv fn draw(mut r: engine.Renderer, mut s: Scene, o: Options, t: f32, w: u32, h
     }
     r.begin(camera, .Some(sector.planet()), t)
     r.draw(s.hub, .Solid, [engine.Object { position: s.origin.add(math.DVec3.from_f32(sector.STATION)) }])
+    for (wheel, place) in s.wheels { r.draw(wheel, .Solid, [place]) }
 
     s.group.clear()
     s.group.push(ship)
@@ -163,6 +168,7 @@ priv fn draw(mut r: engine.Renderer, mut s: Scene, o: Options, t: f32, w: u32, h
         s.group.push(engine.Object { position: s.origin.add(math.DVec3.from_f32(at)), rotation: math.Quat.from_axis_angle(math.Vec3.Z, std.f32.sin(t * 0.8 + f) * 0.5), params: [0.8, 0.0, 0.0, 0.0] })
     }
     r.draw(s.marlin, .Solid, s.group)
+    r.draw(s.cockpit, .Solid, [ship])
     for i in 0..s.group.len() {
         let one = s.group[i]
         ship_engines(mut r, one, if i == 0 { 1.0 } else { 0.7 }, i.to_f32() * 3.1)
@@ -187,7 +193,7 @@ priv fn summary(mut v: Vec<u64>) -> str {
     "${ms(v[v.len() / 2])} / ${ms(v[v.len() * 99 / 100])} / ${ms(v[v.len() - 1])}"
 }
 
-priv fn run(o: Options) needs { engine.sdl.Sdl, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { engine.GpuError, std.sys.IoError, image.Error } {
+priv fn run(o: Options) needs { engine.sdl.Sdl, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { engine.GpuError, std.sys.IoError, image.Error, shapes.Malformed } {
     let start = engine.now()
     if !engine.sdl.Sdl.init(engine.sdl.INIT_VIDEO) { fail engine.failure("start") }
     defer engine.sdl.Sdl.quit()
@@ -201,15 +207,22 @@ priv fn run(o: Options) needs { engine.sdl.Sdl, std.sys.Fs, std.sys.Stdio, std.t
         if !engine.sdl.Sdl.supports_present(gpu.device, window, o.mode) || !engine.sdl.Sdl.set_swapchain(gpu.device, window, 0, o.mode) { fail engine.failure("present mode") }
     }
     let opened = engine.now()
-    let names: [str; 4] = ["marlin.pack", "trade_hub.pack", "rocks.pack", "font.sdf"]
-    let (marlin, hub, rocks, font) = all {
+    let names: [str; 4] = ["marlin.pack", "models.pack", "rocks.pack", "font.sdf"]
+    let (marlin, models, rocks, font) = all {
         std.sys.Fs.read("${o.packs}/${names[0]}")?, std.sys.Fs.read("${o.packs}/${names[1]}")?, std.sys.Fs.read("${o.packs}/${names[2]}")?, std.sys.Fs.read("${o.packs}/${names[3]}")?
     }
     let read = engine.now()
     let r = engine.Renderer.new(gpu, o.shaders, font, engine.Quality {}, sector.environment(), sector.galaxy(), o.width, o.height)?
     let made = engine.now()
     let origin = math.DVec3.new(o.offset, o.offset * 0.25, -o.offset * 0.5)
-    let scene = Scene { origin, marlin: r.add_model(marlin, false)?, hub: r.add_model(hub, false)?, shapes: r.add_model(rocks, true)?, rocks: sector.make_belt(origin, 1500), group: [] }
+    for pack in [marlin, models, rocks] { r.add_pack(pack)? }
+    let library = shapes.Library.open(std.sys.Fs.read("${o.packs}/shapes.bin")?)?
+    let wheels: Vec<(u64, engine.Object)> = []
+    for wheel in library.stations[library.station(.TradeHub)].wheels {
+        let position = origin.add(math.DVec3.from_f32(sector.STATION.add(wheel.position)))
+        wheels.push((r.model("trade_hub/${wheel.name}"), engine.Object { position, rotation: wheel.rotation }))
+    }
+    let scene = Scene { origin, marlin: r.model("marlin"), cockpit: r.model("marlin/Cockpit"), hub: r.model("trade_hub"), wheels, shapes: sector.rock_models(mut r), rocks: sector.make_belt(origin, 1500), group: [] }
     let sent = engine.now()
     let _ = engine.sdl.Sdl.wait_idle(gpu.device)
     let ready = engine.now()

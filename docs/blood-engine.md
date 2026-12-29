@@ -50,8 +50,32 @@ textures (distance is therefore a second colour target that gets resolved).
 Without a window everything works the same: `Gpu.open(0, ...)`, `Window.none()`, `run_sound(line, false)`,
 then `Renderer.picture()`. In `game` that is `--demo SECONDS OUT.png`: a scripted flight, always the same.
 
-Not there yet: adaptive vsync (SDL's GPU interface has none), upscaling from a lower resolution, lights at the
-nozzles that shine on the ship, compressed sound files.
+Not there yet: adaptive vsync (SDL's GPU interface has none), upscaling from a lower resolution, compressed
+sound files.
+
+## Models, effects, sky
+
+- A pack holds many models, found by name: `r.model("marlin")` gives a number at once, before the pack is
+  loaded; drawing a model that is not there (yet) does nothing. Turning parts are models of their own in their
+  own frame: `mule/Turret_1`, `trade_hub/Spin_1`; so are `marlin/Cargo` and `marlin/Cockpit`.
+- Per frame, after `Renderer.begin`: `glow`, `streak`, `jet`, `dust`, `ray`, `portal`, `burn`, and `lamp`: at most
+  8 point lights, the first ones win. Colours are light and may be brighter than 1.
+- `set_sky(environment, turn)` gives a sector its sun and its view of the galaxy.
+- `Canvas.cover` is the screen's cover for jumps and new ships.
+
+## The game's picture
+
+| File in `game` | What |
+|---|---|
+| `main` | the loop; `Flight` holds the `Session`, passes hands in, and turns events into picture and sound |
+| `scene` | ships, stations, gates, drones, far ships |
+| `effects` | rounds, sparks, explosions, burns, muzzle flashes, control jets, dust, travel lines |
+| `noises` | which event makes which sound |
+| `hud`, `contacts`, `panels` | instruments; markers and docking guide; text at the edges |
+| `sky` | a sector's look |
+| `demo` | scripted scenes for pictures: `--scene range --demo 2 OUT.png` |
+
+The asteroids are still the fixed belt of the `sector` package, only in the first sector.
 
 ## Files
 

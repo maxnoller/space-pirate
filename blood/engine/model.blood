@@ -4,7 +4,8 @@ namespace engine
 pub const LODS: u64 = 4
 
 @derive(Copy) pub struct Material {
-    /// Uniform block of `mesh.frag`: base; emissive and clearcoat; metal, rough, normal scale, flags.
+    /// Uniform block of `mesh.frag`: base; emissive and clearcoat; metal, rough, normal scale, 1 for the glow
+    /// of an engine.
     pub block: [f32; 12]
     pub blended: bool
     pub two_sided: bool
@@ -16,19 +17,13 @@ pub const LODS: u64 = 4
     pub first: [u32; 4]
     pub count: [u32; 4]
     pub material: u64
-    pub name: u32
-}
-
-@derive(Copy) pub struct Marker {
-    pub name: u32
-    pub position: math.Vec3
-    pub rotation: math.Quat
 }
 
 pub struct Model {
+    /// The hash of its name.
+    pub name: u32
     pub materials: Vec<Material>
     pub parts: Vec<Part>
-    pub markers: Vec<Marker>
     pub textures: Vec<u64>
     /// Sphere around the origin that holds everything.
     pub radius: f32
@@ -58,12 +53,6 @@ pub fn name_hash(name: str) -> u32 {
     let hash: u32 = 2166136261
     for i in 0..name.len() { hash = (hash ^ name.byte(i).to_u32()).wrapping_mul(16777619) }
     hash
-}
-
-pub fn Model.marker(m: Model, name: str) -> Option<Marker> {
-    let want = name_hash(name)
-    for x in m.markers { if x.name == want { return .Some(x) } }
-    .None
 }
 
 pub struct Words { pub at: u64 }
@@ -100,7 +89,7 @@ priv fn level_size(format: u32, w: u32, h: u32) -> u32 {
 /// Sets space aside for a pack.
 pub fn Geometry.reserve(mut geo: Geometry, pack: [u8]) -> Place fails { GpuError } {
     let w = Words { at: 0 }
-    if pack.len() < 36 || w.next(pack) != 0x314B5053 { fail GpuError { what: "not a model pack" } }
+    if pack.len() < 36 || w.next(pack) != 0x324B5053 { fail GpuError { what: "not a model pack" } }
     let vertex_count = w.next(pack)
     let index_count = w.next(pack)
     if (geo.vertex_count + vertex_count) * 32 > VERTEX_SPACE || (geo.index_count + index_count) * 4 > INDEX_SPACE { fail GpuError { what: "geometry buffers are full" } }
@@ -147,16 +136,16 @@ priv fn send(g: Gpu, pack: [u8], pieces: [Piece]) needs { sdl.Sdl } fails { GpuE
     }
 }
 
-/// Creates the textures of a pack and copies it to the card. Runs on any thread.
+/// Creates the textures of a pack and copies it to the card. Runs on any thread. The first model owns the textures.
 /// `blank`: the textures a material without its own gets (white, white, flat normal, white).
-pub fn upload_model(g: Gpu, vertices: u64, indices: u64, place: Place, pack: [u8], blank: [u64; 4]) -> Model needs { sdl.Sdl } fails { GpuError } {
+pub fn upload_model(g: Gpu, vertices: u64, indices: u64, place: Place, pack: [u8], blank: [u64; 4]) -> Vec<Model> needs { sdl.Sdl } fails { GpuError } {
     let w = Words { at: 4 }
     let vertex_count = w.next(pack)
     let index_count = w.next(pack)
     let texture_count = w.next(pack)
     let material_count = w.next(pack)
     let part_count = w.next(pack)
-    let marker_count = w.next(pack)
+    let model_count = w.next(pack)
     let vertex_at = w.next(pack)
     let index_at = w.next(pack)
 
@@ -203,48 +192,50 @@ pub fn upload_model(g: Gpu, vertices: u64, indices: u64, place: Place, pack: [u8
         let ids = four(mut w, pack)
         let maps = blank
         for i in 0..4 { if ids[i] < texture_count { maps[i] = textures[ids[i].to_u64()] } }
+        if flags & 4 != 0 { block[11] = 1.0 }
         materials.push(Material { block, blended: flags & 1 != 0, two_sided: flags & 2 != 0, textures: maps })
     }
     let parts: Vec<Part> = []
-    let model_error: [f32; 4] = [0.0; 4]
-    let triangles: [u32; 4] = [0; 4]
-    let radius: f32 = 0.0
+    let errors: Vec<[f32; 4]> = []
+    let reaches: Vec<f32> = []
     for _ in 0u32..part_count {
         let first = four(mut w, pack)
         let count = four(mut w, pack)
+        let error: [f32; 4] = [0.0; 4]
         for i in 0..4 {
             first[i] = first[i] + place.indices
-            triangles[i] = triangles[i] + count[i] / 3
-            model_error[i] = std.f32.max(model_error[i], w.float(pack))
+            error[i] = w.float(pack)
         }
-        let material = w.next(pack).to_u64()
+        parts.push(Part { first, count, material: w.next(pack).to_u64() })
+        errors.push(error)
         let center = w.floats3(pack)
-        let part_radius = w.float(pack)
-        radius = std.f32.max(radius, center.length() + part_radius)
-        parts.push(Part { first, count, material, name: w.next(pack) })
+        reaches.push(center.length() + w.float(pack))
     }
-    let markers: Vec<Marker> = []
-    for _ in 0u32..marker_count {
-        let name = w.next(pack)
-        let position = w.floats3(pack)
-        let r = w.floats3(pack)
-        markers.push(Marker { name, position, rotation: math.Quat.from_xyzw(r.x, r.y, r.z, w.float(pack)) })
+    let models: Vec<Model> = []
+    for _ in 0u32..model_count {
+        let m = Model { base: place.vertices.to_i32(), ..Model.empty() }
+        m.name = w.next(pack)
+        let first = w.next(pack).to_u64()
+        for k in first..first + w.next(pack).to_u64() {
+            // Only the materials it needs.
+            let material = parts[k].material
+            let own = m.materials.len()
+            m.materials.push(materials[material])
+            m.parts.push(Part { material: own, ..parts[k] })
+            m.radius = std.f32.max(m.radius, reaches[k])
+            for i in 0..4 {
+                m.error[i] = std.f32.max(m.error[i], errors[k][i])
+                m.triangles[i] = m.triangles[i] + parts[k].count[i] / 3
+            }
+        }
+        if models.len() == 0 { m.textures = textures.clone() }
+        models.push(move m)
     }
     send(g, pack, pieces)?
-    Model { materials: move materials, parts: move parts, markers: move markers, textures: move textures, radius, error: model_error, triangles, base: place.vertices.to_i32() }
+    models
 }
 
 /// A model that is not there yet: nothing is drawn for it.
 pub fn Model.empty() -> Model {
-    Model { materials: [], parts: [], markers: [], textures: [], radius: 0.0, error: [0.0; 4], triangles: [0; 4], base: 0 }
-}
-
-/// The parts of a pack that holds separate shapes, each as a model of its own. The first one owns the textures.
-pub fn Model.split(move m: Model) -> Vec<Model> {
-    let out: Vec<Model> = []
-    for part in m.parts {
-        let triangles: [u32; 4] = [part.count[0] / 3, part.count[1] / 3, part.count[2] / 3, part.count[3] / 3]
-        out.push(Model { materials: m.materials.clone(), parts: [part], markers: [], textures: if out.len() == 0 { m.textures.clone() } else { [] }, radius: m.radius, error: m.error, triangles, base: m.base })
-    }
-    out
+    Model { name: 0, materials: [], parts: [], textures: [], radius: 0.0, error: [0.0; 4], triangles: [0; 4], base: 0 }
 }

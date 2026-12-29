@@ -8,7 +8,7 @@ layout(location = 1) out float out_depth;
 void main() {
 	vec2 q = uv * 2.0 - 1.0;
 	vec3 dir = normalize(cam_z.xyz + cam_x.xyz * q.x - cam_y.xyz * q.y);
-	vec3 col = textureLod(nebula_map, equirect(dir), 0.0).rgb;
+	vec3 col = textureLod(nebula_map, equirect(to_sky(dir)), 0.0).rgb;
 	float ang = acos(clamp(dot(dir, sun_dir.xyz), -1.0, 1.0));
 	float rad = radians(0.9);
 	col += sun_color.rgb * ((1.0 - smoothstep(rad * 0.8, rad, ang)) * 60.0 + exp(-ang * 14.0) * 0.7 + exp(-ang * 4.5) * 0.05);

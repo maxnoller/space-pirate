@@ -71,6 +71,11 @@ pub fn Canvas.frame(mut c: Canvas, x: f32, y: f32, w: f32, h: f32, width: f32, c
     c.box(x + w - width, y + width, width, h - width * 2.0, color, 0.0)
 }
 
+/// Covers the picture, 0 to 1: with lights that rush out of the middle (`tunnel` 1) or dark (0).
+pub fn Canvas.cover(mut c: Canvas, w: f32, h: f32, cover: f32, tunnel: f32, time: f32) {
+    put(mut c, [0.0, 0.0, w, h], [0.0; 4], Color { r: 0.0, g: 0.0, b: 0.0 }, [5.0, cover, tunnel, time])
+}
+
 pub fn Font.width(f: Font, text: str, size: f32) -> f32 {
     let sum: f32 = 0.0
     for ch in text.chars() {

@@ -4,14 +4,16 @@ namespace bake
 
 pub enum GlbError { Unsupported { what: str } }
 
-pub struct GlbOptions {
-    /// Join all meshes with the same material (stations). Otherwise every mesh keeps its own parts.
-    pub merge: bool = false
+/// Several files in one pack. Those that share a texture file share the texture.
+pub struct Builder {
+    pub pack: Pack = Pack {}
+    textures: Map<str, u32> = Map.new()
 }
 
 priv struct Accessor { at: u64, count: u64, kind: u64 }
 
-priv struct Group { material: u64, name: str, indices: Vec<u32> }
+/// The triangles of one model with one material.
+priv struct Group { model: str, material: u32, indices: Vec<u32> }
 
 priv fn u32_at(b: [u8], at: u64) -> u32 {
     b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
@@ -56,53 +58,64 @@ priv fn local_matrix(node: std.json.Cursor) -> math.Mat4 fails { std.json.Bad } 
         math.Vec3.new(s[0], s[1], s[2]), math.Quat.from_xyzw(r[0], r[1], r[2], r[3]), math.Vec3.new(t[0], t[1], t[2]))
 }
 
-/// The texture an image index stands for, compressed once per use.
-priv fn texture_of(
-    mut p: Pack, mut done: Map<u64, u32>, json: std.json.Cursor, bytes: [u8], binary: u64, folder: str, slot: Option<std.json.Cursor>, use_: TextureUse,
-) -> u32 needs { std.sys.Fs } fails { std.json.Bad, image.Error, std.sys.IoError } {
+/// The texture an image index stands for. `folder` and `file`: of the model.
+priv fn texture_of(mut b: Builder, json: std.json.Cursor, bytes: [u8], binary: u64, folder: str, file: str, slot: Option<std.json.Cursor>, use_: TextureUse)
+    -> u32 needs { std.sys.Fs } fails { std.json.Bad, image.Error, std.sys.IoError } {
     let .Some(info) = slot else { return NONE }
     let source = json.field("textures")?.index(info.field("index")?.as_u64()?)?.field("source")?.as_u64()?
-    if done.lookup(source) is .Some(id) { return id }
     let img = json.field("images")?.index(source)?
-    let decoded = if img.opt_u64("bufferView")? is .Some(view_index) {
+    let inside = img.opt_u64("bufferView")?
+    let uri = img.str_or("uri", "")?
+    // The shared files have names of their own, wherever the path to them starts.
+    let key = if inside is .Some(_) { "$file $source" } else { std.path.file_name(uri) ?? uri }
+    if b.textures.lookup(key) is .Some(id) { return id }
+    let decoded = if inside is .Some(view_index) {
         let v = json.field("bufferViews")?.index(view_index)?
         let at = binary + v.u64_or("byteOffset", 0)?
         image.decode(bytes[at..at + v.field("byteLength")?.as_u64()?], image.Caps.default())?
     } else {
-        let file = std.sys.Fs.read(std.path.join(folder, img.field("uri")?.as_str()?))?
-        image.decode(file, image.Caps.default())?
+        image.decode(std.sys.Fs.read(std.path.join(folder, uri))?, image.Caps.default())?
     }
-    let id = p.textures.len().to_u32()
-    p.textures.push(compress(decoded, use_))
-    done.insert(source, id)
+    let id = b.pack.textures.len().to_u32()
+    b.pack.textures.push(compress(decoded, use_))
+    b.textures.insert(key, id)
     id
 }
 
-priv fn read_materials(mut p: Pack, json: std.json.Cursor, bytes: [u8], binary: u64, folder: str) needs { std.sys.Fs } fails { std.json.Bad, image.Error, std.sys.IoError } {
-    let done: Map<u64, u32> = Map.new()
+priv fn read_materials(mut b: Builder, json: std.json.Cursor, bytes: [u8], binary: u64, folder: str, file: str) needs { std.sys.Fs } fails { std.json.Bad, image.Error, std.sys.IoError } {
     let empty = std.json.Cursor.new("{}")
     for m in elements(json, "materials")? {
         let out = Material {}
-        if m.str_or("name", "")? == "Collision" { p.materials.push(out); continue }
+        let name = m.str_or("name", "")?
+        if name == "Collision" { b.pack.materials.push(out); continue }
         let pbr = m.opt_field("pbrMetallicRoughness")? ?? empty
         let ext = m.opt_field("extensions")? ?? empty
         let strength = (ext.opt_field("KHR_materials_emissive_strength")? ?? empty).f64_or("emissiveStrength", 1.0)?.to_f32()
         let base = floats(pbr, "baseColorFactor", [1.0, 1.0, 1.0, 1.0])?
         out.base = [base[0], base[1], base[2], base[3]]
+        if m.bool_or("doubleSided", false)? { out.flags = out.flags | 2 }
+        if m.str_or("alphaMode", "OPAQUE")? == "BLEND" {
+            // Clear glass: sunlight makes it shine instead of milky.
+            out.base = [base[0] * 0.3, base[1] * 0.3, base[2] * 0.3, base[3]]
+            out.metallic = 0.0
+            out.roughness = 0.05
+            out.flags = out.flags | 1
+            b.pack.materials.push(out)
+            continue
+        }
         let emissive = floats(m, "emissiveFactor", [0.0, 0.0, 0.0])?
         out.emissive = [emissive[0] * strength, emissive[1] * strength, emissive[2] * strength]
         out.metallic = pbr.f64_or("metallicFactor", 1.0)?.to_f32()
         out.roughness = pbr.f64_or("roughnessFactor", 1.0)?.to_f32()
         out.clearcoat = (ext.opt_field("KHR_materials_clearcoat")? ?? empty).f64_or("clearcoatFactor", 0.0)?.to_f32()
-        if m.str_or("alphaMode", "OPAQUE")? == "BLEND" { out.flags = out.flags | 1 }
-        if m.bool_or("doubleSided", false)? { out.flags = out.flags | 2 }
+        if name.starts_with("Engine_Glow") { out.flags = out.flags | 4 }
         out.textures = [
-            texture_of(mut p, mut done, json, bytes, binary, folder, pbr.opt_field("baseColorTexture")?, .Color)?,
-            texture_of(mut p, mut done, json, bytes, binary, folder, pbr.opt_field("metallicRoughnessTexture")?, .Data)?,
-            texture_of(mut p, mut done, json, bytes, binary, folder, m.opt_field("normalTexture")?, .Normal)?,
-            texture_of(mut p, mut done, json, bytes, binary, folder, m.opt_field("emissiveTexture")?, .Color)?,
+            texture_of(mut b, json, bytes, binary, folder, file, pbr.opt_field("baseColorTexture")?, .Color)?,
+            texture_of(mut b, json, bytes, binary, folder, file, pbr.opt_field("metallicRoughnessTexture")?, .Data)?,
+            texture_of(mut b, json, bytes, binary, folder, file, m.opt_field("normalTexture")?, .Normal)?,
+            texture_of(mut b, json, bytes, binary, folder, file, m.opt_field("emissiveTexture")?, .Color)?,
         ]
-        p.materials.push(out)
+        b.pack.materials.push(out)
     }
 }
 
@@ -185,44 +198,58 @@ priv fn read_primitive(mut p: Pack, json: std.json.Cursor, bytes: [u8], binary: 
     [base + i for i in local]
 }
 
-pub fn read_glb(path: str, options: GlbOptions) -> Pack needs { std.sys.Fs } fails { std.json.Bad, std.Malformed, image.Error, std.sys.IoError, GlbError } {
+/// Nodes that the game moves, shows or hides on their own. They become models named `file/node`; those that
+/// move have their geometry in their own frame.
+priv fn moves(node: str) -> bool { node.starts_with("Turret_") || node.starts_with("Barrel_") || node.starts_with("Spin_") }
+
+/// Adds the models of a file: `name` is everything that does not move, joined by material; `name/Cargo` what is
+/// only there while something is in the hold; `name/Cockpit` what only the pilot sees; and the moving nodes.
+pub fn Builder.add(mut b: Builder, path: str, name: str) needs { std.sys.Fs } fails { std.json.Bad, image.Error, std.sys.IoError, GlbError } {
     let bytes = std.sys.Fs.read(path)?
     let json_size = u32_at(bytes, 12).to_u64()
     let json = std.json.Cursor.new(bytes[20..20 + json_size])
     let binary = 20 + json_size + 8
-    let p = Pack {}
-    read_materials(mut p, json, bytes, binary, std.path.parent(path) catch { std.NotFound { .. } => "." })?
+    let first_material = b.pack.materials.len().to_u32()
+    read_materials(mut b, json, bytes, binary, std.path.parent(path) catch { std.NotFound { .. } => "." }, name)?
 
     let nodes = elements(json, "nodes")?
+    let names: Vec<str> = []
     let parents: Vec<u64> = Vec.filled(nodes.len(), std.u64.MAX)
     for i in 0..nodes.len() {
+        names.push(nodes[i].str_or("name", "")?)
         for child in elements(nodes[i], "children")? { parents[child.as_u64()?] = i }
     }
     let groups: Vec<Group> = []
     for i in 0..nodes.len() {
-        let world = local_matrix(nodes[i])?
-        let up = parents[i]
-        while up != std.u64.MAX {
-            world = local_matrix(nodes[up])?.mul(world)
-            up = parents[up]
+        let .Some(mesh) = nodes[i].opt_u64("mesh")? else { continue }
+        if names[i].starts_with("Col_") { continue }
+        let world = math.Mat4.IDENTITY
+        let model = name.clone()
+        let at = i
+        while at != std.u64.MAX {
+            if moves(names[at]) { model = "$name/${names[at]}"; break }
+            if names[at] == "Cockpit" { model = "$name/Cockpit" }
+            if names[at].starts_with("Cargo_") { model = "$name/Cargo" }
+            world = local_matrix(nodes[at])?.mul(world)
+            at = parents[at]
         }
-        let name = nodes[i].str_or("name", "")?
-        let .Some(mesh) = nodes[i].opt_u64("mesh")? else {
-            p.markers.push(Marker { name: name_hash(name), position: world.transform_point3(math.Vec3.ZERO), rotation: math.DQuat.from_mat3(math.DMat3.from_mat4(math.DMat4.from_f32(world))).to_f32() })
-            continue
-        }
-        if name.starts_with("Col_") { continue }
         for prim in elements(json.field("meshes")?.index(mesh)?, "primitives")? {
-            let material = prim.u64_or("material", 0)?
-            let indices = read_primitive(mut p, json, bytes, binary, prim, world)?
-            let found = groups.find_index { g => g.material == material && (options.merge || g.name == name) }
-            if found is .Some(g) {
+            let material = first_material + prim.u64_or("material", 0)?.to_u32()
+            let indices = read_primitive(mut b.pack, json, bytes, binary, prim, world)?
+            if groups.find_index({ g => g.material == material && g.model == model }) is .Some(g) {
                 groups[g].indices.append_copy(indices)
             } else {
-                groups.push(Group { material, name: if options.merge { "" } else { name.clone() }, indices: move indices })
+                groups.push(Group { model: model.clone(), material, indices: move indices })
             }
         }
     }
-    for g in groups { p.push_part(g.indices, g.material.to_u32(), g.name) }
-    p
+    // The parts of a model must be neighbours.
+    let done: Vec<str> = []
+    for g in groups {
+        if done.any({ x => x == g.model }) { continue }
+        let first = b.pack.parts.len().to_u32()
+        for other in groups { if other.model == g.model { b.pack.push_part(other.indices, other.material) } }
+        b.pack.models.push(Model { name: name_hash(g.model), first, count: b.pack.parts.len().to_u32() - first })
+        done.push(g.model.clone())
+    }
 }

@@ -1,10 +1,10 @@
 /// The pack format. Everything is little endian; `engine.pack` reads it.
 ///
-/// Words: magic, vertices, indices, textures, materials, parts, markers, vertex offset, index offset;
+/// Words: magic, vertices, indices, textures, materials, parts, models, vertex offset, index offset;
 /// then the tables, then the data blocks at the offsets the tables name.
 namespace bake
 
-pub const MAGIC: u32 = 0x314B5053
+pub const MAGIC: u32 = 0x324B5053
 pub const LODS: u64 = 4
 pub const NONE: u32 = 0xFFFFFFFF
 
@@ -24,7 +24,7 @@ pub struct Texture {
     pub roughness: f32 = 1.0
     pub clearcoat: f32 = 0.0
     pub normal_scale: f32 = 1.0
-    /// 1 = blended, 2 = double sided.
+    /// 1 = glass, 2 = double sided, 4 = shines as bright as the engine burns.
     pub flags: u32 = 0
     /// base colour, occlusion/roughness/metal, normal, emissive
     pub textures: [u32; 4] = [NONE, NONE, NONE, NONE]
@@ -38,13 +38,13 @@ pub struct Texture {
     pub material: u32
     pub center: [f32; 3]
     pub radius: f32
-    pub name: u32
 }
 
-@derive(Copy) pub struct Marker {
+/// Some neighbouring parts that are drawn together.
+@derive(Copy) pub struct Model {
     pub name: u32
-    pub position: math.Vec3
-    pub rotation: math.Quat
+    pub first: u32
+    pub count: u32
 }
 
 pub struct Pack {
@@ -54,7 +54,7 @@ pub struct Pack {
     pub textures: Vec<Texture> = []
     pub materials: Vec<Material> = []
     pub parts: Vec<Part> = []
-    pub markers: Vec<Marker> = []
+    pub models: Vec<Model> = []
 }
 
 /// FNV-1a, the names' form in a pack.
@@ -102,7 +102,7 @@ pub fn Pack.position(p: Pack, vertex: u32) -> math.Vec3 {
 }
 
 pub fn Pack.to_bytes(p: Pack) -> Vec<u8> {
-    let tables = 9 + p.textures.len() * 6 + p.materials.len() * 16 + p.parts.len() * 18 + p.markers.len() * 8
+    let tables = 9 + p.textures.len() * 6 + p.materials.len() * 16 + p.parts.len() * 17 + p.models.len() * 3
     let vertex_at = (tables * 4 + 15) / 16 * 16
     let index_at = (vertex_at + p.vertices.len() * 4 + 15) / 16 * 16
     let texture_at = (index_at + p.indices.len() * 4 + 15) / 16 * 16
@@ -113,7 +113,7 @@ pub fn Pack.to_bytes(p: Pack) -> Vec<u8> {
     out.push_u32_le(p.textures.len().to_u32())
     out.push_u32_le(p.materials.len().to_u32())
     out.push_u32_le(p.parts.len().to_u32())
-    out.push_u32_le(p.markers.len().to_u32())
+    out.push_u32_le(p.models.len().to_u32())
     out.push_u32_le(vertex_at.to_u32())
     out.push_u32_le(index_at.to_u32())
     for t in p.textures {
@@ -142,11 +142,9 @@ pub fn Pack.to_bytes(p: Pack) -> Vec<u8> {
         out.push_u32_le(part.material)
         for x in part.center { put_f32(mut out, x) }
         put_f32(mut out, part.radius)
-        out.push_u32_le(part.name)
     }
-    for m in p.markers {
-        out.push_u32_le(m.name)
-        for x in [m.position.x, m.position.y, m.position.z, m.rotation.x, m.rotation.y, m.rotation.z, m.rotation.w] { put_f32(mut out, x) }
+    for m in p.models {
+        for x in [m.name, m.first, m.count] { out.push_u32_le(x) }
     }
     align(mut out)
     for word in p.vertices { out.push_u32_le(word) }
