@@ -1,0 +1,207 @@
+/// Main menu, new game and credits.
+namespace ui
+
+@derive(Copy, Eq, Show, std.EnumTag) pub enum Start { Pilot, Hauler, Frontier }
+
+struct StartPlan { label: str, share: f64, fleet: str, text: str }
+
+priv const STARTS: [StartPlan; 3] = [
+    StartPlan { label: "Free pilot", share: 1.0, fleet: "Marlin fighter", text: "One fighter, no obligations. You begin near Lantern Station in the best guarded sector." },
+    StartPlan { label: "Small hauler", share: 0.4, fleet: "Marlin fighter, Mule freighter", text: "A Mule freighter already trades for you, but most of your money went into buying it." },
+    StartPlan { label: "Lawless edge", share: 2.0, fleet: "Marlin fighter", text: "You begin by the gate of a sector that nobody polices, with twice the money and hostile neighbours." },
+]
+priv const START_OF: [Start; 3] = [.Pilot, .Hauler, .Frontier]
+
+struct Level { credits: f64, text: str }
+
+/// In the order of the setting `Difficulty` and of `sim.Difficulty`.
+priv const LEVELS: [Level; 3] = [
+    Level { credits: 60_000.0, text: "Plenty of money to begin with. Good for finding your way around." },
+    Level { credits: 25_000.0, text: "Enough for a first load of cargo and a few mistakes." },
+    Level { credits: 6_000.0, text: "Almost broke. The first trades have to work." },
+]
+priv const LEVEL_OF: [sim.Difficulty; 3] = [.Easy, .Normal, .Hard]
+
+pub fn starting_credits(level: u64, start: Start) -> i64 { std.f64.round(LEVELS[level].credits * STARTS[start.tag()].share / 1000.0).to_i64() * 1000 }
+
+/// What a new game begins with.
+pub struct Begin {
+    pub seed: i64 = 1
+    pub credits: i64 = 25_000
+    pub difficulty: sim.Difficulty = .Normal
+    pub start: Start = .Pilot
+    pub pilot: str = ""
+}
+
+/// The galaxy of the first moment.
+pub fn Begin.galaxy(b: Begin) -> sim.Galaxy {
+    let g = sim.Galaxy.new(sim.NewGame { seed: b.seed, credits: b.credits, difficulty: b.difficulty })
+    let .Some(slot) = g.player_slot() else { return g }
+    // The simulation has no function for the player's own name.
+    match b.start {
+        .Pilot => {}
+        .Hauler => {
+            // Whoever flies the freighter wants a fee first. It is part of what was spent, not of what is left.
+            let fee: i64 = 0
+            let wage = std.i64.MAX
+            for r in g.recruits { if r.wage < wage { wage = r.wage; fee = r.fee } }
+            g = sim.Galaxy.new(sim.NewGame { seed: b.seed, credits: b.credits + fee, difficulty: b.difficulty })
+            let place = sim.Place { sector: g.ships[slot].sector, position: g.ships[slot].position.add(math.Vec3.new(300.0, 40.0, 500.0)) }
+            let mule = g.add_ship(.Mule, place, .Player, "First Haul")
+            // Without a pilot to hire the freighter waits for one.
+            let hired = true
+            g.hire_pilot(mule, .None) catch { sim.Refused { .. } => { hired = false } }
+            if hired { g.set_orders(mule, [.AutoTrade(sim.Route { max_jumps: 2 })]) catch { sim.Refused { .. } => { hired = false } } }
+        }
+        .Frontier => {
+            let wildest: u64 = 0
+            for i in 0..g.sectors.len() { if g.sectors[i].security < g.sectors[wildest].security { wildest = i } }
+            g.move_to_sector(slot, wildest)
+            if g.sectors[wildest].gates.len() > 0 {
+                let gate = g.sectors[wildest].gates[0].position
+                let at = gate.sub(core.normalized(gate).scale(600.0))
+                g.report_motion(g.ships[slot].id, at, math.Vec3.ZERO, g.ships[slot].rotation)
+            }
+        }
+    }
+    g.ships[slot].pilot = b.pilot.clone()
+    g
+}
+
+/// Any text works as a seed; numbers mean themselves.
+pub fn seed_from(text: str) -> i64 {
+    let clean = text.trim()
+    let n = std.num.parse_i64(clean) ?? std.i64.MIN
+    if n != std.i64.MIN { n } else { (id(clean) % 1_000_000).to_i64() }
+}
+
+/// The choices of the page for a new game.
+struct Draft { start: u64 = 0, difficulty: u64 = 1, pilot: str = "", seed: str = "" }
+
+priv fn random_seed() -> str needs { std.sys.Clock } { "${std.time.wall_ns() / 1000 % 1_000_000}" }
+
+// --- Main menu ------------------------------------------------------------------------------------------------
+
+fn Menus.main_page(mut m: Menus) needs { std.sys.Clock } {
+    let s = m.u.screen
+    m.u.on_picture = true
+    let _ = m.u.text(96.0, 72.0 + 46.0, 74.0, TEXT, "Space Pirate")
+    let newest = m.saves.list.len() > 0
+    let tall = ENTRY * (if newest { 6.0 } else { 4.0 }) + (if newest { 24.0 } else { 0.0 })
+    let list = std.mem.replace(mut m.needle, NeedleList {})
+    list.begin(Rect.new(96.0, std.f32.max((s.h - tall) * 0.52, 190.0), 420.0, tall))
+    let begin = false
+    if newest {
+        let e = m.saves.list[0]
+        let note = "${e.facts.sector}, ${ago((std.time.wall_ns() / 1_000_000_000 - e.saved).to_f64())}"
+        if list.entry(mut m.u, "Continue", note, true) { m.wishes.push(.Load(m.saves.list[0].slot.clone())) }
+    }
+    if list.entry(mut m.u, "New game", "", true) { begin = true }
+    if newest { if list.entry(mut m.u, "Load", "", true) { m.push(.Load); return } }
+    if list.entry(mut m.u, "Settings", "", true) { m.push(.Settings); return }
+    if list.entry(mut m.u, "Credits", "", true) { m.push(.Credits); return }
+    if list.entry(mut m.u, "Quit", "", true) { m.wishes.push(.Quit) }
+    list.end(mut m.u)
+    m.needle = list
+    m.u.label(Rect.new(96.0, s.h - 48.0 - 22.0, 300.0, 22.0), "Prototype", SMALL, TEXT_DIM, .Left)
+    if begin {
+        m.draft.seed = random_seed()
+        m.push(.NewGame)
+    }
+}
+
+// --- New game -------------------------------------------------------------------------------------------------
+
+fn Menus.new_game_page(mut m: Menus) needs { std.sys.Clock } {
+    let sheet = m.sheet("New game")
+    let body = sheet.body
+    m.u.label(body.cut_top(22.0, 8.0), "Where you begin", SMALL, TEXT_DIM, .Left)
+    let cards = body.cut_top(236.0, 30.0)
+    for i in 0u64..3 {
+        if i == m.draft.start { m.u.start_here() }
+        if m.start_card(cards.column(i, 3, 14.0), i) { m.draft.start = i }
+    }
+    m.u.label(body.cut_top(22.0, 6.0), "Difficulty", SMALL, TEXT_DIM, .Left)
+    let row = body.cut_top(BUTTON, 30.0)
+    let level = m.draft.difficulty
+    let _ = m.u.stepper(id("difficulty"), row.cut_left(340.0, 24.0), difficulty_name(LEVEL_OF[level]), mut level, 3, "Difficulty", true)
+    m.draft.difficulty = level
+    m.u.label(row, LEVELS[level].text, BODY, TEXT_DIM, .Left)
+
+    let left = body.column(0, 2, 32.0)
+    let right = body.column(1, 2, 32.0)
+    m.u.label(left.cut_top(22.0, 6.0), "Pilot name", SMALL, TEXT_DIM, .Left)
+    m.u.label(right.cut_top(22.0, 6.0), "Galaxy seed", SMALL, TEXT_DIM, .Left)
+    let pilot = std.mem.take(mut m.draft.pilot)
+    let named = m.u.field(id("pilot name"), left.cut_top(BUTTON, 0.0), mut pilot, "Optional", 28, true)
+    m.draft.pilot = move pilot
+    let line = right.cut_top(BUTTON, 0.0)
+    let another = line.cut_right(m.u.button_width("Another", 110.0), 12.0)
+    let seed = std.mem.take(mut m.draft.seed)
+    let seeded = m.u.field(id("galaxy seed"), line, mut seed, "Any number or word", 24, true)
+    m.draft.seed = move seed
+    if m.u.button(another, "Another", .Normal) { m.draft.seed = random_seed() }
+    m.u.explain(id("Another"), another, m.u.is_over(another), "The same seed always creates the same galaxy. Words work too.")
+
+    let foot = sheet.foot
+    let go = m.u.button_as(id("Start"), foot.cut_right(150.0, 12.0), "Start", .Primary, true, .Confirm)
+    m.footer(sheet.foot, "")
+    if go || named.entered || seeded.entered {
+        let start = START_OF[m.draft.start]
+        m.wishes.push(.Start(Begin {
+            seed: seed_from(if m.draft.seed.trim() == "" { random_seed() } else { m.draft.seed.clone() }), credits: starting_credits(level, start),
+            difficulty: LEVEL_OF[level], start, pilot: m.draft.pilot.trim()
+        }))
+    }
+}
+
+/// One of the beginnings, as a card. True if it was chosen.
+priv fn Menus.start_card(mut m: Menus, box: Rect, i: u64) -> bool {
+    let one = nth(id("start"), i)
+    let t = m.u.touch(one, box, true)
+    m.u.note(.Button, STARTS[i].label, box, one, true, false)
+    let current = m.draft.start == i
+    m.u.panel(box, if current { faded(ACCENT, 0.13) } else if t.over { FILL_HOVER } else { FILL }, if current { faded(ACCENT, 0.7) } else if t.over { LINE_STRONG } else { LINE })
+    if current { m.u.fill(Rect { h: 3.0, ..box }, NEEDLE, 0.0) }
+    let rest = box.inset(20.0, 18.0)
+    m.u.label(rest.cut_top(30.0, 10.0), STARTS[i].label, HEADING, TEXT, .Left)
+    m.u.label(rest.cut_bottom(26.0, 4.0), credits(starting_credits(m.draft.difficulty, START_OF[i])), BODY, ACCENT, .Left)
+    m.u.label(rest.cut_bottom(24.0, 4.0), STARTS[i].fleet, SMALL, TEXT_DIM, .Left)
+    let _ = m.u.paragraph(rest.x, rest.y, rest.w, STARTS[i].text, 16.0, TEXT_DIM)
+    m.u.focus_ring(t, box)
+    if t.clicked { m.u.play(.Click) }
+    t.clicked
+}
+
+// --- Credits --------------------------------------------------------------------------------------------------
+
+/// What the program is made of, with its licence.
+priv const PARTS: [(str, str); 4] = [
+    ("Blood", "MIT License, (c) 2026 Anomaly"),
+    ("SDL 3", "zlib License, (c) 1997-2026 Sam Lantinga"),
+    ("Open Sans", "SIL Open Font License 1.1, (c) 2020 The Open Sans Project Authors"),
+    ("Blender, NumPy, SciPy", "Built the models and calculated the sounds; no part of the program"),
+]
+
+fn Menus.credits_page(mut m: Menus) {
+    let sheet = m.sheet("Credits")
+    let a = m.u.begin_scroll(id("credits"), sheet.body)
+    let c = Rect { w: std.f32.min(a.body.w, 980.0), ..a.body }
+    let y = c.y
+    m.u.label(Rect.new(c.x, y, c.w, 34.0), "Space Pirate", HEADING, TEXT, .Left)
+    y += 40.0
+    y += m.u.paragraph(c.x, y, c.w, "Ships, stations, planets, sounds and music in this game are made by code. There are no recordings, no photographs and no purchased models.", BODY, TEXT_DIM) + 22.0
+    m.u.rule(c.x, y, c.w, LINE)
+    y += 16.0
+    m.u.label(Rect.new(c.x, y, c.w, 34.0), "Made with", HEADING, TEXT, .Left)
+    y += 42.0
+    for (name, licence) in PARTS {
+        m.u.label(Rect.new(c.x, y, 240.0, 28.0), name, BODY, TEXT, .Left)
+        m.u.label(Rect.new(c.x + 260.0, y, c.w - 260.0, 28.0), licence, BODY, TEXT_DIM, .Left)
+        y += 32.0
+    }
+    m.u.end_scroll(a, y)
+    m.u.start_here()
+    m.footer(sheet.foot, "")
+    m.u.read_with_keys(a)
+}

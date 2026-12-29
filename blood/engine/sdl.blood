@@ -282,6 +282,8 @@ pub const MAILBOX: u32 = 2
     pub nanos: i64
 }
 
+@repr(C) @derive(Copy) pub struct Rect { pub x: i32, pub y: i32, pub w: i32, pub h: i32 }
+
 pub shareable extern service Sdl {
     fn init(flags: u32) -> bool = "SDL_Init"
     fn quit() = "SDL_Quit"
@@ -305,8 +307,12 @@ pub shareable extern service Sdl {
     fn pixel_density(window: u64) -> f32 = "SDL_GetWindowPixelDensity"
     /// An array of `count` ids, to be freed.
     fn displays(mut count: i32) -> u64 = "SDL_GetDisplays"
+    fn display_bounds(display: u32, mut area: Rect) -> bool = "SDL_GetDisplayBounds"
     fn display_name(display: u32) -> Option<std.ffi.CStr> = "SDL_GetDisplayName"
     fn capture_mouse(window: u64, on: bool) -> bool = "SDL_SetWindowRelativeMouseMode"
+    /// Text of the clipboard, to `free`.
+    fn clipboard() -> u64 = "SDL_GetClipboardText"
+    fn set_clipboard(@ptr text: [u8]) -> bool = "SDL_SetClipboardText"
     fn start_text(window: u64) -> bool = "SDL_StartTextInput"
     fn stop_text(window: u64) -> bool = "SDL_StopTextInput"
 
@@ -388,10 +394,12 @@ pub shareable extern service Sdl {
     fn begin_depth_pass(commands: u64, no_colors: u64, count: u32, depth: DepthTarget) -> u64 = "SDL_BeginGPURenderPass"
     fn end_pass(pass: u64) = "SDL_EndGPURenderPass"
     fn bind_pipeline(pass: u64, pipeline: u64) = "SDL_BindGPUGraphicsPipeline"
+    fn set_scissor(pass: u64, area: Rect) = "SDL_SetGPUScissor"
     fn bind_index_buffer(pass: u64, binding: BufferBinding, size: u32) = "SDL_BindGPUIndexBuffer"
     fn bind_vertex_storage(pass: u64, first: u32, @ptr buffers: [u64], count: u32) = "SDL_BindGPUVertexStorageBuffers"
     fn bind_vertex_samplers(pass: u64, first: u32, @ptr bindings: [TextureBinding], count: u32) = "SDL_BindGPUVertexSamplers"
     fn bind_fragment_samplers(pass: u64, first: u32, @ptr bindings: [TextureBinding], count: u32) = "SDL_BindGPUFragmentSamplers"
+    fn bind_fragment_storage(pass: u64, first: u32, @ptr buffers: [u64], count: u32) = "SDL_BindGPUFragmentStorageBuffers"
     fn push_vertex(commands: u64, slot: u32, @ptr data: [f32], size: u32) = "SDL_PushGPUVertexUniformData"
     fn push_fragment(commands: u64, slot: u32, @ptr data: [f32], size: u32) = "SDL_PushGPUFragmentUniformData"
     fn draw(pass: u64, vertices: u32, instances: u32, first_vertex: u32, first_instance: u32) = "SDL_DrawGPUPrimitives"

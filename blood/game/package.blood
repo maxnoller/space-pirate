@@ -5,7 +5,8 @@ Package {
     caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]
     deps: [
         Dep { name: "core" }, Dep { name: "data" }, Dep { name: "flight" }, Dep { name: "combat" }, Dep { name: "collide" },
-        Dep { name: "shapes" }, Dep { name: "sim" }, Dep { name: "world" }, Dep { name: "session" },
+        Dep { name: "shapes" }, Dep { name: "sim" }, Dep { name: "world" }, Dep { name: "rock" }, Dep { name: "session" },
+        Dep { name: "ui", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio] },
         Dep { name: "engine", allow_ffi: true, caps: [.Clock, .Fs, .Stdio] },
         Dep { name: "sector", allow_ffi: true, caps: [.Clock, .Fs, .Stdio] },
         Dep { name: "math", source: .Blood }, Dep { name: "image", source: .Blood },

@@ -1,0 +1,61 @@
+/// Boxes in units: the interface is laid out as if the screen were 1080 high; `Ui` turns units into pixels.
+namespace ui
+
+@derive(Copy, Eq, Show)
+pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+pub fn Rect.new(x: f32, y: f32, w: f32, h: f32) -> Rect { Rect { x, y, w, h } }
+
+pub fn Rect.right(r: Rect) -> f32 { r.x + r.w }
+pub fn Rect.bottom(r: Rect) -> f32 { r.y + r.h }
+pub fn Rect.middle(r: Rect) -> math.Vec2 { math.Vec2.new(r.x + r.w * 0.5, r.y + r.h * 0.5) }
+pub fn Rect.contains(r: Rect, p: math.Vec2) -> bool { p.x >= r.x && p.y >= r.y && p.x < r.right() && p.y < r.bottom() }
+
+/// `x` smaller at the left and right, `y` at the top and bottom.
+pub fn Rect.inset(r: Rect, x: f32, y: f32) -> Rect { Rect { x: r.x + x, y: r.y + y, w: (r.w - x * 2.0).max(0.0), h: (r.h - y * 2.0).max(0.0) } }
+
+pub fn Rect.moved(r: Rect, x: f32, y: f32) -> Rect { Rect { x: r.x + x, y: r.y + y, ..r } }
+
+/// The part inside both; without any, a box of size 0.
+pub fn Rect.meet(r: Rect, o: Rect) -> Rect {
+    let (x, y) = (r.x.max(o.x), r.y.max(o.y))
+    Rect { x, y, w: (r.right().min(o.right()) - x).max(0.0), h: (r.bottom().min(o.bottom()) - y).max(0.0) }
+}
+
+pub fn Rect.is_empty(r: Rect) -> bool { r.w <= 0.0 || r.h <= 0.0 }
+
+/// Takes a piece off one side and returns it, followed by a `gap` that belongs to neither.
+pub fn Rect.cut_top(mut r: Rect, h: f32, gap: f32) -> Rect {
+    let out = Rect { x: r.x, y: r.y, w: r.w, h }
+    r.y += h + gap
+    r.h = (r.h - h - gap).max(0.0)
+    out
+}
+
+pub fn Rect.cut_bottom(mut r: Rect, h: f32, gap: f32) -> Rect {
+    let out = Rect { x: r.x, y: r.bottom() - h, w: r.w, h }
+    r.h = (r.h - h - gap).max(0.0)
+    out
+}
+
+pub fn Rect.cut_left(mut r: Rect, w: f32, gap: f32) -> Rect {
+    let out = Rect { x: r.x, y: r.y, w, h: r.h }
+    r.x += w + gap
+    r.w = (r.w - w - gap).max(0.0)
+    out
+}
+
+pub fn Rect.cut_right(mut r: Rect, w: f32, gap: f32) -> Rect {
+    let out = Rect { x: r.right() - w, y: r.y, w, h: r.h }
+    r.w = (r.w - w - gap).max(0.0)
+    out
+}
+
+/// A box of this size in the middle.
+pub fn Rect.centered(r: Rect, w: f32, h: f32) -> Rect { Rect { x: r.x + (r.w - w) * 0.5, y: r.y + (r.h - h) * 0.5, w, h } }
+
+/// Column `i` of `n` equally wide ones.
+pub fn Rect.column(r: Rect, i: u64, n: u64, gap: f32) -> Rect {
+    let w = (r.w - gap * (n - 1).to_f32()) / n.to_f32()
+    Rect { x: r.x + (w + gap) * i.to_f32(), w, ..r }
+}

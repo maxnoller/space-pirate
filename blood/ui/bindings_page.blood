@@ -1,0 +1,212 @@
+/// Every action with its four bindings. Choose a field, press the new key, button or stick. If something else already
+/// uses it the player decides; doubles that remain are shown in the warning colour.
+namespace ui
+
+/// Names of keys and what they clash with, worked out only when a binding changes.
+struct BindingView {
+    stale: bool = true
+    playstation: bool = false
+    /// Per action and slot.
+    names: Vec<str> = []
+    doubles: Vec<str> = []
+    /// Per action: its label, group and keys in small letters.
+    words: Vec<str> = []
+}
+
+priv const LISTEN_SECONDS: f32 = 8.0
+priv const COLUMNS: [str; 4] = ["Keyboard / mouse", "Alternative", "Gamepad", "Alternative"]
+priv const LINE_TALL: f32 = 38.0
+
+/// The same key as a place and as a letter counts as the same.
+priv fn is_same(a: engine.Source, b: engine.Source) -> bool needs { engine.sdl.Sdl } {
+    if a == b { return true }
+    if a is .Key(place) && b is .Label(letter) { return engine.sdl.Sdl.key_of(place, 0, false) == letter }
+    if a is .Label(letter) && b is .Key(place) { return engine.sdl.Sdl.key_of(place, 0, false) == letter }
+    false
+}
+
+/// Where else this is bound: action and slot.
+priv fn clashes(a: engine.Actions, action: u64, slot: u64, to: engine.Source) -> Vec<(u64, u64)> needs { engine.sdl.Sdl } {
+    let out: Vec<(u64, u64)> = []
+    if to == .None { return out }
+    for k in 0..a.list.len() {
+        for s in 0..engine.SLOTS { if (k != action || s != slot) && is_same(a.list[k].slots[s], to) { out.push((k, s)) } }
+    }
+    out
+}
+
+priv fn others(a: engine.Actions, action: u64, slot: u64, to: engine.Source) -> str needs { engine.sdl.Sdl } {
+    let names: Vec<str> = []
+    for (k, _) in clashes(a, action, slot, to) { if k != action && !names.contains(a.list[k].label) { names.push(a.list[k].label.clone()) } }
+    std.text.join(names, ", ")
+}
+
+fn Menus.look_up_keys(mut m: Menus) needs { engine.sdl.Sdl } {
+    if !m.keys.stale { return }
+    m.keys.stale = false
+    m.keys.names = []
+    m.keys.doubles = []
+    m.keys.words = []
+    for k in 0..m.actions.list.len() {
+        let words = lower("${m.actions.list[k].label} ${m.actions.list[k].group}")
+        for s in 0..engine.SLOTS {
+            let source = m.actions.list[k].slots[s]
+            let name = source.describe(m.keys.playstation)
+            if name != "" { words.push("\n${lower(name)}\n") }
+            m.keys.names.push(name)
+            m.keys.doubles.push(others(m.actions, k, s, source))
+        }
+        m.keys.words.push(words)
+    }
+}
+
+priv fn lower(text: str) -> str {
+    let out = ""
+    for ch in text.chars() { std.text.push_char(mut out, if ch >= 65 && ch <= 90 { std.text.Char(ch + 32) } else { ch }) }
+    out
+}
+
+/// Actions whose name or group contains the text, or that have a key of just that name.
+priv fn Menus.is_wanted(m: Menus, action: u64, search: str) -> bool {
+    if search == "" { return true }
+    let words = m.keys.words[action]
+    let end = words.find("\n") ?? words.len()
+    words[0..end].contains(search) || words.contains("\n$search\n")
+}
+
+pub fn slot_id(action: u64, slot: u64) -> u64 { nth(nth(id("binding"), action), slot) }
+
+fn Menus.bindings_list(mut m: Menus, view: Rect) needs { engine.sdl.Sdl } {
+    m.look_up_keys()
+    let body = view
+    let top = body.cut_top(BUTTON, 14.0)
+    let search = std.mem.take(mut m.search)
+    if m.u.field(id("search"), top.cut_left(320.0, 16.0), mut search, "Search action, group or key", 30, true).changed { m.u.rewind(id("bindings")) }
+    m.search = move search
+    m.u.label(top, "Choose a field, then press the new key or button.", SMALL, TEXT_DIM, .Left)
+
+    let wide = std.f32.clamp((body.w - BAR - 230.0) / 4.0 - 6.0, 120.0, 158.0)
+    let head = body.cut_top(22.0, 6.0)
+    for s in 0u64..4 {
+        m.u.label(Rect { x: head.right() - BAR - (wide + 6.0) * (4 - s).to_f32() + 6.0, w: wide, ..head }, COLUMNS[s], SMALL, TEXT_DIM, .Middle)
+    }
+    let a = m.u.begin_scroll(id("bindings"), body)
+    let wanted = lower(m.search.trim())
+    let y = a.body.y
+    let last = m.actions.list.len()
+    for k in 0..m.actions.list.len() {
+        if !m.is_wanted(k, wanted) { continue }
+        if last == m.actions.list.len() || m.actions.list[last].group != m.actions.list[k].group {
+            if last != m.actions.list.len() { y += 10.0 }
+            m.u.section(Rect.new(a.body.x, y, a.body.w, 26.0), m.actions.list[k].group)
+            y += 30.0
+        }
+        last = k
+        let row = Rect.new(a.body.x, y, a.body.w, LINE_TALL)
+        y += LINE_TALL + 3.0
+        if m.u.is_near(row) { m.binding_row(k, row, wide) }
+    }
+    if last == m.actions.list.len() { m.u.label(Rect.new(a.body.x, y, a.body.w, 40.0), "Nothing matches.", BODY, TEXT_DIM, .Left) }
+    m.u.end_scroll(a, y)
+}
+
+priv fn Menus.binding_row(mut m: Menus, action: u64, row: Rect, wide: f32) {
+    if m.u.is_over(row) { m.u.fill(row, faded(FILL_HOVER, 0.05), 0.0) }
+    let rest = row
+    for back in 0u64..4 {
+        let slot = 3 - back
+        let box = rest.cut_right(wide, 6.0)
+        if m.binding_field(action, slot, box) { m.listen_for(action, slot) }
+    }
+    let reset = rest.cut_right(28.0, 6.0)
+    if m.actions.list[action].slots != m.actions.list[action].defaults
+        && m.u.icon_button(nth(slot_id(action, 0), 9), reset.centered(28.0, 28.0), .Reset, "Default bindings for this action") {
+        m.actions.reset(action)
+        m.rebound(.Click)
+    }
+    m.u.label(rest, m.actions.list[action].label, BODY, TEXT, .Left)
+}
+
+priv fn Menus.binding_field(mut m: Menus, action: u64, slot: u64, box: Rect) -> bool {
+    let one = slot_id(action, slot)
+    let t = m.u.touch(one, box, true)
+    let at = action * engine.SLOTS + slot
+    let double = m.keys.doubles[at] != ""
+    m.u.note(.Button, m.keys.names[at], box, one, true, false)
+    if m.u.is_seen(box) {
+        let lit = t.over || t.focused && !m.u.by_pointer
+        let bound = m.keys.names[at] != ""
+        let warn = m.u.warn()
+        m.u.panel(box, if lit { FILL_HOVER } else { FILL }, if double { faded(warn, 0.55) } else if lit { LINE_STRONG } else { LINE })
+        m.u.label(box.inset(8.0, 0.0), if bound { m.keys.names[at] } else { "–" }, 16.0, if double { warn } else if bound { TEXT } else { faded(TEXT_DIM, 0.55) }, .Middle)
+        m.u.focus_ring(t, box)
+        if double { m.u.explain(one, box, t.over || t.focused && !m.u.by_pointer, "Also used by: ${m.keys.doubles[at]}") }
+    }
+    if t.focused && m.u.take(.Clear) { m.clear_binding(action, slot) }
+    if t.clicked { m.u.play(.Click) }
+    t.clicked
+}
+
+// --- Listening ------------------------------------------------------------------------------------------------
+
+/// Waits for the player to press what the action shall be bound to.
+priv fn Menus.listen_for(mut m: Menus, action: u64, slot: u64) {
+    let how = if slot >= 2 { "Press a gamepad button, or push a stick or trigger." } else { "Press a key, a mouse button or turn the wheel. Esc cancels." }
+    m.ask(.Listen { action, slot }, Dialog { title: m.actions.list[action].label.clone(), text: "$how\n\nWaiting %d seconds.", buttons: [("Cancel", .Normal)], seconds: LISTEN_SECONDS })
+}
+
+/// Runs after the dialog was drawn: whatever was pressed anywhere but on its button is the answer.
+fn Menus.listen(mut m: Menus, i: engine.Input) needs { engine.sdl.Sdl } {
+    let (action, slot) = match m.question {
+        .Some(q) => match q.ask { .Listen { action, slot } => (action, slot), _ => { return } }
+        .None => { return }
+    }
+    if m.u.active != 0 { return }
+    // Esc by its place or by its name.
+    if i.typed(.Key(41)) || i.typed(.Label(27)) { m.question = .None; m.u.play(.Back); return }
+    let used = i.just_used()
+    // The other device does not count.
+    if used == .None || is_pad(used) != (slot >= 2) { return }
+    m.question = .None
+    m.propose(action, slot, used)
+}
+
+/// Binds it, after asking if something else uses it.
+pub fn Menus.propose(mut m: Menus, action: u64, slot: u64, to: engine.Source) needs { engine.sdl.Sdl } {
+    let names = others(m.actions, action, slot, to)
+    if names == "" { m.bind(action, slot, to, true); return }
+    m.u.play(.Error)
+    m.ask(.Conflict { action, slot, to }, Dialog {
+        title: "${to.describe(m.keys.playstation)} is already in use"
+        text: "It is bound to: $names.\nReplace takes it away from there. Keep both lets one press do two things."
+        buttons: [("Replace", .Primary), ("Keep both", .Normal), ("Cancel", .Normal)]
+    })
+}
+
+/// `alone`: takes it away from everything else.
+fn Menus.bind(mut m: Menus, action: u64, slot: u64, to: engine.Source, alone: bool) needs { engine.sdl.Sdl } {
+    if alone { for (k, s) in clashes(m.actions, action, slot, to) { m.actions.list[k].slots[s] = .None } }
+    m.actions.list[action].slots[slot] = to
+    m.rebound(.Confirm)
+}
+
+priv fn Menus.clear_binding(mut m: Menus, action: u64, slot: u64) {
+    let slots = m.actions.list[action].slots
+    // Without a key for the pause menu there would be no way back into these settings.
+    if m.actions.list[action].name == "pause_menu" && slot < 2 && slots[1 - slot] == .None { m.u.play(.Error); return }
+    m.actions.list[action].slots[slot] = .None
+    m.rebound(.Back)
+}
+
+fn Menus.reset_bindings(mut m: Menus) {
+    for k in 0..m.actions.list.len() { m.actions.reset(k) }
+    m.rebound(.Confirm)
+}
+
+priv fn Menus.rebound(mut m: Menus, sound: Sound) {
+    keep_a_way_out(mut m.actions)
+    m.keys.stale = true
+    m.settings.bindings_changed = true
+    m.settings.dirty = true
+    m.u.play(sound)
+}

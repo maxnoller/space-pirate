@@ -104,9 +104,6 @@ pub fn default_actions() -> engine.Actions {
     a
 }
 
-/// Radius of the circle the mouse steers in, as a part of the picture's height.
-pub const CIRCLE: f32 = 0.28
-
 /// What is held down now. `captured`: the mouse belongs to the game.
 pub fn held_keys(i: engine.Input, a: engine.Actions, captured: bool) -> session.Held {
     session.Held {

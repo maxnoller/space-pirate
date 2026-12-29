@@ -1,0 +1,358 @@
+namespace ui
+
+priv struct Desk { u: Ui, i: engine.Input }
+
+priv fn desk() -> Desk needs { std.sys.Fs } fails { std.sys.IoError, engine.GpuError } {
+    let u = Ui.new(measures()?)
+    u.watch = true
+    Desk { u: move u, i: engine.Input {} }
+}
+
+priv fn Desk.begin(mut d: Desk) { d.u.begin(d.i, 1920.0, 1080.0, 1.0 / 60.0, false) }
+priv fn Desk.end(mut d: Desk) { d.u.end(); d.i.next_frame() }
+priv fn Desk.down(mut d: Desk, key: engine.Source) { d.i.feed(.Down { key, label: .None, repeat: false }) }
+priv fn Desk.up(mut d: Desk, key: engine.Source) { d.i.feed(.Up { key }) }
+priv fn Desk.mouse(mut d: Desk, x: f32, y: f32) { d.i.feed(.Motion { x: 1.0, y: 0.0 }); d.i.feed(.Pointer { x, y }) }
+
+/// Two frames of two buttons beside each other; which one was pressed, 0 for none.
+priv fn Desk.pair(mut d: Desk) -> u64 {
+    let hit: u64 = 0
+    d.begin()
+    if d.u.button(Rect.new(100.0, 100.0, 200.0, 40.0), "One", .Normal) { hit = 1 }
+    if d.u.button(Rect.new(400.0, 100.0, 200.0, 40.0), "Two", .Normal) { hit = 2 }
+    d.end()
+    hit
+}
+
+test "a button counts when the mouse lets go on it, and not beside it" {
+    provide { std.sys.Host } {
+        let d = desk()?
+        d.mouse(150.0, 120.0)
+        d.down(.Mouse(1))
+        assert d.pair() == 0
+        d.up(.Mouse(1))
+        assert d.pair() == 1
+        d.down(.Mouse(1))
+        assert d.pair() == 0
+        d.mouse(450.0, 120.0)
+        assert d.pair() == 0
+        d.up(.Mouse(1))
+        assert d.pair() == 0
+    }
+}
+
+test "keys and gamepad move the focus and press" {
+    provide { std.sys.Host } {
+        let d = desk()?
+        let _ = d.pair()
+        assert d.u.focused() == id("One")
+        d.down(.Key(79))
+        let _ = d.pair()
+        assert d.u.focused() == id("Two")
+        d.up(.Key(79))
+        d.down(.Key(40))
+        assert d.pair() == 2
+        d.up(.Key(40))
+        d.down(.Pad(13))
+        let _ = d.pair()
+        assert d.u.focused() == id("One")
+        d.up(.Pad(13))
+        d.down(.Pad(0))
+        assert d.pair() == 1
+        d.up(.Pad(0))
+        // Tab goes on and around.
+        d.down(.Key(43))
+        let _ = d.pair()
+        d.up(.Key(43))
+        d.down(.Key(43))
+        let _ = d.pair()
+        assert d.u.focused() == id("One")
+    }
+}
+
+test "a held stick repeats after a pause" {
+    provide { std.sys.Host } {
+        let d = desk()?
+        let moves: u64 = 0
+        d.i.feed(.Axis { axis: 1, value: 1.0 })
+        for _ in 0u32..60 {
+            d.begin()
+            if d.u.take(.Down) { moves += 1 }
+            d.end()
+        }
+        // At once, then from 0.42 s on every 0.085 s.
+        assert moves >= 6 && moves <= 9
+    }
+}
+
+/// A list of `rows` buttons in a small view; returns how many were drawn.
+priv fn Desk.long_list(mut d: Desk, rows: u64) -> u64 {
+    let drawn: u64 = 0
+    d.begin()
+    let a = d.u.begin_scroll(id("list"), Rect.new(100.0, 100.0, 400.0, 400.0))
+    for n in 0..rows {
+        let row = Rect.new(a.body.x, a.body.y + 40.0 * n.to_f32(), a.body.w, 38.0)
+        if !d.u.is_near(row) { continue }
+        drawn += 1
+        let _ = d.u.button_as(nth(id("row"), n), row, "Row", .Normal, true, .Click)
+    }
+    d.u.end_scroll(a, a.body.y + 40.0 * rows.to_f32())
+    d.end()
+    drawn
+}
+
+test "a list draws only what is in view, and the focus takes the view along" {
+    provide { std.sys.Host } {
+        let d = desk()?
+        assert d.long_list(10_000) < 16
+        assert d.u.canvas.data.len() < 16 * 400
+        for _ in 0u32..30 {
+            d.down(.Key(81))
+            let _ = d.long_list(10_000)
+            d.up(.Key(81))
+            let _ = d.long_list(10_000)
+        }
+        assert d.u.focused() == nth(id("row"), 30)
+        for _ in 0u32..60 { let _ = d.long_list(10_000) }
+        let box = Rect.new(0.0, 0.0, 0.0, 0.0)
+        for n in d.u.notes { if n.id == nth(id("row"), 30) { box = n.box } }
+        assert box.y >= 100.0 && box.bottom() <= 500.0
+        // The last one, and nothing beyond it.
+        d.down(.Key(77))
+        let _ = d.long_list(10_000)
+        d.up(.Key(77))
+        d.mouse(200.0, 200.0)
+        d.i.feed(.Wheel(-9.0e6))
+        for _ in 0u32..90 { let _ = d.long_list(10_000) }
+        let lowest = 0.0f32
+        for n in d.u.notes { lowest = std.f32.max(lowest, n.box.bottom()) }
+        assert std.f32.abs(lowest - 498.0) < 2.0
+    }
+}
+
+test "the bar of a list can be dragged" {
+    provide { std.sys.Host } {
+        let d = desk()?
+        let _ = d.long_list(100)
+        d.mouse(495.0, 110.0)
+        d.down(.Mouse(1))
+        let _ = d.long_list(100)
+        d.mouse(495.0, 300.0)
+        let _ = d.long_list(100)
+        let at = d.u.scrolls[0].at
+        assert at > 1500.0 && at < 2200.0
+        d.up(.Mouse(1))
+        d.mouse(495.0, 120.0)
+        let _ = d.long_list(100)
+        assert std.f32.abs(d.u.scrolls[0].at - at) < 1.0
+    }
+}
+
+priv fn Desk.choice(mut d: Desk, mut index: u64) -> bool {
+    d.begin()
+    let names: [str; 4] = ["Red", "Green", "Blue", "Violet"]
+    let changed = d.u.dropdown(id("colour"), Rect.new(100.0, 100.0, 200.0, 40.0), names, mut index, "Colour", true)
+    if d.u.button(Rect.new(100.0, 170.0, 200.0, 40.0), "Behind", .Normal) { index = 99 }
+    d.end()
+    changed
+}
+
+test "an open list covers the page until something is chosen" {
+    provide { std.sys.Host } {
+        let d = desk()?
+        let index: u64 = 1
+        let _ = d.choice(mut index)
+        d.down(.Key(40))
+        let _ = d.choice(mut index)
+        d.up(.Key(40))
+        let _ = d.choice(mut index)
+        assert d.u.is_covered()
+        // It opens at the current value.
+        d.down(.Key(81))
+        let _ = d.choice(mut index)
+        d.up(.Key(81))
+        d.down(.Key(40))
+        let _ = d.choice(mut index)
+        d.up(.Key(40))
+        let _ = d.choice(mut index)
+        assert index == 2
+        let _ = d.choice(mut index)
+        assert !d.u.is_covered()
+        // A click beside it closes it and does nothing else.
+        d.mouse(150.0, 120.0)
+        for key in [true, false, true, false] {
+            if key { d.down(.Mouse(1)) } else { d.up(.Mouse(1)); d.mouse(900.0, 900.0) }
+            let _ = d.choice(mut index)
+        }
+        let _ = d.choice(mut index)
+        assert !d.u.is_covered() && index == 2
+    }
+}
+
+priv fn Desk.asks(mut d: Desk, mut q: Dialog) -> Option<u64> {
+    d.begin()
+    let _ = d.u.button(Rect.new(100.0, 100.0, 200.0, 40.0), "Behind", .Normal)
+    let out = d.u.dialog(mut q)
+    d.end()
+    out
+}
+
+test "a question starts at its safe answer, Esc gives it, time gives it" {
+    provide { std.sys.Host } {
+        let d = desk()?
+        let q = Dialog { title: "Delete?", text: "Gone in %d seconds.", buttons: [("Delete", .Danger), ("Cancel", .Normal)] }
+        assert d.asks(mut q) is .None
+        assert d.asks(mut q) is .None
+        d.down(.Key(40))
+        assert d.asks(mut q) == .Some(1)
+        d.up(.Key(40))
+        let _ = d.asks(mut q)
+        d.down(.Key(41))
+        assert d.asks(mut q) == .Some(1)
+        d.up(.Key(41))
+        q.seconds = 0.5
+        let frames: u64 = 0
+        while d.asks(mut q) is .None { frames += 1; assert frames < 100 }
+        assert frames >= 28 && frames <= 31
+    }
+}
+
+priv fn Desk.writes(mut d: Desk, mut text: str) -> Written {
+    d.begin()
+    let out = d.u.field(id("name"), Rect.new(100.0, 100.0, 300.0, 40.0), mut text, "Name", 12, true)
+    if d.u.button(Rect.new(500.0, 100.0, 200.0, 40.0), "Go", .Normal) { text = "pressed" }
+    d.end()
+    out
+}
+
+test "a line of text is written, corrected and limited" {
+    provide { std.sys.Host } {
+        let d = desk()?
+        let text = ""
+        let _ = d.writes(mut text)
+        d.i.text = "Grüße"
+        assert d.writes(mut text).changed
+        assert text == "Grüße" && d.u.typing
+        for _ in 0u32..2 { d.down(.Key(80)); let _ = d.writes(mut text); d.up(.Key(80)) }
+        d.down(.Key(42))
+        let _ = d.writes(mut text)
+        d.up(.Key(42))
+        assert text == "Grße"
+        // Space writes, Enter enters.
+        d.down(.Key(44))
+        d.i.text = " "
+        let w = d.writes(mut text)
+        d.up(.Key(44))
+        assert text == "Gr ße" && !w.entered
+        d.down(.Key(40))
+        assert d.writes(mut text).entered
+        d.up(.Key(40))
+        // Shift + Home selects, typing replaces.
+        d.down(.Key(225))
+        d.down(.Key(74))
+        let _ = d.writes(mut text)
+        d.up(.Key(74))
+        d.up(.Key(225))
+        d.i.text = "12345678901234567890"
+        let _ = d.writes(mut text)
+        assert text == "1234567890ße"
+    }
+}
+
+test "the clipboard goes through the owner" {
+    provide { std.sys.Host } {
+        let d = desk()?
+        let text = "Mara"
+        let _ = d.writes(mut text)
+        d.down(.Key(224))
+        d.i.feed(.Down { key: .Key(4), label: .Label(97), repeat: false })
+        let _ = d.writes(mut text)
+        d.i.feed(.Down { key: .Key(6), label: .Label(99), repeat: false })
+        let _ = d.writes(mut text)
+        assert d.u.copied == "Mara"
+        d.i.feed(.Down { key: .Key(25), label: .Label(118), repeat: false })
+        let _ = d.writes(mut text)
+        assert d.u.wants_paste
+        d.up(.Key(224))
+        d.i.text = " Voss"
+        d.down(.Key(77))
+        let _ = d.writes(mut text)
+        assert text == "Mara Voss" || text == " Voss"
+    }
+}
+
+test "a slider follows the mouse in steps and the arrow keys" {
+    provide { std.sys.Host } {
+        let d = desk()?
+        let value = 50.0f64
+        let changes: u64 = 0
+        for k in 0u32..4 {
+            if k == 0 { d.mouse(108.5 + 283.0 * 0.734, 120.0); d.down(.Mouse(1)) }
+            if k == 1 { d.up(.Mouse(1)) }
+            if k == 2 { d.down(.Key(79)) }
+            if k == 3 { d.up(.Key(79)) }
+            d.begin()
+            if d.u.slider(id("s"), Rect.new(100.0, 100.0, 300.0, 40.0), mut value, 0.0, 100.0, 5.0, 50.0, "S", true) { changes += 1 }
+            d.end()
+            if k == 1 { assert value == 75.0 }
+        }
+        assert value == 80.0 && changes == 2
+    }
+}
+
+test "text is shortened to its box and wrapped at words" {
+    provide { std.sys.Host } {
+        let d = desk()?
+        d.begin()
+        d.u.label(Rect.new(0.0, 0.0, 100.0, 30.0), "A line that is much too long", BODY, TEXT, .Left)
+        assert d.u.notes[0].cut
+        d.u.label(Rect.new(0.0, 0.0, 600.0, 30.0), "A line that fits", BODY, TEXT, .Left)
+        assert !d.u.notes[1].cut
+        d.u.notes.clear()
+        let h = d.u.paragraph(10.0, 10.0, 160.0, "One two three four five six seven eight.\nNine", BODY, TEXT)
+        assert d.u.notes.len() >= 3
+        for n in d.u.notes { assert !n.cut && n.box.w <= 160.0 }
+        assert d.u.notes[d.u.notes.len() - 1].text == "Nine"
+        assert std.f32.abs(h - d.u.paragraph_height(160.0, "One two three four five six seven eight.\nNine", BODY)) < 0.01
+        d.end()
+    }
+}
+
+test "the scale follows the window, and pages always have room" {
+    assert unit_scale(1920.0, 1080.0, 100.0) == 1.0 && unit_scale(3840.0, 2160.0, 100.0) == 2.0
+    for (w, h) in [(1280.0f32, 720.0f32), (1600.0f32, 900.0f32), (1920.0f32, 1080.0f32), (2560.0f32, 1080.0f32), (1024.0f32, 768.0f32), (3840.0f32, 2160.0f32)] {
+        for percent in [75.0f32, 100.0f32, 150.0f32] {
+            let s = unit_scale(w, h, percent)
+            assert w / s >= 1199.9 && h / s >= 674.9
+        }
+    }
+}
+
+test "numbers and times read well" {
+    assert grouped(1234567) == "1,234,567" && grouped(-1000) == "-1,000" && grouped(999) == "999" && grouped(0) == "0"
+    assert tenths(1.25) == "1.3" && tenths(-0.04) == "0.0" && tenths(-2.0) == "-2.0"
+    assert ago(20.0) == "just now" && ago(3700.0) == "1 hour ago" && ago(100_000.0) == "yesterday"
+    assert duration(65.0 * 60.0) == "1 h 5 min"
+}
+
+/// Lightness as WCAG defines it.
+priv fn light(c: engine.Color) -> f32 { 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b) }
+priv fn linear(v: f32) -> f32 { if v <= 0.04045 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) } }
+
+priv fn mix(t: f32, b: f32, a: f32) -> f32 { t * a + b * (1.0 - a) }
+priv fn over(top: engine.Color, below: engine.Color) -> engine.Color {
+    engine.Color { r: mix(top.r, below.r, top.a), g: mix(top.g, below.g, top.a), b: mix(top.b, below.b, top.a) }
+}
+
+priv fn contrast(text: engine.Color, ground: engine.Color) -> f32 { (light(text) + 0.05) / (light(ground) + 0.05) }
+
+test "dim text can be read on every ground a page has" {
+    // White clouds behind the veil of a page, with a hovered row on it. WCAG demands 4.5 for small text.
+    let page = over(FILL_HOVER, over(faded(BG, 0.92), WHITE))
+    let pause = over(faded(BG, 0.80), WHITE)
+    assert contrast(TEXT_DIM, page) > 4.5 && contrast(TEXT_DIM, pause) > 4.5
+    for v in [Vision.Standard, .Deuteranopia, .Protanopia, .Tritanopia] {
+        let s = v.signals()
+        for c in [s.good, s.warn, s.bad] { assert contrast(c, page) > 4.5 }
+    }
+}

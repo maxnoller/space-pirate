@@ -78,7 +78,12 @@ test "engines light up with thrust, kick on boost and calm down" {
     assert std.f32.abs(e.output - 0.06) < 0.01 && e.ignition < 0.001
 }
 
-priv fn started() -> Flight needs { std.sys.Fs } fails { std.sys.IoError, shapes.Malformed } { Flight.new(new_galaxy(), std.sys.Fs.read("parity/data/shapes.bin")?)? }
+/// Without rocks: nobody here helps the world to make their shapes, which would take it many seconds.
+priv fn started() -> Flight needs { std.sys.Fs } fails { std.sys.IoError, shapes.Malformed } {
+    let galaxy = new_galaxy()
+    for i in 0..galaxy.sectors.len() { galaxy.sectors[i].fields.clear() }
+    Flight.new(galaxy, std.sys.Fs.read("parity/data/shapes.bin")?)?
+}
 
 test "the demo's flight is the same however fast pictures come" {
     provide { std.sys.Host } {
@@ -135,8 +140,9 @@ test "sparks and flashes burn out" {
 }
 
 test "distances and money read well" {
-    assert distance_text(849.6) == "850 m"
-    assert distance_text(12449.0) == "12.4 km"
+    let k = Contacts {}
+    assert k.units.distance(849.6) == "850 m"
+    assert k.units.distance(12449.0) == "12.4 km"
     assert credits_text(25000) == "25,000 Cr"
     assert credits_text(-1002030) == "-1,002,030 Cr"
     assert credits_text(7) == "7 Cr"
@@ -154,4 +160,44 @@ test "the scripted ship docks by itself" {
         }
         assert f.session.player.docking is .Docked { .. }
     }
+}
+
+test "slow pictures stand out in the performance display" {
+    let times: Vec<f32> = Vec.filled(240, 6.0f32)
+    times[17] = 30.0
+    times[80] = 20.0
+    let (average, rare, most, slow) = spread_of(times)
+    assert average > 6.1 && average < 6.2
+    assert rare == 6.0 && most == 30.0 && (slow - 56.0 / 3.0).abs() < 0.01
+}
+
+test "the mesh of a rock is its chunks, and from afar the same outline" {
+    let outline = rock.Outline.new(1337)
+    let outcome = Errand.Cut { shape: .Kind(world.Kind { seed: 1337, cells: 32 }), stone: rock.Volume.new(outline, 32) }.run()
+    let .Mesh { data, pieces, .. } = outcome else { assert false; return }
+    assert pieces.len() >= 2
+    // One piece starts where the one before ends.
+    let at: u32 = 0
+    let whole: f32 = 0.0
+    for p in pieces {
+        assert p.run.first == at && p.run.count > 0 && p.radius > 0.0
+        at = at + p.run.count
+        whole = std.f32.max(whole, p.middle.length() + p.radius)
+    }
+    assert data.count() > at
+    let (_, near) = data.ball(engine.Run { first: 0, count: at })
+    let (_, far) = data.ball(engine.Run { first: at, count: data.count() - at })
+    assert (near - far).abs() < near * 0.08
+    let .Mesh { data: ball, pieces: none, .. } = Errand.Ball(1337).run() else { assert false; return }
+    assert none.is_empty() && ball.count() == (5120 + 1280 + 320 + 80) * 3
+}
+
+test "rocks that shrink away do so towards their middle" {
+    let body = collide.Body { of: .Rock(1), solid: 0, position: math.Vec3.new(10.0, 0.0, 0.0), rotation: math.Quat.from_rotation_z(1.0), scale: 4.0, center_of_mass: math.Vec3.new(1.0, 2.0, 0.5), inverse_mass: 0.01 }
+    for size in [1.0f64, 0.5, 0.1] {
+        let o = object_of(body, size, 0.0)
+        let middle = o.position.to_f32().add(o.rotation.mul_vec3(body.center_of_mass).scale(o.scale / body.scale))
+        assert middle.sub(body.middle()).length() < 1.0e-3
+    }
+    assert object_of(body, 0.5, 0.0).scale == 2.0
 }

@@ -33,12 +33,16 @@ pub fn Window.open(title: std.ffi.CStr, settings: WindowSettings) -> Window need
 /// No window, for drawing without one.
 pub fn Window.none() -> Window { Window { handle: 0, settings: WindowSettings {} } }
 
-/// Names of the monitors in the order of `WindowSettings.monitor`.
-pub fn monitors() -> Vec<str> needs { sdl.Sdl } {
-    let out: Vec<str> = []
+pub struct Monitor { pub name: str, pub width: u32, pub height: u32 }
+
+/// The monitors in the order of `WindowSettings.monitor`.
+pub fn monitors() -> Vec<Monitor> needs { sdl.Sdl } {
+    let out: Vec<Monitor> = []
     for id in monitor_ids() {
         let name = if sdl.Sdl.display_name(id) is .Some(n) { n.to_str() ?? "?" } else { "?" }
-        out.push(name)
+        let area = sdl.Rect { x: 0, y: 0, w: 0, h: 0 }
+        let _ = sdl.Sdl.display_bounds(id, mut area)
+        out.push(Monitor { name, width: std.num.max(area.w, 0).to_u32(), height: std.num.max(area.h, 0).to_u32() })
     }
     out
 }
@@ -87,9 +91,9 @@ pub fn Window.apply(mut w: Window, wanted: WindowSettings, gpu: Option<Gpu>) nee
     w.settings = settings
 }
 
-/// Hides the pointer and reports raw movement without acceleration instead.
+/// Hides the pointer and reports raw movement without acceleration instead. Without a window it is only noted.
 pub fn Window.capture(mut w: Window, on: bool) needs { sdl.Sdl } {
-    if w.captured != on && sdl.Sdl.capture_mouse(w.handle, on) { w.captured = on }
+    if w.captured != on && (w.handle == 0 || sdl.Sdl.capture_mouse(w.handle, on)) { w.captured = on }
 }
 
 /// While on, `Input.text` receives what is typed, with dead keys and input methods.
@@ -97,6 +101,29 @@ pub fn Window.type_text(mut w: Window, on: bool) needs { sdl.Sdl } {
     if w.typing == on { return }
     w.typing = on
     let _ = if on { sdl.Sdl.start_text(w.handle) } else { sdl.Sdl.stop_text(w.handle) }
+}
+
+/// Text that was copied, here or in another program.
+pub fn clipboard() -> str needs { sdl.Sdl } {
+    let at = sdl.Sdl.clipboard()
+    if at == 0 { return "" }
+    let text = taken_text(at)
+    sdl.Sdl.free(at)
+    text
+}
+
+pub fn set_clipboard(text: str) needs { sdl.Sdl } {
+    let bytes = std.bytes.of_str(text)
+    // SDL reads up to the zero.
+    bytes.push(0)
+    let _ = sdl.Sdl.set_clipboard(bytes)
+}
+
+priv fn taken_text(at: u64) -> str needs { sdl.Sdl } {
+    let size = sdl.Sdl.string_length(at)
+    let bytes: Vec<u8> = Vec.filled(size, 0u8)
+    let _ = sdl.Sdl.copy_out(mut bytes, at, size)
+    bytes.into_str_lossy()
 }
 
 pub fn Window.rumble(w: Window, low: f32, high: f32, seconds: f32) needs { sdl.Sdl } {
@@ -127,15 +154,14 @@ pub fn Window.poll(mut w: Window, mut input: Input) needs { sdl.Sdl } {
             for b in 0u32..32 { input.feed(.Up { key: .Pad(b) }) }
         } else if kind == sdl.EVENT_TEXT_INPUT {
             let at = e.words[6].to_u64() | (e.words[7].to_u64() << 32)
-            if at != 0 {
-                let size = sdl.Sdl.string_length(at)
-                let bytes: Vec<u8> = Vec.filled(size, 0u8)
-                let _ = sdl.Sdl.copy_out(mut bytes, at, size)
-                input.text.push(bytes.into_str_lossy())
-            }
+            if at != 0 { input.text.push(taken_text(at)) }
         } else if translate(e) is .Some(event) {
             input.feed(event)
-            if kind == sdl.EVENT_MOUSE_MOTION { input.feed(.Pointer { x: std.f32.from_bits(e.words[7]), y: std.f32.from_bits(e.words[8]) }) }
+            if kind == sdl.EVENT_MOUSE_MOTION {
+                let density = std.f32.max(sdl.Sdl.pixel_density(w.handle), 1.0)
+                input.feed(.Pointer { x: std.f32.from_bits(e.words[7]) * density, y: std.f32.from_bits(e.words[8]) * density })
+            }
+            if kind == sdl.EVENT_MOUSE_WHEEL { input.feed(.Wheel(std.f32.from_bits(e.words[7]))) }
         }
     }
 }

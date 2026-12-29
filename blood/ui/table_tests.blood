@@ -1,0 +1,205 @@
+/// The table on a page of its own: tabs above it, a button below it.
+namespace ui
+
+priv struct Sheetful { u: Ui, i: engine.Input, t: Table, count: u64, tab: u64 = 0, box: Rect, asked: u64 = 0, did: Did = Did {} }
+
+priv fn some_name(i: u64) -> str { let names: [str; 4] = ["Dart", "Anvil", "Comet", "Beacon"]; "${names[i % 4]} $i" }
+
+priv fn Sheetful.new(count: u64) -> Sheetful needs { std.sys.Fs } fails { std.sys.IoError, engine.GpuError } {
+    let u = Ui.new(measures()?)
+    u.watch = true
+    let t = Table.new("ships", [Column { title: "Name", width: 160.0, grows: 1.0 }, Column { title: "Worth", width: 90.0, number: true, tip: "What it would sell for" },
+        Column { title: "Hold", width: 90.0, number: true, spare: 1 }, Column { title: "Home", width: 150.0, spare: 2, sorts: false }])
+    Sheetful { u: move u, i: engine.Input {}, t: move t, count, box: Rect.new(100.0, 200.0, 800.0, 332.0) }
+}
+
+/// Rows from `count / 2` on belong to a second group.
+priv fn Sheetful.frame(mut s: Sheetful) {
+    s.u.begin(s.i, 1920.0, 1080.0, 1.0 / 60.0, false)
+    let _ = s.u.tabs(id("tabs"), Rect.new(100.0, 140.0, 800.0, 40.0), ["Fleet", "Stations"], mut s.tab)
+    if s.t.wants_rows(s.u, 0.5) {
+        for i in 0..s.count {
+            if i == s.count / 2 { s.t.add_title("Others") }
+            s.t.add(i + 1, if s.t.by == 0 { .Text(some_name(i)) } else { .Number((i * 7 % 10).to_f64()) })
+        }
+        s.t.arrange()
+    }
+    let (from, to) = s.u.begin_table(mut s.t, s.box)
+    s.asked = 0
+    for i in from..to {
+        let .Some(key) = s.u.row(mut s.t, i) else { continue }
+        s.asked += 1
+        s.u.cell(s.t, 0, Cell { text: some_name(key - 1), dot: .Some(ACCENT) })
+        s.u.cell(s.t, 1, Cell { text: "${(key - 1) * 7 % 10}" })
+        s.u.cell(s.t, 2, Cell { text: "3 / 20", bar: .Some(0.15) })
+        s.u.cell(s.t, 3, Cell { text: "Cinder Reach" })
+    }
+    s.did = s.u.end_table(mut s.t)
+    let _ = s.u.button(Rect.new(100.0, 560.0, 200.0, 42.0), "Below", .Normal)
+    s.u.end()
+    s.i.next_frame()
+}
+
+priv fn Sheetful.tap(mut s: Sheetful, key: engine.Source) -> Did {
+    s.i.feed(.Down { key, label: .None, repeat: false })
+    s.frame()
+    let did = s.did
+    s.i.feed(.Up { key })
+    s.frame()
+    did
+}
+
+priv fn Sheetful.click(mut s: Sheetful, x: f32, y: f32, button: u32) -> Did {
+    s.i.feed(.Motion { x: 1.0, y: 0.0 })
+    s.i.feed(.Pointer { x, y })
+    s.frame()
+    s.tap(.Mouse(button))
+}
+
+priv fn Sheetful.wait(mut s: Sheetful, n: u64) { for _ in 0..n { s.frame() } }
+priv fn first(t: Table, n: u64) -> str { let out = ""; for k in t.keys().slice(0, n) { out = "$out${k - 1} " }; out }
+
+test "a click on a title sorts; numbers begin at the top, a second click turns it round, groups stay" {
+    provide { std.sys.Host } {
+        let s = Sheetful.new(20)?
+        s.frame()
+        assert first(s.t, 10) == "1 5 9 3 7 2 6 0 4 8 "
+        let _ = s.click(600.0, 215.0, 1)
+        s.frame()
+        assert s.t.by == 1
+        // 7 i mod 10 of 0..9 are all different, the second group begins again at 9.
+        assert first(s.t, 11) == "7 4 1 8 5 2 9 6 3 0 17 "
+        let _ = s.click(600.0, 215.0, 1)
+        s.frame()
+        assert first(s.t, 11) == "0 3 6 9 2 5 8 1 4 7 10 "
+        // A column that does not sort.
+        let _ = s.click(880.0, 215.0, 1)
+        assert s.t.by == 1
+    }
+}
+
+test "equal rows keep their order, both ways" {
+    let t = Table.new("t", [Column { title: "A", width: 50.0 }])
+    for i in 1u64..9 { t.add(i, .Number((i % 2).to_f64())) }
+    t.arrange()
+    assert t.keys() == [2u64, 4, 6, 8, 1, 3, 5, 7]
+    t.descending = true
+    t.arrange()
+    assert t.keys() == [1u64, 3, 5, 7, 2, 4, 6, 8]
+}
+
+test "only the rows in view are asked for, wherever the table stands" {
+    provide { std.sys.Host } {
+        let s = Sheetful.new(600)?
+        s.frame()
+        assert s.asked <= 13
+        let shapes = s.u.canvas.data.len()
+        s.i.feed(.Motion { x: 1.0, y: 0.0 })
+        s.i.feed(.Pointer { x: 300.0, y: 400.0 })
+        for _ in 0u32..40 { s.i.feed(.Wheel(-3.0)); s.frame() }
+        s.wait(60)
+        assert s.asked <= 13 && s.asked >= 9
+        assert s.u.canvas.data.len() < shapes * 3 / 2
+    }
+}
+
+test "the mouse selects, opens with a double click and asks with the right button" {
+    provide { std.sys.Host } {
+        let s = Sheetful.new(20)?
+        s.frame()
+        let did = s.click(300.0, 280.0, 1)
+        assert did == Did { chose: true }
+        assert s.t.selected == s.t.keys()[1]
+        // The same row soon again.
+        assert s.tap(.Mouse(1)) == Did { opened: true }
+        s.wait(40)
+        assert s.tap(.Mouse(1)) == Did {}
+        let did = s.click(300.0, 310.0, 3)
+        assert did == Did { chose: true, asked: true }
+        // Sorting does not lose the row.
+        let key = s.t.selected
+        let _ = s.click(600.0, 215.0, 1)
+        s.frame()
+        assert s.t.by == 1
+        assert s.t.selected == key && s.t.has(key)
+    }
+}
+
+test "keys walk through the rows, scroll along, and leave at the ends" {
+    provide { std.sys.Host } {
+        let s = Sheetful.new(40)?
+        s.wait(2)
+        // From the tabs down over the titles into the table.
+        let _ = s.tap(.Key(81))
+        assert s.u.focused() == nth(s.t.id, 100)
+        let _ = s.tap(.Key(81))
+        assert s.u.focused() == s.t.id
+        assert s.t.selected == s.t.keys()[0]
+        assert s.tap(.Key(81)).chose
+        assert s.t.selected == s.t.keys()[1]
+        assert s.tap(.Key(40)) == Did { opened: true }
+        // A page further and to the end; the row is in view, the tabs stay as they are.
+        let _ = s.tap(.Key(78))
+        assert s.t.selected == s.t.keys()[10]
+        assert s.tab == 0
+        let _ = s.tap(.Key(77))
+        s.wait(60)
+        assert s.t.selected == s.t.keys()[39]
+        let seen = false
+        for n in s.u.notes { if n.text == some_name(s.t.selected - 1) && n.box.y >= 232.0 && n.box.bottom() <= 532.0 { seen = true } }
+        assert seen
+        assert s.u.focused() == s.t.id
+        let _ = s.tap(.Key(81))
+        assert s.u.focused() == id("Below")
+        let _ = s.tap(.Key(82))
+        assert s.u.focused() == s.t.id && s.t.selected == s.t.keys()[39]
+        let _ = s.tap(.Key(74))
+        let _ = s.tap(.Key(82))
+        assert s.u.focused() == nth(s.t.id, 100)
+        // The titles beside each other; Enter sorts.
+        let _ = s.tap(.Key(79))
+        let _ = s.tap(.Key(40))
+        assert s.t.by == 1 && s.t.descending
+    }
+}
+
+test "a gamepad walks the rows too, and its shoulder buttons turn the tabs" {
+    provide { std.sys.Host } {
+        let s = Sheetful.new(40)?
+        s.wait(2)
+        for _ in 0u32..4 { let _ = s.tap(.Pad(12)) }
+        assert s.t.selected == s.t.keys()[2]
+        assert s.tap(.Pad(0)).opened
+        let _ = s.tap(.Pad(10))
+        assert s.tab == 1
+        assert s.t.selected == s.t.keys()[2]
+    }
+}
+
+test "in a narrow place the spare columns go first, and the titles are never cut" {
+    provide { std.sys.Host } {
+        let s = Sheetful.new(20)?
+        s.frame()
+        assert s.t.shows(2) && s.t.shows(3)
+        s.box = Rect.new(100.0, 200.0, 420.0, 332.0)
+        s.frame()
+        assert s.t.shows(2) && !s.t.shows(3)
+        s.box = Rect.new(100.0, 200.0, 300.0, 332.0)
+        s.frame()
+        assert !s.t.shows(2) && s.t.shows(1)
+        for n in s.u.notes { assert !n.cut }
+        // They fill the room that is there.
+        let (x, w) = s.t.spans[1]
+        assert std.f32.abs(x + w - (300.0 - BAR)) < 0.01
+    }
+}
+
+test "an empty table says so and does not catch the focus" {
+    provide { std.sys.Host } {
+        let s = Sheetful.new(0)?
+        s.wait(2)
+        assert s.u.notes.any(|n: Note| -> bool { n.text == "Nothing here yet." })
+        for _ in 0u32..3 { let _ = s.tap(.Key(81)) }
+        assert s.u.focused() == id("Below")
+    }
+}

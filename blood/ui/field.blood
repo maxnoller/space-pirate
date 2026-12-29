@@ -1,0 +1,129 @@
+/// One line of text the player writes.
+namespace ui
+
+/// The text cursor. Only one field has it.
+@derive(Copy) pub struct Caret {
+    owner: u64 = 0
+    /// In bytes: the cursor, and where the selection began.
+    pub at: u64 = 0
+    pub from: u64 = 0
+    /// How far the text is shifted to the left, in units.
+    shift: f32 = 0.0
+    still: f32 = 0.0
+}
+
+@derive(Copy) pub struct Written { pub changed: bool, pub entered: bool }
+
+priv fn letters(text: str) -> u64 {
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    n
+}
+
+priv fn before(text: str, at: u64) -> u64 { if at == 0 { 0 } else { text.floor_char_boundary(at - 1) } }
+
+priv fn after(text: str, at: u64) -> u64 {
+    let k = at
+    while k < text.len() { k += 1; if text.is_char_boundary(k) { break } }
+    k
+}
+
+/// Puts `new` in place of the selection.
+pub fn Caret.insert(mut c: Caret, mut text: str, new: str, most: u64) {
+    let (a, b) = (std.num.min(c.at, c.from), std.num.max(c.at, c.from))
+    let out = text[0..a].clone()
+    let left = most - std.num.min(most, letters(text) - letters(text[a..b]))
+    for ch in new.chars() {
+        if left == 0 { break }
+        if ch < 32 { continue }
+        std.text.push_char(mut out, ch)
+        left -= 1
+    }
+    c.at = out.len()
+    c.from = c.at
+    out.push(text[b..text.len()])
+    text = move out
+}
+
+/// What an editing key does. `keep`: moves only the end of the selection.
+pub fn Caret.edit(mut c: Caret, mut text: str, key: Edit, keep: bool, most: u64) {
+    let selected = c.at != c.from
+    match key {
+        .Left => c.at = if selected && !keep { std.num.min(c.at, c.from) } else { before(text, c.at) }
+        .Right => c.at = if selected && !keep { std.num.max(c.at, c.from) } else { after(text, c.at) }
+        .Home => c.at = 0
+        .End => c.at = text.len()
+        .All => { c.from = 0; c.at = text.len(); return }
+        .Backspace => { if !selected { c.from = before(text, c.at) }; c.insert(mut text, "", most); return }
+        .Delete => { if !selected { c.from = after(text, c.at) }; c.insert(mut text, "", most); return }
+        .Cut => { c.insert(mut text, "", most); return }
+        _ => return
+    }
+    if !keep { c.from = c.at }
+}
+
+pub fn Ui.field(mut u: Ui, id: u64, box: Rect, mut text: str, hint: str, most: u64, enabled: bool) -> Written {
+    let out = Written { changed: false, entered: false }
+    let mine = enabled && u.layer == u.top && u.focus[u.layer] == id
+    if mine {
+        // The space bar writes here instead of pressing.
+        if u.nav == .Accept { u.nav = .None; out.entered = !u.space }
+        if u.nav == .Left || u.nav == .Right || u.nav == .First || u.nav == .Last || u.nav == .Clear { u.nav = .None }
+    }
+    let t = u.touch(id, box, enabled)
+    u.note(.Field, text, box, id, enabled, false)
+    let inner = box.inset(12.0, 0.0)
+    if t.focused {
+        u.typing_next = true
+        let c = u.caret
+        if c.owner != id { c = Caret { owner: id, at: text.len(), from: 0 } }
+        // The owner may have put another text in.
+        if c.at > text.len() || c.from > text.len() || !text.is_char_boundary(c.at) || !text.is_char_boundary(c.from) { c.at = text.len(); c.from = c.at }
+        c.still += u.dt
+        let old = c.at
+        if (u.press || t.held) && u.active == id {
+            let x = u.pointer.x - inner.x + c.shift
+            let to: u64 = 0
+            while to < text.len() {
+                let next = after(text, to)
+                if (u.width(text[0..to], BODY) + u.width(text[0..next], BODY)) * 0.5 > x { break }
+                to = next
+            }
+            c.at = to
+            if u.press { c.from = to }
+        }
+        if u.edit == .Copy || u.edit == .Cut {
+            let (a, b) = (std.num.min(c.at, c.from), std.num.max(c.at, c.from))
+            if b > a { u.copied = text[a..b].clone() }
+        }
+        if u.edit == .Paste { u.wants_paste = true }
+        let size = text.len()
+        if u.edit != .None { c.edit(mut text, u.edit, u.shift, most) }
+        if !u.typed.is_empty() { c.insert(mut text, u.typed, most) }
+        out.changed = text.len() != size || !u.typed.is_empty()
+        if c.at != old || out.changed { c.still = 0.0 }
+        let x = u.width(text[0..c.at], BODY)
+        c.shift = std.f32.clamp(c.shift, std.f32.max(x - inner.w + 2.0, 0.0), std.f32.max(x, 0.0))
+        u.caret = c
+    } else if u.caret.owner == id { u.caret = Caret {} }
+
+    u.panel(box, if enabled { WELL } else { faded(WELL, 0.25) }, if t.focused { faded(ACCENT, 0.8) } else if t.over { LINE_STRONG } else { LINE })
+    let outer = u.clip
+    u.set_clip(u.clip.meet(inner.inset(-2.0, 0.0)))
+    let y = box.middle().y
+    if t.focused {
+        let c = u.caret
+        let (a, b) = (std.num.min(c.at, c.from), std.num.max(c.at, c.from))
+        let x = inner.x - c.shift
+        if b > a { let x0 = x + u.width(text[0..a], BODY); u.fill(Rect.new(x0, box.y + 7.0, x + u.width(text[0..b], BODY) - x0, box.h - 14.0), faded(ACCENT, 0.3), 0.0) }
+        let _ = u.text(x, y, BODY, TEXT, text)
+        if u.calm || c.still % 1.1 < 0.65 { u.fill(Rect.new(x + u.width(text[0..c.at], BODY), box.y + 9.0, 2.0, box.h - 18.0), NEEDLE, 0.0) }
+    } else if text == "" { u.label(inner, hint, BODY, faded(TEXT_DIM, 0.8), .Left) }
+    else { u.label(inner, text, BODY, if enabled { TEXT } else { TEXT_DIM }, .Left) }
+    u.set_clip(outer)
+    u.focus_ring(t, box)
+    out
+}
+
+/// The owner pastes the clipboard after `wants_paste`.
+pub fn Ui.paste(mut u: Ui, text: str) { u.typed = text.clone() }

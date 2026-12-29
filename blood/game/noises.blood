@@ -12,6 +12,8 @@ pub struct Noises {
     metal: Take
     rock: Take
     explosion: Take
+    /// `[Stone.tag()]`
+    stones: Vec<Take>
     tail: engine.ClipId
     charge: engine.ClipId
     hold: engine.ClipId
@@ -32,7 +34,7 @@ pub struct Noises {
     rng: core.Rng = core.Rng.new(17)
 }
 
-/// `folder`: the one with the folders `ui` and `weapons`.
+/// `folder`: the one with the folders `ui`, `weapons` and `rocks`.
 pub fn Noises.new(folder: str, mut l: engine.Loader, jobs: std.sync.Channel<engine.Job>, mut s: engine.Sounds) -> Noises {
     Noises {
         gun: takes(folder, "weapons/wing_gun", 6, 1.03, mut l, jobs, mut s)
@@ -41,6 +43,7 @@ pub fn Noises.new(folder: str, mut l: engine.Loader, jobs: std.sync.Channel<engi
         metal: takes(folder, "weapons/impact_metal", 6, 1.06, mut l, jobs, mut s)
         rock: takes(folder, "weapons/impact_rock", 4, 1.08, mut l, jobs, mut s)
         explosion: takes(folder, "weapons/explosion", 3, 1.05, mut l, jobs, mut s)
+        stones: [takes(folder, name, count, 1.08, mut l, jobs, mut s) for (name, count) in [("rocks/crack", 3u32), ("rocks/split", 2), ("rocks/burst", 3), ("rocks/crumble", 3), ("rocks/collect", 1)]]
         tail: l.sound(jobs, mut s, "$folder/weapons/wing_gun_tail.wav")
         charge: l.sound(jobs, mut s, "$folder/weapons/plasma_charge.wav")
         hold: l.sound(jobs, mut s, "$folder/weapons/plasma_hold.wav")
@@ -62,7 +65,7 @@ priv fn takes(folder: str, name: str, count: u32, pitch: f64, mut l: engine.Load
 /// One of them, and a pitch up to the take's factor higher or lower.
 priv fn Take.pick(mut t: Take, mut rng: core.Rng) -> (engine.ClipId, f32) {
     let n = t.clips.len()
-    t.last = (t.last + 1 + rng.index(n - 1)) % n
+    if n > 1 { t.last = (t.last + 1 + rng.index(n - 1)) % n }
     (t.clips[t.last], t.pitch.pow(rng.randf_range(-1.0, 1.0)).to_f32())
 }
 
@@ -71,6 +74,18 @@ priv const FAR: f32 = 3500.0
 
 priv fn here(volume: f32, pitch: f32) -> engine.Play { engine.Play { bus: .Effects, volume: engine.db(volume), pitch } }
 priv fn there(at: math.Vec3, volume: f32, pitch: f32) -> engine.Play { engine.Play { bus: .Effects, volume: engine.db(volume), pitch, place: .Some(place_of(at)), reach: NEAR, silent_at: FAR } }
+
+/// Everything was silenced from outside.
+pub fn Noises.forget(mut n: Noises) { n.charging = .None; n.holding = .None; n.was_firing = false }
+
+/// What rocks do.
+@derive(Copy, Eq, std.EnumTag) pub enum Stone { Crack, Split, Burst, Crumble, Collect }
+
+/// Rocks are heard a little further than guns.
+pub fn Noises.stone(mut n: Noises, mut s: engine.Sounds, what: Stone, at: math.Vec3, volume: f32, pitch: f32) {
+    let (clip, own) = n.stones[what.tag()].pick(mut n.rng)
+    let _ = s.play(clip, engine.Play { reach: 110.0, silent_at: 4000.0, ..there(at, volume, pitch * own) })
+}
 
 /// Once per frame. `firing`: the player's guns; `full`: their cannon holds a full charge.
 pub fn Noises.update(mut n: Noises, mut s: engine.Sounds, firing: bool, full: bool, dt: f32) {

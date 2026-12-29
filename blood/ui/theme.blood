@@ -1,0 +1,64 @@
+/// One look for every menu and screen: a ship's instrument. Ink dial, bone lettering, hairline scales, one cool
+/// light for what is live, and one red needle that always means "you are here".
+namespace ui
+
+pub const BG: engine.Color = engine.Color { r: 0.020, g: 0.027, b: 0.036, a: 0.95 }
+pub const PANEL: engine.Color = engine.Color { r: 0.038, g: 0.050, b: 0.063, a: 0.97 }
+pub const WELL: engine.Color = engine.Color { r: 0.0, g: 0.004, b: 0.008, a: 0.55 }
+pub const LINE: engine.Color = engine.Color { r: 0.78, g: 0.86, b: 0.88, a: 0.17 }
+pub const LINE_STRONG: engine.Color = engine.Color { r: 0.78, g: 0.86, b: 0.88, a: 0.38 }
+pub const TEXT: engine.Color = engine.Color { r: 0.93, g: 0.92, b: 0.88 }
+/// Second in rank, but still 10:1 against a panel, and 6:1 in the pause menu in front of something white.
+pub const TEXT_DIM: engine.Color = engine.Color { r: 0.70, g: 0.74, b: 0.75 }
+pub const WHITE: engine.Color = engine.Color { r: 1.0, g: 1.0, b: 1.0 }
+pub const INK: engine.Color = engine.Color { r: 0.03, g: 0.045, b: 0.055 }
+pub const ACCENT: engine.Color = engine.Color { r: 0.52, g: 0.88, b: 0.94 }
+/// Marks the current entry, page or value. Never for text or danger.
+pub const NEEDLE: engine.Color = engine.Color { r: 0.90, g: 0.25, b: 0.15 }
+pub const FILL: engine.Color = engine.Color { r: 0.80, g: 0.90, b: 0.93, a: 0.055 }
+pub const FILL_HOVER: engine.Color = engine.Color { r: 0.80, g: 0.90, b: 0.93, a: 0.125 }
+
+/// Letter sizes in units.
+pub const BODY: f32 = 18.0
+pub const SMALL: f32 = 15.0
+pub const HEADING: f32 = 23.0
+pub const TITLE: f32 = 40.0
+pub const CORNER: f32 = 3.0
+
+pub fn faded(c: engine.Color, a: f32) -> engine.Color { engine.Color { a, ..c } }
+pub fn dimmed(c: engine.Color, by: f32) -> engine.Color { engine.Color { a: c.a * by, ..c } }
+pub fn lighter(c: engine.Color, by: f32) -> engine.Color { engine.Color { r: c.r + (1.0 - c.r) * by, g: c.g + (1.0 - c.g) * by, b: c.b + (1.0 - c.b) * by, a: c.a } }
+
+/// Colour vision: the alternatives differ in lightness and along the axis that stays visible, blue and orange for
+/// red-green blindness, teal and red for blue-yellow blindness.
+@derive(Copy, Eq, Show, std.EnumTag)
+pub enum Vision { Standard, Deuteranopia, Protanopia, Tritanopia }
+
+/// Colours that carry a meaning come from here, so that the colour vision setting reaches them.
+@derive(Copy) pub struct Signals { pub good: engine.Color, pub warn: engine.Color, pub bad: engine.Color }
+
+priv fn rgb(r: f32, g: f32, b: f32) -> engine.Color { engine.Color { r, g, b, a: 1.0 } }
+
+priv const SIGNALS: [Signals; 4] = [
+    Signals { good: rgb(0.50, 0.88, 0.60), warn: rgb(1.0, 0.74, 0.36), bad: rgb(1.0, 0.45, 0.38) },
+    Signals { good: rgb(0.42, 0.72, 1.0), warn: rgb(0.98, 0.92, 0.55), bad: rgb(1.0, 0.52, 0.10) },
+    Signals { good: rgb(0.40, 0.74, 1.0), warn: rgb(0.97, 0.94, 0.62), bad: rgb(1.0, 0.62, 0.05) },
+    Signals { good: rgb(0.25, 0.86, 0.80), warn: rgb(0.96, 0.92, 0.95), bad: rgb(1.0, 0.42, 0.50) },
+]
+
+pub fn Vision.signals(v: Vision) -> Signals { SIGNALS[v.tag()] }
+
+/// By faction in the order of `data.Faction`, per colour vision from Deuteranopia on.
+priv const FACTION_COLORS: [[engine.Color; 6]; 3] = [
+    [rgb(0.62, 0.92, 1.0), rgb(0.96, 0.88, 0.45), rgb(0.36, 0.58, 1.0), rgb(1.0, 0.48, 0.08), rgb(0.95, 0.95, 1.0), rgb(0.58, 0.52, 0.64)],
+    [rgb(0.62, 0.92, 1.0), rgb(0.97, 0.92, 0.55), rgb(0.36, 0.58, 1.0), rgb(1.0, 0.60, 0.05), rgb(0.95, 0.95, 1.0), rgb(0.58, 0.52, 0.64)],
+    [rgb(0.55, 0.95, 0.95), rgb(0.95, 0.90, 0.92), rgb(0.18, 0.72, 0.62), rgb(1.0, 0.24, 0.36), rgb(0.50, 0.62, 0.66), rgb(0.88, 0.55, 0.66)],
+]
+
+pub fn Vision.faction(v: Vision, f: data.Faction) -> engine.Color {
+    if v == .Standard {
+        let c = f.color()
+        return engine.Color { r: c.x, g: c.y, b: c.z }
+    }
+    FACTION_COLORS[v.tag() - 1][f.tag()]
+}

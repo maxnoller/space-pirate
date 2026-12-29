@@ -1,0 +1,264 @@
+/// Shapes that come and go while the game runs, like the surface of rocks that are shot at. `MeshData` can be made on
+/// any thread; `Renderer.shape` sends it to the card over the next pictures and keeps the old shape until then.
+namespace engine
+
+/// Some triangles of a mesh.
+@derive(Copy) pub struct Run { pub first: u32 = 0, pub count: u32 = 0 }
+
+pub struct MeshData {
+    /// 8 words each, as in the packs.
+    vertices: Vec<u32> = []
+    indices: Vec<u32> = []
+    /// Of each level of detail, and how far it is off in units of the shape.
+    levels: [Run; 4] = [Run { first: 0, count: 0 }; 4]
+    error: [f32; 4] = [0.0; 4]
+    /// A ball that holds everything.
+    middle: math.Vec3 = math.Vec3.ZERO
+    radius: f32 = 0.0
+    /// How rough it is, if the colours of its corners are simply its colours. Rocks have a material of their own.
+    pub painted: Option<f32> = .None
+}
+
+/// Adds triangles; `corners` count from the first of these points. Colours as bytes: red lowest.
+pub fn MeshData.add(mut m: MeshData, points: [math.Vec3], normals: [math.Vec3], colors: [u32], corners: [u32]) -> Run {
+    let base = (m.vertices.len() / 8).to_u32()
+    for i in 0..points.len() {
+        let p = points[i]
+        m.vertices.append_copy([p.x.to_bits(), p.y.to_bits(), p.z.to_bits(), pack_normal(normals[i]), 0xFFFF8000u32, 0u32, 0u32, colors[i]])
+    }
+    let run = Run { first: m.indices.len().to_u32(), count: corners.len().to_u32() }
+    for i in corners { m.indices.push(base + i) }
+    run
+}
+
+/// What is drawn from a distance at which an error of `error` does not show. Level 0 is the finest.
+pub fn MeshData.set_level(mut m: MeshData, level: u64, run: Run, error: f32) {
+    m.levels[level] = run
+    m.error[level] = error
+}
+
+/// The number of triangles' corners so far.
+pub fn MeshData.count(m: MeshData) -> u32 { m.indices.len().to_u32() }
+
+/// To be called last.
+pub fn MeshData.finish(mut m: MeshData) {
+    let (middle, radius) = m.ball(Run { first: 0, count: m.count() })
+    m.middle = middle
+    m.radius = radius
+    for i in 1..4 { if m.levels[i].count == 0 { m.levels[i] = m.levels[i - 1]; m.error[i] = m.error[i - 1] } }
+}
+
+/// A ball around some triangles.
+pub fn MeshData.ball(m: MeshData, run: Run) -> (math.Vec3, f32) {
+    if run.count == 0 { return (math.Vec3.ZERO, 0.0) }
+    let low = math.Vec3.splat(std.f32.INFINITY)
+    let high = low.neg()
+    let used = m.indices[run.first.to_u64()..(run.first + run.count).to_u64()]
+    for i in used { let p = m.point(i); low = low.min(p); high = high.max(p) }
+    let middle = low.add(high).scale(0.5)
+    let far: f32 = 0.0
+    for i in used { far = std.f32.max(far, m.point(i).distance_sq(middle)) }
+    (middle, std.f32.sqrt(far))
+}
+
+@inline priv fn MeshData.point(m: MeshData, i: u32) -> math.Vec3 {
+    let at = i.to_u64() * 8
+    math.Vec3.new(std.f32.from_bits(m.vertices[at]), std.f32.from_bits(m.vertices[at + 1]), std.f32.from_bits(m.vertices[at + 2]))
+}
+
+/// Free places in a buffer, in order.
+priv struct Space { free: Vec<(u32, u32)> }
+
+priv fn Space.take(mut s: Space, size: u32) -> Option<u32> {
+    let .Some(i) = s.free.find_index({ hole => hole.1 >= size }) else { return .None }
+    let (at, room) = s.free[i]
+    if room == size { let _ = s.free.try_remove(i) } else { s.free[i] = (at + size, room - size) }
+    .Some(at)
+}
+
+priv fn Space.give(mut s: Space, at: u32, size: u32) {
+    if size == 0 { return }
+    let i = s.free.find_index({ hole => hole.0 > at }) ?? s.free.len()
+    let first = at
+    let last = at + size
+    if i < s.free.len() && s.free[i].0 == last { last = last + s.free[i].1; let _ = s.free.try_remove(i) }
+    if i > 0 && s.free[i - 1].0 + s.free[i - 1].1 == at { first = s.free[i - 1].0; let _ = s.free.try_remove(i - 1); i = i - 1 }
+    s.free.push((first, last - first))
+    s.free.sort_by_key(|x: (u32, u32)| -> u32 { x.0 })
+}
+
+/// Where a shape is in the shared buffers, in vertices and indices.
+@derive(Copy) priv struct Room { vertices: u32 = 0, vertex_count: u32 = 0, indices: u32 = 0, index_count: u32 = 0 }
+
+/// A shape on its way to the card.
+priv struct Change { model: u64, data: MeshData, room: Option<Room> = .None, sent: u64 = 0 }
+
+/// Bytes for shapes in one picture. More would show as a stutter.
+priv const STEP_SPACE: u32 = 1024 * 1024
+priv const MADE_VERTEX_SPACE: u32 = 48 * 1024 * 1024
+priv const MADE_INDEX_SPACE: u32 = 32 * 1024 * 1024
+
+priv struct Shapes {
+    vertices: Space
+    indices: Space
+    /// By the number of the model.
+    rooms: Map<u64, Room> = Map.new()
+    changes: Vec<Change> = []
+    /// Numbers of models that are gone.
+    unused: Vec<u64> = []
+    staging: u64
+}
+
+pub fn Shapes.new(g: Gpu) -> Shapes needs { sdl.Sdl } fails { GpuError } {
+    Shapes {
+        vertices: Space { free: [(VERTEX_SPACE / 32, MADE_VERTEX_SPACE / 32)] }
+        indices: Space { free: [(INDEX_SPACE / 4, MADE_INDEX_SPACE / 4)] }
+        staging: g.staging(STEP_SPACE, false)?
+    }
+}
+
+/// A number for a shape of its own. Nothing is drawn for it before it has one.
+pub fn Renderer.new_shape(mut r: Renderer) -> u64 {
+    if r.shapes.unused.try_pop() is .Some(id) { return id }
+    r.models.push(Model.empty())
+    r.models.len() - 1
+}
+
+/// Gives it a shape, or another one.
+pub fn Renderer.shape(mut r: Renderer, id: u64, move data: MeshData) {
+    r.forget_change(id)
+    r.shapes.changes.push(Change { model: id, data })
+}
+
+/// Part of the triangles of another shape, which has to be there already and to stay.
+pub fn Renderer.part_of(mut r: Renderer, whole: u64, run: Run, middle: math.Vec3, radius: f32) -> u64 {
+    let id = r.new_shape()
+    let room = r.shapes.rooms.lookup(whole) ?? Room {}
+    r.models[id] = shape_model(room, [run; 4], [0.0; 4], middle, radius)
+    id
+}
+
+/// Whether there is something to draw for a number.
+pub fn Renderer.is_there(r: Renderer, id: u64) -> bool { r.models[id].parts.len() > 0 }
+
+/// Whether shapes are still on their way.
+pub fn Renderer.is_shaping(r: Renderer) -> bool { !r.shapes.changes.is_empty() }
+
+/// Gives a number from `new_shape` or `part_of` back. Not between `begin` and `end`.
+pub fn Renderer.drop_shape(mut r: Renderer, id: u64) {
+    r.forget_change(id)
+    if r.shapes.rooms.lookup(id) is .Some(room) { r.shapes.release(room); let _ = r.shapes.rooms.remove(id) }
+    r.models[id] = Model.empty()
+    r.shapes.unused.push(id)
+}
+
+/// Sends everything that waits, without a picture: for loading screens and tests.
+pub fn Renderer.finish_shapes(mut r: Renderer) needs { sdl.Sdl } fails { GpuError } {
+    while r.is_shaping() {
+        let before = r.shapes.changes.len()
+        let sent = r.shapes.changes[0].sent
+        let commands = checked(sdl.Sdl.acquire_commands(r.gpu.device), "commands")?
+        let copy = sdl.Sdl.begin_copy(commands)
+        send_shapes(mut r, copy)?
+        sdl.Sdl.end_copy(copy)
+        if !sdl.Sdl.submit(commands) { fail failure("submit") }
+        // No room for it.
+        if r.shapes.changes.len() == before && r.shapes.changes[0].sent == sent { return }
+    }
+}
+
+priv fn Shapes.release(mut s: Shapes, room: Room) {
+    s.vertices.give(room.vertices, room.vertex_count)
+    s.indices.give(room.indices, room.index_count)
+}
+
+priv fn Renderer.forget_change(mut r: Renderer, id: u64) {
+    let .Some(i) = r.shapes.changes.find_index({ c => c.model == id }) else { return }
+    if r.shapes.changes[i].room is .Some(room) { r.shapes.release(room) }
+    let _ = r.shapes.changes.try_remove(i)
+}
+
+priv fn shape_model(room: Room, levels: [Run; 4], error: [f32; 4], middle: math.Vec3, radius: f32) -> Model {
+    let part = Part { first: [0; 4], count: [0; 4], material: 0 }
+    let triangles: [u32; 4] = [0; 4]
+    for i in 0..4 {
+        part.first[i] = room.indices + levels[i].first
+        part.count[i] = levels[i].count
+        triangles[i] = levels[i].count / 3
+    }
+    Model { parts: [part], materials: [STONE], middle, radius, error, triangles, base: room.vertices.to_i32(), ..Model.empty() }
+}
+
+/// Copies what fits into one picture's share. A shape is used from the picture on in which its last bytes went.
+/// Everything is one queue, and SDL puts a barrier around each copy: places that were just given back may be written.
+priv fn send_shapes(mut r: Renderer, copy: u64) needs { sdl.Sdl } fails { GpuError } {
+    if r.shapes.changes.is_empty() { return }
+    let memory = checked(sdl.Sdl.map(r.gpu.device, r.shapes.staging, true), "map")?
+    // One mapping has to be ended before its bytes are copied.
+    let copies: Vec<(u32, sdl.BufferRegion)> = []
+    let used: u32 = 0
+    while !r.shapes.changes.is_empty() && used < STEP_SPACE {
+        let c = r.shapes.changes[0].data
+        let vertex_words = c.vertices.len()
+        let words = vertex_words + c.indices.len()
+        if r.shapes.changes[0].room is .None {
+            let (vertex_count, index_count) = ((vertex_words / 8).to_u32(), (words - vertex_words).to_u32())
+            let .Some(vertices) = r.shapes.vertices.take(vertex_count) else { break }
+            let .Some(indices) = r.shapes.indices.take(index_count) else { r.shapes.vertices.give(vertices, vertex_count); break }
+            r.shapes.changes[0].room = .Some(Room { vertices, vertex_count, indices, index_count })
+        }
+        let room = r.shapes.changes[0].room ?? Room {}
+        let sent = r.shapes.changes[0].sent
+        while sent < words && used < STEP_SPACE {
+            let fits = ((STEP_SPACE - used) / 4).to_u64()
+            let c = r.shapes.changes[0].data
+            let (from, end, buffer, to) = if sent < vertex_words {
+                (sent, std.num.min(vertex_words, sent + fits), r.geometry.vertices, room.vertices * 32 + (sent * 4).to_u32())
+            } else {
+                (sent, std.num.min(words, sent + fits), r.geometry.indices, room.indices * 4 + ((sent - vertex_words) * 4).to_u32())
+            }
+            let size = (end - from) * 4
+            let source = if sent < vertex_words { c.vertices[from..end] } else { c.indices[from - vertex_words..end - vertex_words] }
+            let _ = sdl.Sdl.copy_words(memory + used.to_u64(), source, size)
+            copies.push((used, sdl.BufferRegion { buffer, offset: to, size: size.to_u32() }))
+            used = used + size.to_u32()
+            sent = end
+        }
+        if sent < words { r.shapes.changes[0].sent = sent; break }
+        let .Some(done) = r.shapes.changes.try_remove(0) else { break }
+        if r.shapes.rooms.lookup(done.model) is .Some(old) { r.shapes.release(old) }
+        r.shapes.rooms.insert(done.model, room)
+        r.models[done.model] = shape_model(room, done.data.levels, done.data.error, done.data.middle, done.data.radius)
+        if done.data.painted is .Some(roughness) {
+            r.models[done.model].materials[0] = Material { block: [1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, roughness, 1.0, 0.0], blended: false, two_sided: false, textures: r.blank }
+        }
+    }
+    sdl.Sdl.unmap(r.gpu.device, r.shapes.staging)
+    for (offset, target) in copies { sdl.Sdl.upload_buffer(copy, sdl.BufferBinding { buffer: r.shapes.staging, offset }, target, false) }
+}
+
+test "space is given out, taken back and joined" {
+    let s = Space { free: [(100, 50)] }
+    let a = s.take(20) ?? 0
+    let b = s.take(20) ?? 0
+    let c = s.take(10) ?? 0
+    assert a == 100 && b == 120 && c == 140
+    assert s.take(1) is .None
+    s.give(b, 20)
+    s.give(a, 20)
+    assert s.free.len() == 1 && s.free[0] == (100, 40)
+    assert s.take(30) == .Some(100)
+    s.give(c, 10)
+    s.give(100, 30)
+    assert s.free.len() == 1 && s.free[0] == (100, 50)
+}
+
+test "a mesh counts its corners and knows how big it is" {
+    let m = MeshData {}
+    let up = [math.Vec3.Y, math.Vec3.Y, math.Vec3.Y]
+    let _ = m.add([math.Vec3.ZERO, math.Vec3.X, math.Vec3.Z], up, [0, 0, 0], [0, 1, 2])
+    let far = m.add([math.Vec3.new(4.0, 0.0, 0.0), math.Vec3.new(6.0, 0.0, 0.0), math.Vec3.new(5.0, 1.0, 0.0)], up, [0, 0, 0], [0, 2, 1])
+    assert far.first == 3 && far.count == 3 && m.indices[4] == 5
+    let (middle, radius) = m.ball(far)
+    assert middle == math.Vec3.new(5.0, 0.5, 0.0) && radius > 1.0 && radius < 1.2
+}

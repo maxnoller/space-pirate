@@ -1,0 +1,411 @@
+/// Everything the player can choose, in one table. The settings page is built from it, the file holds what differs
+/// from it, and `Settings.changed` tells the owner what to apply.
+namespace ui
+
+/// Values are kept as numbers: a switch is 0 or 1, a choice the place of its option, a size width * 10000 + height.
+@derive(Copy, Eq, Show, std.EnumTag)
+pub enum Setting {
+    WindowMode, Monitor, WindowSize, Sync, FrameLimit, RenderScale, Brightness, FovCockpit, FovChase
+    Preset, Smoothing, Filtering, Shadows, Glow, ModelDetail, AsteroidDistance, Dust
+    Master, Music, Effects, Engines, Interface, Voice, MuteUnfocused
+    MouseSensitivity, SteeringCircle, MouseDeadzone, MouseCurve, MouseInvertPitch, MouseInvertYaw, LookSensitivity
+    PadSteerDeadzone, PadMoveDeadzone, PadCurve, PadInvertPitch, PadInvertYaw, Vibration
+    AimAssist, FlightAssist, StartCamera, HeadMotion, CameraShake, SpeedEffect, HudScale, HudOpacity, Units, Autosave, Difficulty
+    UiScale, ColorVision, Subtitles, ReducedFlashing, ReducedMotion, BoostMode, FreeLookMode
+}
+
+const COUNT: u64 = 55
+
+@derive(Copy, Eq, Show, std.EnumTag)
+pub enum SettingPage { Display, Graphics, Audio, Controls, Bindings, Gameplay, Accessibility }
+
+pub const SETTING_PAGES: [SettingPage; 7] = [.Display, .Graphics, .Audio, .Controls, .Bindings, .Gameplay, .Accessibility]
+
+pub fn SettingPage.label(p: SettingPage) -> str {
+    match p {
+        .Display => "Display", .Graphics => "Graphics", .Audio => "Audio", .Controls => "Controls", .Bindings => "Key bindings",
+        .Gameplay => "Gameplay", .Accessibility => "Accessibility"
+    }
+}
+
+/// The page's section in the file.
+fn SettingPage.code(p: SettingPage) -> str {
+    match p {
+        .Display => "display", .Graphics => "graphics", .Audio => "audio", .Controls => "controls", .Bindings => "bindings",
+        .Gameplay => "gameplay", .Accessibility => "accessibility"
+    }
+}
+
+@derive(Copy, Eq) pub enum Kind { Switch, Range, Choice, Monitor, Size }
+@derive(Copy, Eq) pub enum Unit { Percent, Degrees, Tenths }
+
+/// An option: its name in the file and on the screen.
+pub struct Pick { pub code: str = "", pub label: str = "" }
+
+pub struct Def {
+    pub setting: Setting
+    pub page: SettingPage
+    /// Its name in the file; never changes.
+    pub code: str
+    pub section: str
+    pub label: str
+    pub help: str
+    pub kind: Kind = .Range
+    pub usual: f64 = 100.0
+    pub low: f64 = 0.0
+    pub high: f64 = 100.0
+    pub step: f64 = 5.0
+    pub unit: Unit = .Percent
+    pub picks: [Pick; 8] = [Pick {}, Pick {}, Pick {}, Pick {}, Pick {}, Pick {}, Pick {}, Pick {}]
+    /// Effect on the frame rate, 0 none to 3 strong.
+    pub cost: u64 = 0
+    /// Nothing reads it yet: kept in the file, but not shown.
+    pub hidden: bool = false
+}
+
+pub fn Def.count(d: Def) -> u64 {
+    let n: u64 = 0
+    for p in d.picks { if p.label != "" { n += 1 } }
+    n
+}
+
+priv const NONE: Pick = Pick {}
+priv const STEPS: [Pick; 8] = [Pick { code: "low", label: "Low" }, Pick { code: "medium", label: "Medium" }, Pick { code: "high", label: "High" }, NONE, NONE, NONE, NONE, NONE]
+priv const HOLD: [Pick; 8] = [Pick { code: "hold", label: "Hold" }, Pick { code: "toggle", label: "Press to toggle" }, NONE, NONE, NONE, NONE, NONE, NONE]
+
+/// In the order of `Setting`.
+pub const DEFS: [Def; 55] = [
+    Def { setting: .WindowMode, page: .Display, section: "Window", code: "window_mode", label: "Window mode", kind: .Choice, usual: 0.0,
+        picks: [Pick { code: "windowed", label: "Windowed" }, Pick { code: "borderless", label: "Borderless" }, Pick { code: "exclusive", label: "Exclusive fullscreen" }, NONE, NONE, NONE, NONE, NONE],
+        help: "Borderless covers the screen and switches quickly to other programs. Exclusive fullscreen can lower input delay." },
+    Def { setting: .Monitor, page: .Display, section: "Window", code: "monitor", label: "Monitor", kind: .Monitor, usual: -1.0,
+        help: "The screen the game opens on. Automatic leaves the window where it is." },
+    Def { setting: .WindowSize, page: .Display, section: "Window", code: "window_size", label: "Window size", kind: .Size, usual: 16000900.0,
+        help: "Size of the window. In fullscreen the game uses the full resolution of the monitor; lower the render scale instead to gain speed." },
+    Def { setting: .Sync, page: .Display, section: "Frame pacing", code: "vsync", label: "Vertical sync", kind: .Choice, usual: 1.0,
+        picks: [Pick { code: "off", label: "Off" }, Pick { code: "on", label: "On" }, Pick { code: "mailbox", label: "Mailbox" }, NONE, NONE, NONE, NONE, NONE],
+        help: "On removes tearing. Mailbox has less delay, but works the graphics card harder. A mode the driver does not offer falls back to On." },
+    Def { setting: .FrameLimit, page: .Display, section: "Frame pacing", code: "frame_limit", label: "Frame rate limit", kind: .Choice, usual: 0.0,
+        picks: [Pick { code: "off", label: "Unlimited" }, Pick { code: "30", label: "30" }, Pick { code: "60", label: "60" }, Pick { code: "90", label: "90" },
+            Pick { code: "120", label: "120" }, Pick { code: "144", label: "144" }, Pick { code: "165", label: "165" }, Pick { code: "240", label: "240" }],
+        help: "Upper limit in frames per second. A limit just below the refresh rate keeps the graphics card cool and quiet." },
+    Def { setting: .RenderScale, page: .Display, section: "Picture", code: "render_scale", label: "Render scale", low: 50.0, high: 150.0, cost: 3,
+        help: "Resolution of the 3D picture relative to the screen. Text and menus always stay sharp." },
+    Def { setting: .Brightness, page: .Display, section: "Picture", code: "brightness", label: "Brightness", low: 60.0, high: 150.0,
+        help: "Brightness of the 3D picture. Unlit hulls should be barely visible against the sky." },
+    Def { setting: .FovCockpit, page: .Display, section: "Picture", code: "fov_cockpit", label: "Field of view, cockpit", usual: 76.0, low: 60.0, high: 100.0, step: 1.0, unit: .Degrees, cost: 1,
+        help: "Vertical angle seen from the pilot's seat. Wide angles feel faster and make targets smaller." },
+    Def { setting: .FovChase, page: .Display, section: "Picture", code: "fov_chase", label: "Field of view, chase", usual: 68.0, low: 50.0, high: 95.0, step: 1.0, unit: .Degrees, cost: 1,
+        help: "Vertical angle of the camera behind the ship." },
+
+    Def { setting: .Preset, page: .Graphics, section: "Preset", code: "preset", label: "Quality", kind: .Choice, usual: 2.0, cost: 3,
+        picks: [Pick { code: "low", label: "Low" }, Pick { code: "medium", label: "Medium" }, Pick { code: "high", label: "High" }, Pick { code: "custom", label: "Custom" }, NONE, NONE, NONE, NONE],
+        help: "Sets every option on this page at once. Changing a single option turns this into Custom." },
+    Def { setting: .Smoothing, page: .Graphics, section: "Edges", code: "multisampling", label: "Multisampling", kind: .Choice, usual: 1.0, cost: 3,
+        picks: [Pick { code: "off", label: "Off" }, Pick { code: "4x", label: "4x" }, NONE, NONE, NONE, NONE, NONE, NONE],
+        help: "Smooths the outlines of ships and stations without blurring the picture." },
+    Def { setting: .Filtering, page: .Graphics, section: "Edges", code: "filtering", label: "Texture filtering", kind: .Choice, usual: 3.0, cost: 1,
+        picks: [Pick { code: "off", label: "Off" }, Pick { code: "2x", label: "2x" }, Pick { code: "4x", label: "4x" }, Pick { code: "8x", label: "8x" }, Pick { code: "16x", label: "16x" }, NONE, NONE, NONE],
+        help: "Keeps hull markings sharp when seen at a shallow angle." },
+    Def { setting: .Shadows, page: .Graphics, section: "Light", code: "shadows", label: "Shadows", kind: .Choice, usual: 2.0, cost: 2, picks: STEPS,
+        help: "Sharpness of the shadows cast by the sun." },
+    Def { setting: .Glow, page: .Graphics, section: "Light", code: "glow", label: "Glow", kind: .Choice, usual: 2.0, cost: 0,
+        picks: [Pick { code: "off", label: "Off" }, Pick { code: "low", label: "Subtle" }, Pick { code: "high", label: "Full" }, NONE, NONE, NONE, NONE, NONE],
+        help: "Light that bleeds from engines, weapons and the sun." },
+    Def { setting: .ModelDetail, page: .Graphics, section: "World", code: "model_detail", label: "Model detail", kind: .Choice, usual: 2.0, cost: 2, picks: STEPS,
+        help: "How early distant ships, stations and asteroids switch to simpler shapes." },
+    Def { setting: .AsteroidDistance, page: .Graphics, section: "World", code: "asteroid_distance", label: "Asteroid view distance", kind: .Choice, usual: 2.0, cost: 2, hidden: true,
+        picks: [Pick { code: "low", label: "Low" }, Pick { code: "medium", label: "Medium" }, Pick { code: "high", label: "High" }, Pick { code: "ultra", label: "Ultra" }, NONE, NONE, NONE, NONE],
+        help: "How far away asteroid belts are drawn: 7.5, 10, 12 or 18 kilometres." },
+    Def { setting: .Dust, page: .Graphics, section: "World", code: "dust", label: "Space dust", kind: .Choice, usual: 3.0, cost: 1,
+        picks: [Pick { code: "off", label: "Off" }, Pick { code: "low", label: "Low" }, Pick { code: "medium", label: "Medium" }, Pick { code: "high", label: "High" }, NONE, NONE, NONE, NONE],
+        help: "Fine particles that show your speed and direction." },
+
+    Def { setting: .Master, page: .Audio, section: "Volume", code: "master", label: "Overall", help: "Everything together." },
+    Def { setting: .Music, page: .Audio, section: "Volume", code: "music", label: "Music", usual: 70.0, help: "The music in the main menu." },
+    Def { setting: .Effects, page: .Audio, section: "Volume", code: "effects", label: "Weapons and impacts", help: "Guns, hits and explosions." },
+    Def { setting: .Engines, page: .Audio, section: "Volume", code: "engine", label: "Engines", help: "The hum of running engines." },
+    Def { setting: .Interface, page: .Audio, section: "Volume", code: "interface", label: "Interface", usual: 70.0, help: "Clicks and signals of menus and instruments." },
+    Def { setting: .Voice, page: .Audio, section: "Volume", code: "voice", label: "Voice", hidden: true, help: "Radio messages." },
+    Def { setting: .MuteUnfocused, page: .Audio, section: "Output", code: "mute_unfocused", label: "Mute in the background", kind: .Switch, usual: 0.0,
+        help: "Silences the game while another window is active." },
+
+    Def { setting: .MouseSensitivity, page: .Controls, section: "Mouse", code: "mouse_sensitivity", label: "Sensitivity", low: 20.0, high: 300.0,
+        help: "How far the steering cursor moves when you move the mouse." },
+    Def { setting: .SteeringCircle, page: .Controls, section: "Mouse", code: "steering_circle", label: "Steering circle", usual: 28.0, low: 14.0, high: 45.0, step: 1.0,
+        help: "Radius of the circle in which the mouse steers, as a part of the screen height. A larger circle steers more finely." },
+    Def { setting: .MouseDeadzone, page: .Controls, section: "Mouse", code: "mouse_deadzone", label: "Dead zone", usual: 6.0, high: 25.0, step: 1.0,
+        help: "Part of the circle around the centre in which the ship does not turn." },
+    Def { setting: .MouseCurve, page: .Controls, section: "Mouse", code: "mouse_curve", label: "Response curve", usual: 1.5, low: 1.0, high: 3.0, step: 0.1, unit: .Tenths,
+        help: "1.0 is linear. Higher values make small corrections finer and leave full turns at the edge." },
+    Def { setting: .MouseInvertPitch, page: .Controls, section: "Mouse", code: "mouse_invert_pitch", label: "Invert pitch", kind: .Switch, usual: 0.0,
+        help: "Pulling the mouse towards you raises the nose, like a flight stick." },
+    Def { setting: .MouseInvertYaw, page: .Controls, section: "Mouse", code: "mouse_invert_yaw", label: "Invert turn", kind: .Switch, usual: 0.0, help: "Swaps left and right." },
+    Def { setting: .LookSensitivity, page: .Controls, section: "Mouse", code: "look_sensitivity", label: "Free look sensitivity", low: 20.0, high: 300.0,
+        help: "Speed of looking around while free look is held." },
+    Def { setting: .PadSteerDeadzone, page: .Controls, section: "Gamepad", code: "pad_steer_deadzone", label: "Steering dead zone", usual: 15.0, low: 2.0, high: 50.0, step: 1.0,
+        help: "Raise this if the ship drifts while the stick is untouched." },
+    Def { setting: .PadMoveDeadzone, page: .Controls, section: "Gamepad", code: "pad_move_deadzone", label: "Throttle dead zone", usual: 20.0, low: 2.0, high: 50.0, step: 1.0,
+        help: "Raise this if the throttle creeps on its own." },
+    Def { setting: .PadCurve, page: .Controls, section: "Gamepad", code: "pad_curve", label: "Response curve", usual: 1.0, low: 1.0, high: 3.0, step: 0.1, unit: .Tenths,
+        help: "1.0 is linear. Higher values make small stick movements finer." },
+    Def { setting: .PadInvertPitch, page: .Controls, section: "Gamepad", code: "pad_invert_pitch", label: "Invert pitch", kind: .Switch, usual: 0.0,
+        help: "Pulling the stick back raises the nose, like a flight stick." },
+    Def { setting: .PadInvertYaw, page: .Controls, section: "Gamepad", code: "pad_invert_yaw", label: "Invert turn", kind: .Switch, usual: 0.0, help: "Swaps left and right." },
+    Def { setting: .Vibration, page: .Controls, section: "Gamepad", code: "vibration", label: "Vibration", usual: 70.0,
+        help: "Strength of the gamepad motors when you fire, boost or hit something." },
+
+    Def { setting: .AimAssist, page: .Gameplay, section: "Flight", code: "aim_assist", label: "Aim assist", kind: .Choice, usual: 2.0,
+        picks: [Pick { code: "off", label: "Off" }, Pick { code: "low", label: "Low" }, Pick { code: "high", label: "High" }, NONE, NONE, NONE, NONE, NONE],
+        help: "Bends your shots towards the point where they meet the target. It never steers the ship." },
+    Def { setting: .FlightAssist, page: .Gameplay, section: "Flight", code: "flight_assist", label: "Start with flight assist", kind: .Switch, usual: 1.0,
+        help: "Flight assist holds your speed and cancels drift. Without it the ship keeps moving the way you pushed it." },
+    Def { setting: .StartCamera, page: .Gameplay, section: "Flight", code: "camera", label: "Start in", kind: .Choice, usual: 1.0,
+        picks: [Pick { code: "cockpit", label: "Cockpit" }, Pick { code: "chase", label: "Chase view" }, NONE, NONE, NONE, NONE, NONE, NONE],
+        help: "The view when a game begins." },
+    Def { setting: .HeadMotion, page: .Gameplay, section: "Sense of motion", code: "head_motion", label: "Head motion", high: 150.0, step: 10.0,
+        help: "How far the pilot's head and the chase camera give way when the ship accelerates." },
+    Def { setting: .CameraShake, page: .Gameplay, section: "Sense of motion", code: "camera_shake", label: "Camera shake", high: 150.0, step: 10.0, help: "Shaking while boosting." },
+    Def { setting: .SpeedEffect, page: .Gameplay, section: "Sense of motion", code: "speed_effect", label: "Speed effect", high: 150.0, step: 10.0,
+        help: "How much the view widens at high speed." },
+    Def { setting: .HudScale, page: .Gameplay, section: "Instruments", code: "hud_scale", label: "Instrument size", low: 70.0, high: 150.0,
+        help: "Size of the flight instruments. Menus follow the interface scale instead." },
+    Def { setting: .HudOpacity, page: .Gameplay, section: "Instruments", code: "hud_opacity", label: "Instrument opacity", low: 30.0, help: "Transparency of the flight instruments." },
+    Def { setting: .Units, page: .Gameplay, section: "Instruments", code: "units", label: "Units", kind: .Choice, usual: 0.0,
+        picks: [Pick { code: "metric", label: "m/s, km" }, Pick { code: "road", label: "km/h, km" }, Pick { code: "imperial", label: "mph, miles" }, NONE, NONE, NONE, NONE, NONE],
+        help: "Units for speed and distance on the instruments." },
+    Def { setting: .Autosave, page: .Gameplay, section: "Game", code: "autosave", label: "Autosave", kind: .Choice, usual: 2.0,
+        picks: [Pick { code: "off", label: "Off" }, Pick { code: "5", label: "5 min" }, Pick { code: "10", label: "10 min" }, Pick { code: "15", label: "15 min" }, Pick { code: "30", label: "30 min" }, NONE, NONE, NONE],
+        help: "Time between automatic saves. The last three are kept." },
+    Def { setting: .Difficulty, page: .Gameplay, section: "Game", code: "difficulty", label: "Difficulty of new games", kind: .Choice, usual: 1.0,
+        picks: [Pick { code: "relaxed", label: "Relaxed" }, Pick { code: "standard", label: "Standard" }, Pick { code: "hard", label: "Hard" }, NONE, NONE, NONE, NONE, NONE],
+        help: "Preselected when you start a new game. A running game keeps its own." },
+
+    Def { setting: .UiScale, page: .Accessibility, section: "Reading", code: "ui_scale", label: "Interface scale", low: 75.0, high: 150.0, help: "Size of all menus and screens. Text grows with it." },
+    Def { setting: .ColorVision, page: .Accessibility, section: "Reading", code: "color_vision", label: "Colour vision", kind: .Choice, usual: 0.0,
+        picks: [Pick { code: "off", label: "Standard" }, Pick { code: "deuteranopia", label: "Deuteranopia" }, Pick { code: "protanopia", label: "Protanopia" }, Pick { code: "tritanopia", label: "Tritanopia" }, NONE, NONE, NONE, NONE],
+        help: "Replaces the colours of friends, enemies and warnings with ones that are easy to tell apart. Deuteranopia and protanopia are red-green, tritanopia is blue-yellow." },
+    Def { setting: .Subtitles, page: .Accessibility, section: "Reading", code: "subtitles", label: "Subtitles", kind: .Switch, usual: 1.0, hidden: true, help: "Shows radio messages as text." },
+    Def { setting: .ReducedFlashing, page: .Accessibility, section: "Motion and light", code: "reduced_flashing", label: "Reduce flashing", kind: .Switch, usual: 0.0,
+        help: "Dims muzzle flashes, explosions and the flare of the boost engine." },
+    Def { setting: .ReducedMotion, page: .Accessibility, section: "Motion and light", code: "reduced_motion", label: "Reduce motion", kind: .Switch, usual: 0.0,
+        help: "Switches off camera shake, head motion and the widening view, holds the menu camera still and skips fades." },
+    Def { setting: .BoostMode, page: .Accessibility, section: "Holding buttons", code: "boost_mode", label: "Boost", kind: .Choice, usual: 0.0, picks: HOLD,
+        help: "Press to toggle: the first press starts the boost, the second ends it." },
+    Def { setting: .FreeLookMode, page: .Accessibility, section: "Holding buttons", code: "free_look_mode", label: "Free look", kind: .Choice, usual: 0.0, picks: HOLD,
+        help: "Press to toggle: the first press starts looking around, the second returns to steering." },
+]
+
+/// What the presets Low, Medium and High set. The rest is taste.
+priv const PRESETS: [(Setting, [f64; 3]); 6] = [
+    (.Smoothing, [0.0, 1.0, 1.0]), (.Filtering, [1.0, 2.0, 3.0]), (.Shadows, [0.0, 1.0, 2.0]), (.ModelDetail, [0.0, 1.0, 2.0]),
+    (.AsteroidDistance, [0.0, 1.0, 2.0]), (.Dust, [1.0, 2.0, 3.0]),
+]
+priv const CUSTOM: f64 = 3.0
+
+/// Can leave the player in front of a black screen: they count only once confirmed.
+pub const RISKY: [Setting; 3] = [.WindowMode, .Monitor, .WindowSize]
+
+/// What the computer offers; the owner fills it in.
+pub struct Machine {
+    pub monitors: Vec<engine.Monitor> = []
+}
+
+pub struct Settings {
+    values: Vec<f64>
+    /// What the owner has not applied yet, in the order it changed.
+    pub changed: Vec<Setting> = []
+    pub bindings_changed: bool = false
+    /// The file does not know the latest values.
+    pub dirty: bool = false
+    /// Old values of a risky change that waits for the player's word. The file keeps the old ones.
+    trial: Vec<(Setting, f64)> = []
+}
+
+pub fn Settings.new() -> Settings { Settings { values: [d.usual for d in DEFS] } }
+
+pub fn Settings.get(s: Settings, k: Setting) -> f64 { s.values[k.tag()] }
+pub fn Settings.on(s: Settings, k: Setting) -> bool { s.get(k) != 0.0 }
+/// The place of the chosen option.
+pub fn Settings.pick(s: Settings, k: Setting) -> u64 { s.get(k).max(0.0).to_u64() }
+/// Percent as a factor.
+pub fn Settings.share(s: Settings, k: Setting) -> f32 { (s.get(k) / 100.0).to_f32() }
+pub fn Settings.is_usual(s: Settings, k: Setting) -> bool { s.get(k) == DEFS[k.tag()].usual }
+
+/// The nearest value that fits the setting.
+pub fn Setting.fitting(k: Setting, value: f64) -> f64 {
+    let d = DEFS[k.tag()]
+    if !std.f64.is_finite(value) { return d.usual }
+    match d.kind {
+        .Switch => if value != 0.0 { 1.0 } else { 0.0 }
+        .Range => std.f64.clamp(d.low + std.f64.round((value - d.low) / d.step) * d.step, d.low, d.high)
+        .Choice => if value >= 0.0 && value < d.count().to_f64() { std.f64.floor(value) } else { d.usual }
+        // It may be unplugged right now; applying falls back without forgetting it.
+        .Monitor => std.f64.clamp(std.f64.floor(value), -1.0, 15.0)
+        .Size => {
+            let (w, h) = size_of(value)
+            if w >= 640 && h >= 360 && w <= 16384 && h <= 9999 { std.f64.floor(value) } else { d.usual }
+        }
+    }
+}
+
+pub fn size_of(value: f64) -> (u32, u32) {
+    let n = std.f64.clamp(value, 0.0, 999999999.0).to_u32()
+    (n / 10000, n % 10000)
+}
+
+fn Settings.put(mut s: Settings, k: Setting, value: f64) {
+    s.values[k.tag()] = value
+    s.changed.push(k)
+    s.dirty = true
+}
+
+/// Changes a setting; the owner learns of it through `changed`.
+pub fn Settings.set(mut s: Settings, k: Setting, value: f64) {
+    let v = k.fitting(value)
+    if v == s.get(k) { return }
+    s.put(k, v)
+    if k == .Preset {
+        if v != CUSTOM { for (option, by) in PRESETS { if s.get(option) != by[v.to_u64()] { s.put(option, by[v.to_u64()]) } } }
+    } else if PRESETS.any(|p: (Setting, [f64; 3])| -> bool { p.0 == k }) {
+        let now = s.matching_preset()
+        if s.get(.Preset) != now { s.put(.Preset, now) }
+    }
+}
+
+/// The preset the options add up to, or Custom.
+fn Settings.matching_preset(s: Settings) -> f64 {
+    for i in 0..3 {
+        let same = true
+        for (option, by) in PRESETS { if s.get(option) != by[i] { same = false } }
+        if same { return i.to_f64() }
+    }
+    CUSTOM
+}
+
+pub fn Settings.reset(mut s: Settings, k: Setting) { s.set(k, DEFS[k.tag()].usual) }
+
+pub fn Settings.reset_page(mut s: Settings, page: SettingPage) { for d in DEFS { if d.page == page && !d.hidden { s.set(d.setting, d.usual) } } }
+
+/// Tells the owner to apply everything, as after reading the file.
+pub fn Settings.announce(mut s: Settings) { s.changed = [d.setting for d in DEFS] }
+
+// --- Risky changes -------------------------------------------------------------------------------------------
+
+/// Remembers the value, so that the change that follows can be undone. A crash also undoes it.
+pub fn Settings.try_out(mut s: Settings, k: Setting) {
+    if s.trial.any(|t: (Setting, f64)| -> bool { t.0 == k }) { return }
+    s.trial.push((k, s.get(k)))
+}
+
+pub fn Settings.is_trying(s: Settings) -> bool { s.trial.len() > 0 }
+pub fn Settings.keep(mut s: Settings) { s.trial.clear(); s.dirty = true }
+
+pub fn Settings.revert(mut s: Settings) {
+    let old = std.mem.replace(mut s.trial, [])
+    for (k, v) in old { s.set(k, v) }
+}
+
+// --- For people ----------------------------------------------------------------------------------------------
+
+pub fn Setting.text(k: Setting, value: f64, machine: Machine) -> str {
+    let d = DEFS[k.tag()]
+    match d.kind {
+        .Switch => if value != 0.0 { "On" } else { "Off" }
+        .Range => match d.unit { .Percent => "${std.f64.round(value).to_i64()} %", .Degrees => "${std.f64.round(value).to_i64()}°", .Tenths => tenths(value) }
+        .Choice => d.picks[value.max(0.0).to_u64()].label.clone()
+        .Monitor => {
+            let i = value.max(0.0).to_u64()
+            if value < 0.0 { "Automatic" } else if i < machine.monitors.len() { let m = machine.monitors[i]; "${i + 1}: ${m.width} x ${m.height}" } else { "${i + 1}: not connected" }
+        }
+        .Size => { let (w, h) = size_of(value); "$w x $h" }
+    }
+}
+
+priv const SIZES: [(u32, u32); 10] = [(1280, 720), (1366, 768), (1600, 900), (1920, 1080), (1920, 1200), (2560, 1080), (2560, 1440), (2560, 1600), (3440, 1440), (3840, 2160)]
+
+/// The values a list offers; some depend on the computer.
+pub fn Settings.choices(s: Settings, k: Setting, machine: Machine) -> Vec<f64> {
+    let d = DEFS[k.tag()]
+    match d.kind {
+        .Monitor => { let out = [-1.0]; for i in 0..machine.monitors.len() { out.push(i.to_f64()) }; out }
+        .Size => {
+            let (most_w, most_h) = (0u32, 0u32)
+            for m in machine.monitors { most_w = std.num.max(most_w, m.width); most_h = std.num.max(most_h, m.height) }
+            let out: Vec<f64> = []
+            for (w, h) in SIZES { if most_w == 0 || w <= most_w && h <= most_h { out.push(w.to_f64() * 10000.0 + h.to_f64()) } }
+            let now = s.get(k)
+            if !out.contains(now) { out.push(now) }
+            out
+        }
+        _ => [i.to_f64() for i in 0..d.count()]
+    }
+}
+
+/// Why it has no effect at the moment, or nothing.
+pub fn Settings.idle_reason(s: Settings, k: Setting) -> str {
+    match k {
+        .WindowSize => if s.pick(.WindowMode) == 1 { "Borderless uses the resolution of the monitor." } else { "" }
+        .HeadMotion | .CameraShake | .SpeedEffect => if s.on(.ReducedMotion) { "Switched off by Reduce motion on the Accessibility page." } else { "" }
+        _ => ""
+    }
+}
+
+// --- For the engine ------------------------------------------------------------------------------------------
+
+pub fn Settings.window(s: Settings) -> engine.WindowSettings {
+    let (width, height) = size_of(s.get(.WindowSize))
+    let limits: [u32; 8] = [0, 30, 60, 90, 120, 144, 165, 240]
+    engine.WindowSettings {
+        mode: match s.pick(.WindowMode) { 0 => .Windowed, 1 => .Borderless, _ => .Exclusive }, monitor: s.get(.Monitor).to_i32(), width, height,
+        present: match s.pick(.Sync) { 0 => .Immediate, 1 => .Vsync, _ => .Mailbox }, frame_limit: limits[s.pick(.FrameLimit)],
+    }
+}
+
+pub fn Settings.quality(s: Settings) -> engine.Quality {
+    let shadows: [u32; 3] = [1024, 1536, 2048]
+    let errors: [f32; 3] = [2.2, 1.3, 0.7]
+    let filters: [f32; 5] = [1.0, 2.0, 4.0, 8.0, 16.0]
+    engine.Quality {
+        shadow_size: shadows[s.pick(.Shadows)], samples: if s.pick(.Smoothing) == 0 { 1 } else { 4 }, lod_pixels: errors[s.pick(.ModelDetail)],
+        anisotropy: filters[s.pick(.Filtering)], scale: s.share(.RenderScale),
+    }
+}
+
+pub fn Settings.exposure(s: Settings) -> f32 { s.share(.Brightness) }
+pub fn Settings.bloom(s: Settings) -> f32 { let steps: [f32; 3] = [0.0, 0.35, 0.7]; steps[s.pick(.Glow)] }
+/// Seconds between automatic saves; 0: never.
+pub fn Settings.autosave(s: Settings) -> f64 { let minutes: [f64; 5] = [0.0, 5.0, 10.0, 15.0, 30.0]; minutes[s.pick(.Autosave)] * 60.0 }
+pub fn Settings.vision(s: Settings) -> Vision { match s.pick(.ColorVision) { 0 => .Standard, 1 => .Deuteranopia, 2 => .Protanopia, _ => .Tritanopia } }
+pub fn Settings.units(s: Settings) -> Units { match s.pick(.Units) { 0 => .Metric, 1 => .Road, _ => .Imperial } }
+/// How much of the pilot's head motion, the shaking and the widening view is left.
+pub fn Settings.motion(s: Settings, k: Setting) -> f32 { if s.on(.ReducedMotion) { 0.0 } else { s.share(k) } }
+/// How much of the dust is drawn.
+pub fn Settings.dust(s: Settings) -> f32 { s.pick(.Dust).to_f32() / 3.0 }
+/// Brightness of muzzle flashes, explosions and the kick of the boost engine.
+pub fn Settings.flash(s: Settings) -> f32 { if s.on(.ReducedFlashing) { 0.25 } else { 1.0 } }
+
+/// Which way a stick turns the ship.
+pub fn Settings.direction(s: Settings, yaw: Setting, pitch: Setting) -> math.Vec2 { math.Vec2.new(if s.on(yaw) { -1.0 } else { 1.0 }, if s.on(pitch) { -1.0 } else { 1.0 }) }
+
+/// `focused`: the player is at this window and not at another one.
+pub fn Settings.set_volumes(s: Settings, mut sounds: engine.Sounds, focused: bool) {
+    let buses: [(engine.Bus, Setting); 5] = [(.Music, .Music), (.Effects, .Effects), (.Engine, .Engines), (.Interface, .Interface), (.Voice, .Voice)]
+    for (bus, k) in buses { sounds.set_bus(bus, s.get(k).to_f32()) }
+    sounds.set_master(if !focused && s.on(.MuteUnfocused) { 0.0 } else { s.get(.Master).to_f32() })
+}
+
+priv const STEERING: [str; 4] = ["pitch_up", "pitch_down", "yaw_left", "yaw_right"]
+priv const MOVING: [str; 8] = ["thrust_forward", "thrust_back", "strafe_left", "strafe_right", "thrust_up", "thrust_down", "roll_left", "roll_right"]
+
+/// Dead zones of the sticks, and which buttons switch instead of being held.
+pub fn Settings.set_actions(s: Settings, mut a: engine.Actions) {
+    for i in 0..a.list.len() {
+        let name = a.list[i].name
+        if STEERING.any(|n: str| -> bool { n == name }) { a.list[i].deadzone = s.share(.PadSteerDeadzone) }
+        if MOVING.any(|n: str| -> bool { n == name }) { a.list[i].deadzone = s.share(.PadMoveDeadzone) }
+        if name == "boost" { a.list[i].toggles = s.pick(.BoostMode) == 1 }
+        if name == "free_look" { a.list[i].toggles = s.pick(.FreeLookMode) == 1 }
+        if !a.list[i].toggles { a.release(i) }
+    }
+}

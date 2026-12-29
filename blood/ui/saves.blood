@@ -1,0 +1,206 @@
+/// Saved games on disk: one file per slot with a line about the game before the game itself, so that a list of saves
+/// reads only the beginnings of the files; and a picture beside it.
+///
+///     {"title":"Cinder Reach 1","pilot":"Mara Voss",...}
+///     {"version":1,"galaxy":{...}}
+namespace ui
+
+/// What a player knows a game by.
+@derive(Eq, Show, core.Saved)
+pub struct Facts {
+    pub pilot: str = ""
+    pub ship: str = ""
+    pub sector: str = ""
+    pub credits: i64 = 0
+    /// Seconds.
+    pub played: f64 = 0.0
+    pub difficulty: sim.Difficulty = .Normal
+}
+
+pub fn facts(g: sim.Galaxy) -> Facts {
+    let f = Facts { credits: g.credits, played: g.time, difficulty: g.difficulty }
+    if g.player_slot() is .Some(slot) {
+        f.pilot = g.ships[slot].pilot.clone()
+        f.ship = g.ships[slot].name.clone()
+        f.sector = g.sectors[g.ships[slot].sector].name.clone()
+    }
+    f
+}
+
+pub fn difficulty_name(d: sim.Difficulty) -> str { match d { .Easy => "Relaxed", .Normal => "Standard", .Hard => "Hard" } }
+
+/// The first line of a file.
+@derive(core.Saved)
+priv struct Header {
+    title: str = ""
+    facts: Facts = Facts {}
+    /// Seconds since 1970.
+    saved: i64 = 0
+}
+
+@derive(Copy, Eq, Show) pub enum SaveKind { Manual, Quick, Auto }
+
+pub struct SaveEntry {
+    /// The name of its file, without ending.
+    pub slot: str
+    pub kind: SaveKind
+    pub title: str
+    pub facts: Facts
+    pub saved: i64
+    /// "2026-12-29  00:33" where the player lives.
+    pub date: str
+}
+
+pub const QUICK: str = "quicksave"
+const AUTOSAVES: u64 = 3
+priv const ENDING: str = ".save"
+/// More than any first line needs.
+priv const MOST_HEADER: u64 = 4096
+
+pub struct Saves {
+    /// Where the files lie.
+    pub folder: str
+    /// The newest first.
+    pub list: Vec<SaveEntry> = []
+}
+
+pub fn Saves.new(folder: str) -> Saves { Saves { folder: folder.clone() } }
+
+fn Saves.path(s: Saves, slot: str) -> str { std.path.join(s.folder, "$slot$ENDING") }
+pub fn Saves.picture_path(s: Saves, slot: str) -> str { std.path.join(s.folder, "$slot.jpg") }
+
+pub fn Saves.find(s: Saves, slot: str) -> Option<u64> { s.list.find_index(|e: SaveEntry| -> bool { e.slot == slot }) }
+
+priv fn kind_of(slot: str) -> SaveKind { if slot == QUICK { .Quick } else if slot.starts_with("autosave_") { .Auto } else { .Manual } }
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Date and time of a moment for the player; in UTC if the computer does not know its zone.
+pub fn when(seconds: i64) -> str needs { std.sys.Clock } {
+    let t = std.time.Timestamp { ns: std.num.clamp(seconds, 0, 9_000_000_000) * 1_000_000_000 }
+    let at = std.time.local(t) catch { std.sys.IoError { .. } => std.time.utc(t) }
+    "${at.date.year}-${two(at.date.month.to_u64())}-${two(at.date.day.to_u64())}  ${two(at.time.hour.to_u64())}:${two(at.time.minute.to_u64())}"
+}
+
+/// Looks through the folder. Files that are no saved games are left out.
+pub fn Saves.refresh(mut s: Saves) needs { std.sys.Clock, std.sys.Fs } {
+    s.list = []
+    let files = std.sys.Fs.list(s.folder) ?? []
+    for file in files {
+        if !file.name.ends_with(ENDING) { continue }
+        let slot = file.name[0..file.name.len() - ENDING.len()].clone()
+        let start = read_start(s.path(slot)) ?? []
+        let end = start.find_index(|b: u8| -> bool { b == 10 }) ?? 0
+        if end == 0 { continue }
+        let line = start.slice(0, end)
+        let h = core.load<Header>(line) catch { std.json.Bad { .. } => { continue } }
+        s.list.push(SaveEntry { date: when(h.saved), kind: kind_of(slot), slot, title: h.title, facts: h.facts, saved: h.saved })
+    }
+    s.list.sort_by(|a: SaveEntry, b: SaveEntry| -> std.Ordering { if a.saved != b.saved { b.saved.cmp(a.saved) } else { a.slot.cmp(b.slot) } })
+}
+
+priv fn read_start(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Read)?
+    let into = std.bytes.Bytes.new()
+    while into.len() < MOST_HEADER {
+        let n = std.sys.Fs.read_some(file, mut into) ?? 0
+        if n == 0 { break }
+    }
+    std.sys.Fs.close(move file)?
+    std.bytes.Bytes.into_vec(move into)
+}
+
+/// A slot for a new game of the player's.
+pub fn Saves.new_slot(s: Saves) -> str {
+    let n: u64 = 1
+    while s.find("save_$n").is_some() { n += 1 }
+    "save_$n"
+}
+
+/// The next automatic slot: a free one, or else the oldest.
+pub fn Saves.auto_slot(s: Saves) -> str {
+    let oldest = "autosave_1"
+    let since = std.i64.MAX
+    for n in 1..AUTOSAVES + 1 {
+        let slot = "autosave_$n"
+        let .Some(i) = s.find(slot) else { return slot }
+        if s.list[i].saved < since { since = s.list[i].saved; oldest = slot }
+    }
+    oldest
+}
+
+/// A name for a new save: the sector and the next free number.
+pub fn Saves.suggestion(s: Saves, sector: str) -> str {
+    let place = if sector == "" { "Game" } else { sector.clone() }
+    let n: u64 = 1
+    while s.list.any(|e: SaveEntry| -> bool { e.title == "$place $n" }) { n += 1 }
+    "$place $n"
+}
+
+pub fn title_for(slot: str) -> str { match kind_of(slot) { .Quick => "Quick save", .Auto => "Autosave ${slot[9..slot.len()]}", .Manual => slot.clone() } }
+
+/// A game packed for the disk. Packing takes a millisecond or two, `deliver` waits for the disk, which can take a
+/// hundred times as long: in flight that is work for another thread.
+pub struct Parcel {
+    slot: str
+    path: str
+    picture_path: str
+    bytes: Vec<u8>
+    picture: Option<image.Image>
+    /// The game's time.
+    time: f64
+}
+
+pub struct Receipt {
+    pub slot: str
+    pub time: f64
+    /// Empty if the game is saved.
+    pub trouble: str = ""
+}
+
+pub fn Saves.pack(s: Saves, slot: str, title: str, g: sim.Galaxy, move picture: Option<image.Image>) -> Parcel needs { std.sys.Clock } {
+    let bytes = core.save(Header { title: title.clone(), facts: facts(g), saved: std.time.wall_ns() / 1_000_000_000 })
+    bytes.push(10)
+    bytes.append_copy(g.save())
+    Parcel { slot: slot.clone(), path: s.path(slot), picture_path: s.picture_path(slot), bytes: move bytes, picture: move picture, time: g.time }
+}
+
+/// Writes the game. A crash or a full disk leaves the old one.
+pub fn Parcel.deliver(p: Parcel) -> Receipt needs { std.sys.Fs } {
+    let done = Receipt { slot: p.slot.clone(), time: p.time }
+    p.write_game() catch { std.sys.IoError { .. } => { done.trouble = "The file cannot be written: ${p.path}"; return done } }
+    // A save without a picture is still a save, and one with the picture of another game is worse.
+    let small: Vec<u8> = if p.picture is .Some(shot) { image.jpeg_encode(shot, 88) ?? [] } else { [] }
+    let shown = small.len() > 0
+    if shown { std.sys.Fs.write(p.picture_path, small) catch { std.sys.IoError { .. } => { shown = false } } }
+    if !shown { std.sys.Fs.remove(p.picture_path) ?? () }
+    done
+}
+
+priv fn Parcel.write_game(p: Parcel) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(p.path) ?? ".")?
+    std.sys.Fs.write(p.path, p.bytes)?
+}
+
+pub fn Saves.read(s: Saves, slot: str) -> sim.Galaxy needs { std.sys.Fs } fails { sim.Unreadable } {
+    let bytes = std.sys.Fs.read(s.path(slot)) catch { std.sys.IoError { .. } => { fail sim.Unreadable { why: "The file cannot be read" } } }
+    let end = bytes.find_index(|b: u8| -> bool { b == 10 }) ?? bytes.len()
+    if end >= bytes.len() { fail sim.Unreadable { why: "This is not a saved game" } }
+    sim.load_game(bytes[end + 1..bytes.len()])?
+}
+
+pub fn Saves.remove(mut s: Saves, slot: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove(s.path(slot))?
+    s.drop_picture(slot)
+    s.refresh()
+}
+
+/// An old picture that cannot be removed does no harm: a page only shows those of games it lists.
+priv fn Saves.drop_picture(s: Saves, slot: str) needs { std.sys.Fs } { std.sys.Fs.remove(s.picture_path(slot)) ?? () }
+
+pub fn Saves.picture(s: Saves, slot: str) -> Option<image.Image> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(s.picture_path(slot)) ?? []
+    if bytes.is_empty() { return .None }
+    let p = image.decode(bytes, image.Caps.default()) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { return .None } }
+    .Some(p)
+}

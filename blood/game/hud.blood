@@ -24,10 +24,15 @@ priv const GAUGE_HEIGHT: f32 = 220.0
 pub struct Hud {
     /// Pixels per unit of the design, which is 1080 high.
     ui: f32
+    /// From the settings: size, opacity, and the radius of the steering circle as a part of the height.
+    pub scale: f32 = 1.0
+    pub opacity: f32 = 1.0
+    pub circle: f32 = 0.28
     size: math.Vec2
     message: str = ""
     message_left: f32 = 0.0
     fps: f32 = 60.0
+    pub perf: Perf = Perf {}
     /// How far away the crosshair is drawn: as far as the target, because the chase camera is not on the gun line.
     nose: f32 = NOSE_DISTANCE
     hit_left: f32 = 0.0
@@ -84,7 +89,7 @@ pub fn Hud.target(h: Hud, s: session.Session) -> Option<collide.Of> {
 
 pub fn Hud.draw(mut h: Hud, mut c: engine.Canvas, r: engine.Renderer, s: session.Session, scene: Scene, stick: session.Controls, camera: CameraRig, shown: Shown, dt: f32) {
     let (w, height) = (r.width().to_f32(), r.height().to_f32())
-    h.ui = height / 1080.0
+    h.ui = height / 1080.0 * h.scale
     h.size = math.Vec2.new(w, height)
     h.message_left = std.f32.max(h.message_left - dt, 0.0)
     h.hit_left = std.f32.max(h.hit_left - dt, 0.0)
@@ -94,7 +99,7 @@ pub fn Hud.draw(mut h: Hud, mut c: engine.Canvas, r: engine.Renderer, s: session
     if flying { h.draw_contacts(mut c, r, s, scene, shown, dt) }
     h.draw_panels(mut c, r, s, camera, flying, shown, dt)
     if flying { if s.world.find(s.player.ship) is .Some(i) { h.instruments(mut c, r, s, i, stick, camera, shown, dt) } }
-    h.text(mut c, r.font, w - 24.0 * ui, 36.0 * ui, "${h.fps.round().to_i32()} FPS", 17.0, HUD_LABEL, .Right)
+    if h.perf.is_on { h.perf.draw(mut c, r) } else { h.text(mut c, r.font, w - 24.0 * ui, 36.0 * ui, "${h.fps.round().to_i32()} FPS", 17.0, HUD_LABEL, .Right) }
     if !shown.captured { h.text(mut c, r.font, w * 0.5, height * 0.3, "MOUSE RELEASED  -  CLICK TO FLY", 22.0, HUD_WARN, .Middle) }
     if h.message_left > 0.0 {
         h.text(mut c, r.font, w * 0.5, height * 0.2, h.message, 30.0, faded(HUD_MAIN, std.f32.min(h.message_left / 0.4, 1.0)), .Middle)
@@ -161,7 +166,7 @@ priv fn Hud.instruments(mut h: Hud, mut c: engine.Canvas, r: engine.Renderer, s:
 
     // The circle the mouse steers in.
     let line = std.f32.max(1.2 * ui, 1.0)
-    let radius = CIRCLE * h.size.y
+    let radius = h.circle * h.size.y
     let dead = pilot.deadzone.to_f32()
     ring(mut c, middle, radius, line, HUD_FAINT)
     ring(mut c, middle, radius * dead, line, HUD_DIM)
@@ -252,7 +257,7 @@ priv fn Hud.bracket(h: Hud, mut c: engine.Canvas, r: engine.Renderer, s: session
         c.box(left, top - 6.0 * ui, 56.0 * ui * share.to_f32(), 4.0 * ui, HUD_SHIELD, 0.0)
     }
     if craft.tracker is .Some(tracker) { if tracker.locked { h.text(mut c, r.font, p.x, p.y + size + 40.0 * ui, "LOCKED", 13.0, color, .Middle) } }
-    h.text(mut c, r.font, p.x, p.y + size + 23.0 * ui, distance_text(core.distance(at, shown.own.position)), 17.0, color, .Middle)
+    h.text(mut c, r.font, p.x, p.y + size + 23.0 * ui, h.contacts.units.distance(core.distance(at, shown.own.position)), 17.0, color, .Middle)
     if away > SHOT_RANGE { return }
 
     let offset = at.sub(shown.own.position)
@@ -300,9 +305,9 @@ priv fn Hud.speed(h: Hud, mut c: engine.Canvas, font: engine.Font, ship: flight.
         c.triangle(math.Vec2.new(at.x + 13.0 * ui, y), math.Vec2.new(at.x + 23.0 * ui, y - 6.0 * ui), math.Vec2.new(at.x + 23.0 * ui, y + 6.0 * ui), HUD_MAIN)
     }
     let x = at.x + 32.0 * ui
-    h.text(mut c, font, x, at.y + 30.0 * ui, "${speed.round().to_i32()}", 34.0, HUD_MAIN, .Left)
-    h.text(mut c, font, x, at.y + 48.0 * ui, "M/S", 17.0, HUD_LABEL, .Left)
-    h.text(mut c, font, x, at.y + 80.0 * ui, if ship.flight_assist { "SET ${wanted.round().to_i32()}" } else { "SET --" }, 17.0, HUD_MAIN, .Left)
+    h.text(mut c, font, x, at.y + 30.0 * ui, "${h.contacts.units.speed(speed).round().to_i32()}", 34.0, HUD_MAIN, .Left)
+    h.text(mut c, font, x, at.y + 48.0 * ui, h.contacts.units.speed_name().upper(), 17.0, HUD_LABEL, .Left)
+    h.text(mut c, font, x, at.y + 80.0 * ui, if ship.flight_assist { "SET ${h.contacts.units.speed(wanted).round().to_i32()}" } else { "SET --" }, 17.0, HUD_MAIN, .Left)
     h.text(mut c, font, x, at.y + 100.0 * ui, "THR ${(ship.throttle * 100.0).round().to_i32()}%", 17.0, HUD_LABEL, .Left)
 }
 

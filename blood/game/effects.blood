@@ -30,6 +30,11 @@ pub struct Effects {
     motes: Vec<math.Vec3>
     /// Angle, distance from the middle, and where it starts, 0 to 1.
     lines: Vec<math.Vec3>
+    /// From the settings, 1 as designed: how bright flashes are, how strong the lines of the travel drive.
+    pub flash: f32 = 1.0
+    pub rush: f32 = 1.0
+    /// How much of the dust is there.
+    pub dust: f32 = 1.0
     /// How strong the travel lines are.
     pub amount: f32 = 0.0
     scroll: f32 = 0.0
@@ -79,7 +84,7 @@ pub fn Effects.spark(mut e: Effects, at: math.Vec3, velocity: math.Vec3, color: 
 }
 
 pub fn Effects.flare(mut e: Effects, at: math.Vec3, velocity: math.Vec3, color: math.Vec3, size: f32, life: f32) {
-    if e.flares.len() < MOST_FLARES { e.flares.push(Flare { at, velocity, color, size, age: 0.0, life }) }
+    if e.flares.len() < MOST_FLARES { e.flares.push(Flare { at, velocity, color: color.scale(e.flash), size, age: 0.0, life }) }
 }
 
 /// A round hits something hard.
@@ -159,7 +164,7 @@ pub fn Effects.impact_of(mut e: Effects, i: world.Impact) {
     if info.blast is .Some(_) { e.plasma_burst(i.point, i.normal, i.velocity, info.color, i.power.to_f32()) }
     else if i.shielded { e.shield_impact(i.point, i.normal, i.velocity) }
     else { e.impact(i.point, i.normal, i.velocity, info.color) }
-    let stands = if i.on is .Some(of) { match of { .Station(_) | .Gate(_) | .Rock(_) | .Lump(_) => true, .Ship(_) | .Drone(_) => false } } else { false }
+    let stands = if i.on is .Some(of) { match of { .Station(_) | .Gate(_) => true, .Rock(_) | .Lump(_) | .Ship(_) | .Drone(_) => false } } else { false }
     if stands { e.burn(i.point, i.normal, if info.blast is .Some(_) { 3.0 } else { 1.0 }) }
 }
 
@@ -241,6 +246,7 @@ pub fn Effects.draw_guns(mut e: Effects, mut r: engine.Renderer, w: world.World,
             let level = if k == flash.barrel.to_u64() { flash.left / flash.duration } else { 0.0 }
             let charge = gun.charge.to_f32()
             level = std.f32.max(level, charge * 0.45 * (if charge >= 1.0 { e.between(0.85, 1.15) } else { 1.0 }))
+            level *= e.flash
             if level <= 0.0 { continue }
             // Where the muzzle is in the picture, not in the last step.
             let pose = craft.muzzle(shape, muzzles[k])
@@ -295,7 +301,7 @@ pub fn Effects.draw_speed(mut e: Effects, mut r: engine.Renderer, ship: flight.S
         let color = math.Vec3.new(0.5225, 0.6376, 1.0).scale(shown)
         let tail = core.limit_length(velocity, 450.0).scale(0.045)
         let box = DUST_BOX.to_f64()
-        for i in 0..e.motes.len() {
+        for i in 0..(e.motes.len().to_f32() * e.dust).to_u64() {
             // The motes stand still in the world; the cube of them repeats.
             let base = e.motes[i]
             let p = math.Vec3.new(((base.x.to_f64() - eye.x).rem_euclid(box)).to_f32() - DUST_BOX * 0.5,
@@ -321,7 +327,7 @@ pub fn Effects.draw_speed(mut e: Effects, mut r: engine.Renderer, ship: flight.S
     let side = core.normalized(axis.cross(if std.f32.abs(axis.y) < 0.9 { math.Vec3.Y } else { math.Vec3.X }))
     let up = side.cross(axis)
     let length = 60.0 + 110.0 * e.amount
-    let color = math.Vec3.new(0.1004, 0.3424, 1.0).scale(0.8 * e.amount)
+    let color = math.Vec3.new(0.1004, 0.3424, 1.0).scale(0.8 * e.amount * e.rush)
     for line in e.lines {
         let z = (line.z * LINE_SPAN + e.scroll) % LINE_SPAN - LINE_SPAN * 0.8
         let fade = soft(-LINE_SPAN * 0.8, -LINE_SPAN * 0.45, z) * (1.0 - soft(LINE_SPAN * 0.02, LINE_SPAN * 0.12, z))

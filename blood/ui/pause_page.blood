@@ -1,0 +1,170 @@
+/// Pause menu, the list of controls, and the screen that covers loading.
+namespace ui
+
+fn Menus.pause_page(mut m: Menus) {
+    let s = m.u.screen
+    let left = std.f32.max(s.w * 0.05, 64.0)
+    let top = std.f32.max(s.h * 0.07, 48.0)
+    m.u.label(Rect.new(left, top, 500.0, 54.0), "Paused", TITLE, TEXT, .Left)
+    let list = std.mem.replace(mut m.needle, NeedleList {})
+    list.begin(Rect.new(left, top + 84.0, 380.0, ENTRY * 7.0))
+    let to: Option<Page> = .None
+    let resume = list.entry(mut m.u, "Resume", "", true)
+    if list.entry(mut m.u, "Save", m.blocked, m.blocked == "") { to = .Some(.Save) }
+    if list.entry(mut m.u, "Load", "", true) { to = .Some(.Load) }
+    if list.entry(mut m.u, "Settings", "", true) { to = .Some(.Settings) }
+    if list.entry(mut m.u, "Controls", "", true) { to = .Some(.Controls) }
+    let leave = list.entry(mut m.u, "Main menu", "", true)
+    let quit = list.entry(mut m.u, "Quit", "", true)
+    list.end(mut m.u)
+    m.needle = list
+    if m.facts is .Some(f) {
+        let card = Rect.new(s.w - left - 400.0, top, 400.0, 31.0 * 7.0 + 30.0)
+        m.u.panel(card, PANEL, LINE)
+        let facts = Facts { pilot: f.pilot.clone(), ship: f.ship.clone(), sector: f.sector.clone(), ..f }
+        let y = m.game_facts(card.x + 20.0, card.y + 14.0, card.w - 40.0, facts, true)
+        let since = if m.saved_at is .Some(at) { ago(f.played - at) } else { "not saved yet" }
+        let _ = m.u.fact(card.x + 20.0, y, card.w - 40.0, "Last save", since)
+    }
+    if to is .Some(page) { m.push(page); return }
+    if resume { m.back() } else if leave { m.ask_leave(false) } else if quit { m.ask_leave(true) }
+}
+
+/// Leaves at once if nothing is lost.
+pub fn Menus.ask_leave(mut m: Menus, quit: bool) {
+    let warning = m.progress_warning()
+    if warning == "" { m.wishes.push(if quit { .Quit } else { .Leave }); return }
+    m.ask(.Leave { quit }, Dialog {
+        title: if quit { "Quit the game?" } else { "Leave to the main menu?" }, text: warning
+        buttons: if m.blocked == "" { [("Save first", .Primary), ("Leave without saving", .Danger), ("Cancel", .Normal)] } else { [("Leave without saving", .Danger), ("Cancel", .Normal)] }
+    })
+}
+
+// --- Controls -------------------------------------------------------------------------------------------------
+
+priv const STICK: [str; 4] = ["pitch_up", "pitch_down", "yaw_left", "yaw_right"]
+/// The column of each group if there are three of them, and if there is room for two only.
+priv const COLUMN_OF: [(str, u64, u64); 7] = [("Movement", 0, 0), ("Drives and assistance", 1, 1), ("Combat", 1, 1), ("Camera", 1, 1), ("Company", 2, 0), ("Game", 2, 0), ("Mouse", 2, 1)]
+priv const MOUSE_NOTE: str = "The mouse moves a cursor away from the centre of the screen. The further out it is, the faster the ship turns. Bring it back to the centre to fly straight."
+
+fn Menus.controls_page(mut m: Menus) needs { engine.sdl.Sdl } {
+    let sheet = m.sheet("Controls")
+    let a = m.u.begin_scroll(id("controls"), sheet.body)
+    let bottom = m.controls_help(a.body)
+    m.u.end_scroll(a, bottom)
+    let foot = sheet.foot
+    if m.u.button(foot.cut_right(m.u.button_width("Change bindings", 160.0), 12.0), "Change bindings", .Normal) {
+        m.push(.Settings)
+        m.show_tab(.Bindings)
+        m.u.set_focus(id(SettingPage.Bindings.label()))
+        return
+    }
+    m.footer(sheet.foot, "")
+    m.u.read_with_keys(a)
+}
+
+/// All actions with their keys in three columns; also for the help in flight. Returns where it ends.
+pub fn Menus.controls_help(mut m: Menus, body: Rect) -> f32 needs { engine.sdl.Sdl } {
+    m.look_up_keys()
+    let bottom = body.y
+    let columns: u64 = if body.w < 1250.0 { 2 } else { 3 }
+    for c in 0..columns {
+        let column = body.column(c, columns, 34.0)
+        let y = column.y
+        for (group, of_three, of_two) in COLUMN_OF {
+            if (if columns == 3 { of_three } else { of_two }) != c { continue }
+            m.u.section(Rect.new(column.x, y, column.w, 28.0), group)
+            y += 34.0
+            if group == "Mouse" { y += m.u.paragraph(column.x, y, column.w, MOUSE_NOTE, SMALL, TEXT_DIM) }
+            for k in 0..m.actions.list.len() {
+                if m.actions.list[k].group != group { continue }
+                let row = Rect.new(column.x, y, column.w, 25.0)
+                y += 25.0
+                if m.u.is_seen(row) { m.control_line(k, row) }
+            }
+            y += 14.0
+        }
+        bottom = std.f32.max(bottom, y)
+    }
+    bottom
+}
+
+priv fn Menus.control_line(mut m: Menus, action: u64, row: Rect) {
+    let keys = m.both(action, 0)
+    let pad = m.both(action, 2)
+    if keys == "" { keys = if STICK.any(|n: str| -> bool { n == m.actions.list[action].name }) { "Mouse" } else { "–" } }
+    let rest = row
+    let right = rest.cut_right(row.w * 0.30, 8.0)
+    let middle = rest.cut_right(row.w * 0.24, 8.0)
+    m.u.label(rest, m.actions.list[action].label, SMALL, TEXT, .Left)
+    m.u.label(middle, keys, SMALL, ACCENT, .Left)
+    m.u.label(right, pad, SMALL, TEXT_DIM, .Left)
+}
+
+/// "Shift" or "F, Mouse 4": the bindings of one device.
+priv fn Menus.both(m: Menus, action: u64, from: u64) -> str {
+    let at = action * engine.SLOTS + from
+    let (one, two) = (m.keys.names[at].clone(), m.keys.names[at + 1].clone())
+    if one == "" { two } else if two == "" { one } else { "$one, $two" }
+}
+
+// --- Loading --------------------------------------------------------------------------------------------------
+
+/// Covers the screen while a game is read and built.
+struct Loading { title: str = "", tip: u64 = 0, on: bool = false, left: f32 = 0.0, share: f32 = 0.0 }
+
+priv const FADE: f32 = 0.35
+priv const TIPS: [str; 11] = [
+    "With flight assist off (<toggle_flight_assist>) the ship keeps drifting the way you pushed it. Turn around and shoot at whoever follows you."
+    "<full_stop> stops the ship from any speed, with or without flight assist."
+    "The green circle shows where you are really going, not where your nose points."
+    "Wing guns overheat after about four seconds. Short bursts keep them ready."
+    "Hold <fire_secondary> to charge the plasma cannon. A full charge does the most damage."
+    "The aiming circle turns green when the next shot will hit."
+    "Prices rise where a ware is scarce. Buy from the station that makes it, sell to the one that has run out."
+    "Hold <free_look> to look around without turning the ship."
+    "If the camera moves too much for comfort, try Reduce motion in the accessibility settings."
+    "<quick_save> saves quickly, <quick_load> loads that save again."
+    "The galaxy does not wait for you: factories run out, freighters get lost and prices move while you fly."
+]
+
+/// Begins to cover the screen; `title` is where the player arrives.
+pub fn Menus.start_loading(mut m: Menus, title: str) needs { std.sys.Clock } {
+    m.loading = Loading { title: title.clone(), tip: std.time.wall_ns().unsigned_abs() / 1000 % 11, on: true, left: FADE }
+}
+
+/// Everything is there: the screen fades away.
+pub fn Menus.end_loading(mut m: Menus) { m.loading.on = false; if m.u.calm { m.loading.left = 0.0 } }
+
+pub fn Menus.is_loading(m: Menus) -> bool { m.loading.on || m.loading.left > 0.0 }
+
+/// Draws the screen; instead of `frame`, while `is_loading`. `share`: how much is done, 0 to 1.
+pub fn Menus.loading_frame(mut m: Menus, i: engine.Input, width: f32, height: f32, dt: f32, step: str, share: f32) needs { engine.sdl.Sdl } {
+    m.adopt()
+    m.u.begin(i, width, height, dt, false)
+    if !m.loading.on { m.loading.left -= dt }
+    m.look_up_keys()
+    m.u.alpha = std.f32.clamp(m.loading.left / FADE, 0.0, 1.0)
+    let s = m.u.screen
+    m.u.fill(s, faded(BG, 1.0), 0.0)
+    let goal = if m.loading.on { share } else { 1.0 }
+    m.loading.share = std.f32.max(m.loading.share, m.loading.share + (goal - m.loading.share) * (if m.u.calm { 1.0 } else { 1.0 - std.f32.exp(-8.0 * dt) }))
+    let box = Rect.new(96.0, s.h - 270.0, s.w - 192.0, 220.0)
+    m.u.label(box.cut_top(54.0, 6.0), m.loading.title, TITLE, TEXT, .Left)
+    m.u.label(box.cut_top(24.0, 8.0), step, SMALL, TEXT_DIM, .Left)
+    m.u.gauge(box.cut_top(28.0, 26.0), m.loading.share, 20, 1)
+    let _ = m.u.paragraph(box.x, box.y, std.f32.min(box.w, 1100.0), m.tip_text(m.loading.tip), BODY, TEXT_DIM)
+    m.u.end()
+}
+
+/// A tip with the player's keys in it.
+fn Menus.tip_text(m: Menus, n: u64) -> str {
+    let out = TIPS[n].clone()
+    for k in 0..m.actions.list.len() {
+        let mark = "<${m.actions.list[k].name}>"
+        if !out.contains(mark) { continue }
+        let key = m.both(k, if m.u.on_pad { 2 } else { 0 })
+        out = out.replace(mark, if key == "" { "\"${m.actions.list[k].label}\"" } else { key })
+    }
+    out
+}

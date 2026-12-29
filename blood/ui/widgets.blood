@@ -1,0 +1,281 @@
+/// What pages are made of. Every widget draws itself into a box and returns what the player did to it.
+namespace ui
+
+@derive(Copy, Eq) pub enum Style {
+    Normal
+    /// The one main action.
+    Primary
+    /// Cannot be undone.
+    Danger
+    /// No frame.
+    Flat
+}
+
+/// Usual heights of a button and of a row with one.
+pub const BUTTON: f32 = 42.0
+
+pub fn Ui.button_width(u: Ui, text: str, least: f32) -> f32 { std.f32.max(u.width(text, BODY) + 40.0, least) }
+
+pub fn Ui.button(mut u: Ui, box: Rect, text: str, style: Style) -> bool { u.button_as(id(text), box, text, style, true, .Click) }
+
+/// A button for "no", "back", "cancel".
+pub fn Ui.quiet_button(mut u: Ui, box: Rect, text: str) -> bool { u.button_as(id(text), box, text, .Normal, true, .Back) }
+
+pub fn Ui.button_as(mut u: Ui, id: u64, box: Rect, text: str, style: Style, enabled: bool, sound: Sound) -> bool {
+    let t = u.touch(id, box, enabled)
+    u.note(.Button, text, box, id, enabled, false)
+    if !u.is_seen(box) { return t.clicked }
+    let lit = t.over || t.focused && !u.by_pointer
+    let bad = u.bad()
+    let (fill, line, ink) = if !enabled { (faded(FILL, 0.02), faded(LINE, 0.10), faded(TEXT_DIM, 0.5)) } else {
+        match style {
+            .Normal => if t.held { (faded(ACCENT, 0.20), faded(ACCENT, 0.7), WHITE) } else if lit { (FILL_HOVER, LINE_STRONG, WHITE) } else { (FILL, LINE, TEXT) }
+            .Primary => (if t.held { ACCENT } else if lit { WHITE } else { TEXT }, faded(LINE, 0.0), INK)
+            .Danger => if t.held { (faded(bad, 0.4), bad, WHITE) } else if lit { (faded(bad, 0.22), faded(bad, 0.8), WHITE) } else { (faded(bad, 0.09), faded(bad, 0.45), lighter(bad, 0.45)) }
+            .Flat => if t.held { (faded(ACCENT, 0.2), faded(LINE, 0.0), WHITE) } else if lit { (FILL_HOVER, faded(LINE, 0.0), TEXT) } else { (faded(FILL, 0.0), faded(LINE, 0.0), TEXT_DIM) }
+        }
+    }
+    u.panel(box, fill, line)
+    u.label(box.inset(10.0, 0.0), text, BODY, ink, .Middle)
+    u.focus_ring(t, box)
+    if t.clicked { u.play(sound) }
+    t.clicked
+}
+
+@derive(Copy, Eq) pub enum Icon { Reset, Cross, Tick, Left, Right, Up, Down }
+
+pub fn Ui.icon(mut u: Ui, icon: Icon, at: math.Vec2, size: f32, color: engine.Color) {
+    let k = size / 16.0
+    let w = 1.8 * k
+    match icon {
+        .Reset => {
+            let s = u.scale
+            u.canvas.arc(at.x * s, at.y * s, 6.6 * k * s, std.f32.max(1.7 * k * s, 1.0), 0.35, 2.45, u.tint(color))
+            u.bend(off(at, k, -6.2, -6.6), off(at, k, -5.4, -2.4), off(at, k, -1.2, -3.2), w, color)
+        }
+        .Cross => {
+            u.line(at.x - 4.5 * k, at.y - 4.5 * k, at.x + 4.5 * k, at.y + 4.5 * k, w, color)
+            u.line(at.x + 4.5 * k, at.y - 4.5 * k, at.x - 4.5 * k, at.y + 4.5 * k, w, color)
+        }
+        .Tick => u.bend(off(at, k, -5.0, 0.4), off(at, k, -1.6, 3.8), off(at, k, 5.0, -3.6), w, color)
+        .Left => u.bend(off(at, k, 2.5, -5.5), off(at, k, -3.0, 0.0), off(at, k, 2.5, 5.5), w, color)
+        .Right => u.bend(off(at, k, -2.5, -5.5), off(at, k, 3.0, 0.0), off(at, k, -2.5, 5.5), w, color)
+        .Up => u.bend(off(at, k, -5.0, 2.5), off(at, k, 0.0, -2.8), off(at, k, 5.0, 2.5), w, color)
+        .Down => u.bend(off(at, k, -5.0, -2.5), off(at, k, 0.0, 2.8), off(at, k, 5.0, -2.5), w, color)
+    }
+}
+
+priv fn off(at: math.Vec2, k: f32, x: f32, y: f32) -> math.Vec2 { math.Vec2.new(at.x + x * k, at.y + y * k) }
+
+/// A small button with a picture instead of a word; `text` explains it. Not a stop for the focus.
+pub fn Ui.icon_button(mut u: Ui, id: u64, box: Rect, icon: Icon, text: str) -> bool {
+    let over = u.is_over(box)
+    if over { u.hot_next = id }
+    if over && u.press { u.active = id }
+    let clicked = over && u.release && u.active == id
+    u.note(.Button, text, box, id, true, false)
+    if over { u.fill(box, FILL_HOVER, CORNER) }
+    u.icon(icon, box.middle(), 16.0, if over { WHITE } else { TEXT_DIM })
+    u.explain(id, box, over, text)
+    if clicked { u.play(.Click) }
+    clicked
+}
+
+/// An entry of a vertical list of pages; the current one carries the needle.
+pub fn Ui.nav_entry(mut u: Ui, box: Rect, text: str, current: bool) -> bool {
+    let id = id(text)
+    let t = u.touch(id, box, true)
+    u.note(.Tab, text, box, id, true, false)
+    let lit = t.over || t.focused && !u.by_pointer
+    if current { u.fill(box, faded(FILL_HOVER, 0.11), 0.0); u.fill(Rect { w: 3.0, ..box }, NEEDLE, 0.0) }
+    else if lit { u.fill(box, faded(FILL_HOVER, 0.07), 0.0) }
+    u.label(Rect { x: box.x + 18.0, w: box.w - 24.0, ..box }, text, BODY, if current || lit { TEXT } else { TEXT_DIM }, .Left)
+    u.focus_ring(t, box)
+    if t.clicked { u.play(.Click) }
+    t.clicked
+}
+
+/// A row of tabs; the needle lies on top of the current one. Returns true if another one was chosen.
+pub fn Ui.tabs(mut u: Ui, base: u64, bar: Rect, names: [str], mut current: u64) -> bool {
+    let before = current
+    let x = bar.x
+    for i in 0..names.len() {
+        let box = Rect.new(x, bar.y, u.width(names[i], BODY) + 36.0, bar.h)
+        let one = nth(base, i)
+        let t = u.touch(one, box, true)
+        u.note(.Tab, names[i], box, one, true, false)
+        let lit = t.over || t.focused && !u.by_pointer
+        if i == current { u.fill(box, FILL_HOVER, 0.0); u.fill(Rect { h: 3.0, ..box }, NEEDLE, 0.0) }
+        else if lit { u.fill(box, FILL, 0.0) }
+        u.label(box, names[i], BODY, if i == current || lit { TEXT } else { TEXT_DIM }, .Middle)
+        u.focus_ring(t, box)
+        if t.clicked && i != current { current = i; u.play(.Click) }
+        x = box.right() + 4.0
+    }
+    u.rule(bar.x, bar.bottom(), bar.w, LINE)
+    if !u.on_pad && u.table != 0 && u.focused() == u.table { return current != before }
+    if u.take(.PageNext) { current = (current + 1) % names.len(); u.play(.Click) }
+    if u.take(.PageBefore) { current = (current + names.len() - 1) % names.len(); u.play(.Click) }
+    if current != before && !u.by_pointer { u.set_focus(nth(base, current)) }
+    current != before
+}
+
+/// A switch: a slot with a needle that leans to the lit side.
+pub fn Ui.switch(mut u: Ui, id: u64, box: Rect, mut on: bool, name: str, enabled: bool) -> bool {
+    let t = u.touch(id, box, enabled)
+    u.note(.Switch, name, box, id, enabled, false)
+    let changed = t.clicked || t.focused && (if on { u.take(.Left) } else { u.take(.Right) })
+    if changed { on = !on; u.play(.Tick) }
+    if !u.is_seen(box) { return changed }
+    let k = if enabled { 1.0 } else { 0.35 }
+    if t.over { u.fill(box, FILL, CORNER) }
+    let slot = Rect.new(box.x + 6.0, box.y + (box.h - 20.0) * 0.5, 44.0, 20.0)
+    u.fill(slot, dimmed(if on { engine.Color { r: 0.086, g: 0.204, b: 0.231 } } else { engine.Color { r: 0.043, g: 0.059, b: 0.075 } }, k), CORNER)
+    u.outline(slot, dimmed(if on { ACCENT } else { faded(TEXT_DIM, 0.6) }, k), 1.5, CORNER)
+    u.fill(Rect.new(if on { slot.right() - 19.0 } else { slot.x + 4.0 }, slot.y + 4.0, 15.0, 12.0), dimmed(if on { ACCENT } else { TEXT_DIM }, k), 1.5)
+    u.label(Rect { x: slot.right() + 12.0, w: 60.0, ..box }, if on { "On" } else { "Off" }, BODY, dimmed(TEXT, k), .Left)
+    u.focus_ring(t, box)
+    changed
+}
+
+/// A slider over a graduated scale; a taller mark shows the default. Returns true while it is changed.
+pub fn Ui.slider(mut u: Ui, id: u64, box: Rect, mut value: f64, low: f64, high: f64, step: f64, usual: f64, name: str, enabled: bool) -> bool {
+    let t = u.touch(id, box, enabled)
+    u.note(.Slider, name, box, id, enabled, false)
+    let inset = 8.5
+    let room = box.w - inset * 2.0
+    let before = value
+    if u.active == id && u.down {
+        let share = std.f32.clamp((u.pointer.x - box.x - inset) / room, 0.0, 1.0).to_f64()
+        value = low + (high - low) * share
+    }
+    if t.focused {
+        if u.take(.Left) { value -= step }
+        if u.take(.Right) { value += step }
+    }
+    value = std.f64.clamp(low + std.f64.round((value - low) / step) * step, low, high)
+    let changed = std.f64.abs(value - before) > step * 0.01
+    if !changed { value = before }
+    if changed { u.play(.Tick) }
+    if !u.is_seen(box) { return changed }
+    let k = if enabled { 1.0 } else { 0.4 }
+    let y = box.y + box.h * 0.5
+    let left = box.x + inset
+    let per = room.to_f64() / (high - low)
+    for i in 0u32..21 { u.post(box.x + inset + room * i.to_f32() / 20.0, y + 7.0, if i % 5 == 0 { 5.0 } else { 3.0 }, faded(TEXT, 0.25 * k)) }
+    u.post(left + ((usual - low) * per).to_f32(), y + 6.0, 9.0, faded(TEXT, 0.8 * k))
+    u.fill(Rect.new(box.x + inset, y - 1.5, room, 3.0), faded(TEXT, 0.20 * k), 0.0)
+    let here = left + ((value - low) * per).to_f32()
+    u.fill(Rect.new(box.x + inset, y - 1.5, here - box.x - inset, 3.0), faded(ACCENT, 0.85 * k), 0.0)
+    u.fill(Rect.new(here - 2.5, y - 11.0, 5.0, 22.0), if !enabled { faded(TEXT_DIM, 0.5) } else if t.over || t.held { WHITE } else { TEXT }, 1.5)
+    u.focus_ring(t, box)
+    changed
+}
+
+/// Picks one of a few options: left and right step through them, a click on a side does the same. A row of marks
+/// shows how many there are. Easier with a gamepad than a list that opens.
+pub fn Ui.stepper(mut u: Ui, id: u64, box: Rect, text: str, mut index: u64, count: u64, name: str, enabled: bool) -> bool {
+    let t = u.touch(id, box, enabled)
+    u.note(.Choice, name, box, id, enabled, false)
+    let before = index
+    let left = u.pointer.x < box.x + box.w * 0.5
+    if t.clicked {
+        // A click goes to its side; Enter goes on and around.
+        if u.by_pointer { if left && index > 0 { index -= 1 } else if !left && index + 1 < count { index += 1 } }
+        else { index = (index + 1) % count }
+    }
+    if t.focused {
+        if u.take(.Left) && index > 0 { index -= 1 }
+        if u.take(.Right) && index + 1 < count { index += 1 }
+    }
+    if index != before { u.play(.Tick) }
+    if !u.is_seen(box) { return index != before }
+    let k = if enabled { 1.0 } else { 0.4 }
+    u.panel(box, dimmed(FILL, k), dimmed(if t.over { LINE_STRONG } else { LINE }, k))
+    let side = 38.0
+    for right in [false, true] {
+        let possible = if right { before + 1 < count } else { before > 0 }
+        let zone = Rect { x: if right { box.right() - side } else { box.x }, w: side, ..box }
+        let lit = t.over && possible && left != right
+        if lit { u.fill(zone.inset(1.0, 1.0), FILL_HOVER, 0.0) }
+        u.icon(if right { .Right } else { .Left }, zone.middle(), 16.0, if lit { ACCENT } else { faded(TEXT, (if possible { 0.8 } else { 0.18 }) * k) })
+    }
+    u.label(Rect { h: box.h - 5.0, ..box.inset(side, 0.0) }, text, BODY, dimmed(TEXT, k), .Middle)
+    let pitch = std.f32.min(16.0, (box.w - side * 2.0) / count.to_f32())
+    let x = box.x + box.w * 0.5 - pitch * count.to_f32() * 0.5
+    for i in 0..count {
+        u.fill(Rect.new(x + pitch * (i.to_f32() + 0.14), box.bottom() - 7.0, pitch * 0.72, 2.0), if i == index { dimmed(NEEDLE, k) } else { faded(TEXT, 0.25 * k) }, 0.0)
+    }
+    u.focus_ring(t, box)
+    index != before
+}
+
+/// A graduated scale with a red needle: progress, cost, anything from 0 to 1.
+pub fn Ui.gauge(mut u: Ui, box: Rect, value: f32, major: u64, minor: u64) {
+    let base = box.bottom() - 1.0
+    let steps = major * minor
+    for i in 0..steps + 1 {
+        let share = i.to_f32() / steps.to_f32()
+        let tall = i % minor == 0
+        let h = box.h * (if tall { 0.42 } else { 0.22 })
+        u.post(box.x + box.w * share, base - h, h, faded(TEXT, (if share <= value + 0.001 { 0.85 } else { 0.30 }) * (if tall { 1.0 } else { 0.6 })))
+    }
+    u.rule(box.x, base, box.w, LINE_STRONG)
+    let x = box.x + box.w * std.f32.clamp(value, 0.0, 1.0)
+    u.line(x, base, x, box.y, 2.0, NEEDLE)
+    u.triangle(math.Vec2.new(x - 4.5, box.y), math.Vec2.new(x + 4.5, box.y), math.Vec2.new(x, box.y + 7.0), NEEDLE)
+}
+
+/// The name of a group with a line behind it.
+pub fn Ui.section(mut u: Ui, box: Rect, text: str) {
+    if !u.is_seen(box) { return }
+    let w = u.width(text, SMALL)
+    u.label(Rect { w: w + 2.0, ..box }, text, SMALL, TEXT_DIM, .Left)
+    u.rule(box.x + w + 14.0, box.y + box.h * 0.5, box.w - w - 14.0, LINE)
+}
+
+/// Entries of a main or pause menu beside a graduated scale. The needle slides to the one with the focus; the mouse
+/// moves the focus too, so there is always exactly one candidate.
+@derive(Copy) pub struct NeedleList { needle: f32 = -1.0, y: f32 = 0.0, box: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+
+pub const GUTTER: f32 = 34.0
+pub const ENTRY: f32 = 48.0
+
+pub fn NeedleList.begin(mut l: NeedleList, box: Rect) { l.box = box; l.y = box.y }
+
+pub fn NeedleList.entry(mut l: NeedleList, mut u: Ui, text: str, note: str, enabled: bool) -> bool {
+    let box = Rect.new(l.box.x, l.y, l.box.w, ENTRY)
+    let one = id(text)
+    let t = u.touch(one, if note == "" { box } else { Rect { h: box.h + 24.0, ..box } }, enabled)
+    if t.over && u.focus[u.layer] != one { u.set_focus(one); u.focus_box = box }
+    let here = enabled && u.focus[u.layer] == one
+    u.note(.Button, text, box, one, enabled, false)
+    u.label(Rect { x: box.x + GUTTER, w: box.w - GUTTER, ..box }, text, 26.0, if !enabled { faded(TEXT_DIM, 0.5) } else if here { WHITE } else { TEXT_DIM }, .Left)
+    l.y += ENTRY
+    if note != "" {
+        u.label(Rect.new(box.x + GUTTER, l.y - 6.0, box.w - GUTTER, 22.0), note, SMALL, TEXT_DIM, .Left)
+        l.y += 24.0
+    }
+    if here {
+        let goal = box.middle().y - l.box.y
+        l.needle = if l.needle < 0.0 || u.calm { goal } else { l.needle + (goal - l.needle) * (1.0 - std.f32.exp(-22.0 * u.dt)) }
+    }
+    if t.clicked { u.play(.Click) }
+    t.clicked
+}
+
+/// Draws the scale; call after the last entry.
+pub fn NeedleList.end(mut l: NeedleList, mut u: Ui) {
+    let i: u64 = 0
+    let y = l.box.y
+    while y <= l.y {
+        let tall = i % 5 == 0
+        u.rule(l.box.x, y, if tall { 11.0 } else { 6.0 }, faded(TEXT, if tall { 0.6 } else { 0.3 }))
+        y += 8.0
+        i += 1
+    }
+    if l.needle < 0.0 { return }
+    let at = l.box.y + l.needle
+    u.line(l.box.x, at, l.box.x + 17.0, at, 2.5, NEEDLE)
+    u.triangle(math.Vec2.new(l.box.x + 16.0, at - 5.5), math.Vec2.new(l.box.x + 16.0, at + 5.5), math.Vec2.new(l.box.x + 26.0, at), NEEDLE)
+}

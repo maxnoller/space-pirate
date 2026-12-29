@@ -142,8 +142,8 @@ priv fn push_rock(mut p: Pack, seed: u32) {
             let at = n.scale(1.0 + d).mul(shape.squash)
             points.push(at)
             part.radius = std.f32.max(part.radius, at.length())
-            let shade = std.f32.clamp(0.8 + d * 1.3, 0.35, 1.1) / 1.1
-            shades.push((shade * 255.0).to_u32() | ((shade * 0.96 * 255.0).to_u32() << 8) | ((shade * 0.92 * 255.0).to_u32() << 16) | 0xFF000000)
+            // Red: how bright the skin is, green: how deep below it. See `rock.frag`.
+            shades.push((std.f32.clamp(0.8 + d * 1.3, 0.35, 1.1) / 1.25 * 255.0).to_u32() | 0xFF000000)
         }
         let normals: Vec<math.Vec3> = Vec.filled(points.len(), math.Vec3.ZERO)
         for f in 0..(faces.len() / 3) {
@@ -181,30 +181,91 @@ priv fn noise_field(size: u64, cells: i64, seed: u32) -> Vec<f32> {
     out
 }
 
-/// Colour with little contrast, and normals from another field with bigger features.
-priv fn noise_textures(size: u64) -> (image.Image, image.Image) {
-    let shades = noise_field(size, 24, 911)
-    let heights = noise_field(size, 16, 677)
-    let tone: Vec<u8> = Vec.with_capacity(size * size * 4)
-    let slope: Vec<u8> = Vec.with_capacity(size * size * 4)
+/// Distances to the points scattered one per cell on a plane that repeats after `period` cells: to the nearest, and
+/// how much further the second is.
+priv fn cells_at(x: f32, y: f32, period: i64, seed: u32) -> (f32, f32) {
+    let (bx, by) = (std.f32.floor(x), std.f32.floor(y))
+    let (first, second) = (9.0f32, 9.0f32)
+    for c in 0..25 {
+        let (cx, cy) = (bx + (c % 5).to_f32() - 2.0, by + (c / 5).to_f32() - 2.0)
+        let (hx, hy) = (wrap(cx.to_i64(), period), wrap(cy.to_i64(), period))
+        let (dx, dy) = (cx + hash01(hx, hy, 0, seed) - x, cy + hash01(hx, hy, 0, seed + 1) - y)
+        let d = std.f32.sqrt(dx * dx + dy * dy)
+        if d < first { second = first; first = d } else if d < second { second = d }
+    }
+    (first, second - first)
+}
+
+priv fn stretch(mut field: Vec<f32>) {
+    let (low, high) = (field[0], field[0])
+    for h in field { low = std.f32.min(low, h); high = std.f32.max(high, h) }
+    for i in 0..field.len() { field[i] = (field[i] - low) / (high - low) }
+}
+
+/// The facets of split stone as heights.
+priv fn facet_field(size: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(size * size)
     for y in 0..size { for x in 0..size {
-        let t = std.f32.clamp(0.49 + 0.44 * (shades[y * size + x] - 0.492), 0.3, 0.7)
-        for v in [t, t, t, 1.0] { tone.push((v * 255.0).to_u8()) }
+        let sum: f32 = 0.0
+        let share: f32 = 1.0
+        for octave in 0u32..3u32 {
+            let cells = 11i64 << octave.to_i64()
+            let step = cells.to_f32() / size.to_f32()
+            sum = sum + cells_at(x.to_f32() * step, y.to_f32() * step, cells, 401 + octave * 9).0 * share
+            share = share * 0.45
+        }
+        out.push(sum)
+    } }
+    stretch(mut out)
+    out
+}
+
+/// Dark lines between bent cells: where stone has split.
+priv fn line_field(size: u64) -> Vec<f32> {
+    let cells: i64 = 6
+    let step = cells.to_f32() / size.to_f32()
+    let out: Vec<f32> = Vec.with_capacity(size * size)
+    for y in 0..size { for x in 0..size {
+        let p = math.Vec3.new(x.to_f32() * step * 2.0, y.to_f32() * step * 2.0, 0.5)
+        let fine = math.Vec3.new(p.x * 7.0, p.y * 7.0, 0.5)
+        let dx = noise3(p, 733, cells * 2) * 0.09 + noise3(fine, 741, cells * 14) * 0.035
+        let dy = noise3(p, 751, cells * 2) * 0.09 + noise3(fine, 759, cells * 14) * 0.035
+        out.push(cells_at(x.to_f32() * step + dx, y.to_f32() * step + dy, cells, 577).1)
+    } }
+    stretch(mut out)
+    out
+}
+
+/// Heights as normals.
+priv fn slopes(heights: [f32], size: u64, steep: f32) -> image.Image {
+    let out: Vec<u8> = Vec.with_capacity(size * size * 4)
+    for y in 0..size { for x in 0..size {
         let h = heights[y * size + x]
         let right = heights[y * size + (x + 1) % size]
         let down = heights[(y + 1) % size * size + x]
-        let n = math.Vec3.new((h - right) * 9.4, (h - down) * 9.4, 1.0).normalize_or_zero()
-        for v in [n.x, n.y, n.z, 1.0] { slope.push((v * 127.5 + 127.5).to_u8()) }
+        let n = math.Vec3.new((h - right) * steep, (h - down) * steep, 1.0).normalize_or_zero()
+        for v in [n.x, n.y, n.z, 1.0] { out.push((v * 127.5 + 127.5).to_u8()) }
     } }
-    (image.Image { w: size.to_u32(), h: size.to_u32(), pixels: move tone }, image.Image { w: size.to_u32(), h: size.to_u32(), pixels: move slope })
+    image.Image { w: size.to_u32(), h: size.to_u32(), pixels: move out }
 }
 
+priv fn grey(values: [f32], size: u64) -> image.Image {
+    let out: Vec<u8> = Vec.with_capacity(size * size * 4)
+    for t in values { for v in [t, t, t, 1.0] { out.push((v * 255.0).to_u8()) } }
+    image.Image { w: size.to_u32(), h: size.to_u32(), pixels: move out }
+}
+
+/// `rock.frag`: a colour with little contrast, bumps from another field with bigger features, and for broken stone
+/// the lines and the facets.
 pub fn make_rocks(variants: u32) -> Pack {
     let p = Pack {}
-    let (tone, slope) = noise_textures(512)
-    p.textures.push(compress(tone, .Color))
-    p.textures.push(compress(slope, .Normal))
-    p.materials.push(Material { metallic: 0.0, roughness: 0.95, base: [0.147, 0.126, 0.107, 1.0], textures: [0, NONE, 1, NONE] })
+    let size: u64 = 512
+    let tone: Vec<f32> = [std.f32.clamp(0.49 + 0.44 * (h - 0.492), 0.3, 0.7) for h in noise_field(size, 24, 911)]
+    p.textures.push(compress(grey(tone, size), .Color))
+    p.textures.push(compress(grey(line_field(size), size), .Normal))
+    p.textures.push(compress(slopes(noise_field(size, 16, 677), size, 9.4), .Normal))
+    p.textures.push(compress(slopes(facet_field(size), size, 14.0), .Normal))
+    p.materials.push(Material { metallic: 0.0, roughness: 0.95, base: [0.147, 0.126, 0.107, 1.0], textures: [0, 1, 2, 3] })
     for i in 0u32..variants {
         push_rock(mut p, 1337 + i * 101)
         p.models.push(Model { name: name_hash("rock/$i"), first: i, count: 1 })

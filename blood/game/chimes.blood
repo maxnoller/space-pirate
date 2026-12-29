@@ -1,0 +1,61 @@
+/// What menus and screens sound like, the music of the main menu, and samples for the volume settings.
+/// After `ui_runtime.gd`.
+namespace game
+
+/// Decibels, in the order of `ui.Sound`.
+priv const CHIMES: [(str, f32); 6] = [("hover", -14.0), ("click", -8.0), ("back", -9.0), ("tick", -12.0), ("confirm", -8.0), ("error", -8.0)]
+/// A slider that is pulled ticks no more often than this, in seconds.
+priv const TICKS_APART: f32 = 0.045
+priv const SAMPLE_TIME: f32 = 1.6
+
+pub struct Chimes {
+    clips: Vec<engine.ClipId>
+    tune: engine.ClipId
+    music: Option<engine.VoiceId> = .None
+    /// What a volume setting lets hear, and how long it goes on.
+    sample: Option<engine.VoiceId> = .None
+    sample_left: f32 = 0.0
+    tick_wait: f32 = 0.0
+}
+
+/// `folder`: the one with the folder `ui`.
+pub fn Chimes.new(folder: str, mut l: engine.Loader, jobs: std.sync.Channel<engine.Job>, mut s: engine.Sounds) -> Chimes {
+    let clips: Vec<engine.ClipId> = []
+    for (name, _) in CHIMES { clips.push(l.sound(jobs, mut s, "$folder/ui/$name.wav")) }
+    Chimes { clips, tune: l.sound(jobs, mut s, "$folder/ui/menu_music.wav") }
+}
+
+/// Plays what the interface wanted. Once per frame; `music`: the main menu is open.
+pub fn Chimes.update(mut c: Chimes, mut s: engine.Sounds, move wanted: Vec<ui.Sound>, music: bool, dt: f32) {
+    c.tick_wait -= dt
+    for w in wanted {
+        if w == .Tick {
+            if c.tick_wait > 0.0 { continue }
+            c.tick_wait = TICKS_APART
+        }
+        let _ = s.play(c.clips[w.tag()], engine.Play { bus: .Interface, volume: engine.db(CHIMES[w.tag()].1) })
+    }
+    if music && c.music is .None { c.music = .Some(s.play(c.tune, engine.Play { bus: .Music, volume: engine.db(-9.0), looped: true, fade_in: 1.5 })) }
+    if !music && c.music is .Some(v) { s.stop(v, 0.8); c.music = .None }
+    if c.sample is .Some(v) {
+        c.sample_left -= dt
+        if c.sample_left <= 0.0 { s.stop(v, 0.3); c.sample = .None }
+    }
+}
+
+/// Everything was silenced from outside.
+pub fn Chimes.forget(mut c: Chimes) { c.music = .None; c.sample = .None }
+
+/// Lets the player hear a volume that they changed.
+pub fn Chimes.sample(mut c: Chimes, mut s: engine.Sounds, n: Noises, what: ui.Setting) {
+    let (bus, clip): (engine.Bus, engine.ClipId) = match what {
+        .Music => (.Music, c.tune), .Engines => (.Engine, n.hum), .Master | .Effects => (.Effects, n.plasma.clips[0]), .Voice => (.Voice, n.plasma.clips[0])
+        // The slider itself ticks.
+        _ => { return }
+    }
+    // In the main menu the music is there already.
+    if bus == .Music && c.music.is_some() { return }
+    if c.sample is .Some(v) { s.stop(v, 0.1) }
+    c.sample = .Some(s.play(clip, engine.Play { bus, volume: engine.db(-6.0), looped: bus == .Music || bus == .Engine }))
+    c.sample_left = SAMPLE_TIME
+}

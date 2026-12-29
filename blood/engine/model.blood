@@ -13,6 +13,9 @@ pub const LODS: u64 = 4
     pub textures: [u64; 4]
 }
 
+/// Of rocks, which have a shader of their own.
+priv const STONE: Material = Material { block: [0.0; 12], blended: false, two_sided: false, textures: [0; 4] }
+
 @derive(Copy) pub struct Part {
     pub first: [u32; 4]
     pub count: [u32; 4]
@@ -25,7 +28,8 @@ pub struct Model {
     pub materials: Vec<Material>
     pub parts: Vec<Part>
     pub textures: Vec<u64>
-    /// Sphere around the origin that holds everything.
+    /// Sphere that holds everything, around the origin or, for shapes made while the game runs, around `middle`.
+    pub middle: math.Vec3
     pub radius: f32
     /// How far each level of detail is off, in metres.
     pub error: [f32; 4]
@@ -41,11 +45,12 @@ pub struct Geometry {
     pub index_count: u32
 }
 
+/// For packs; the space for shapes made while the game runs comes after it.
 pub const VERTEX_SPACE: u32 = 48 * 1024 * 1024
 pub const INDEX_SPACE: u32 = 32 * 1024 * 1024
 
 pub fn Geometry.new(g: Gpu) -> Geometry needs { sdl.Sdl } fails { GpuError } {
-    Geometry { vertices: g.buffer(sdl.BUFFER_STORAGE, VERTEX_SPACE)?, indices: g.buffer(sdl.BUFFER_INDEX, INDEX_SPACE)?, vertex_count: 0, index_count: 0 }
+    Geometry { vertices: g.buffer(sdl.BUFFER_STORAGE, VERTEX_SPACE + MADE_VERTEX_SPACE)?, indices: g.buffer(sdl.BUFFER_INDEX, INDEX_SPACE + MADE_INDEX_SPACE)?, vertex_count: 0, index_count: 0 }
 }
 
 /// The names in a pack are FNV-1a hashes.
@@ -237,5 +242,5 @@ pub fn upload_model(g: Gpu, vertices: u64, indices: u64, place: Place, pack: [u8
 
 /// A model that is not there yet: nothing is drawn for it.
 pub fn Model.empty() -> Model {
-    Model { name: 0, materials: [], parts: [], textures: [], radius: 0.0, error: [0.0; 4], triangles: [0; 4], base: 0 }
+    Model { name: 0, materials: [], parts: [], textures: [], middle: math.Vec3.ZERO, radius: 0.0, error: [0.0; 4], triangles: [0; 4], base: 0 }
 }
