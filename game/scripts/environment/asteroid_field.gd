@@ -514,6 +514,7 @@ func remove_rock(body: AsteroidBody) -> void:
 	_pieces.erase(body)
 	_promoted.erase(body)
 	body.finish_jobs()
+	body.end_exceptions()
 	body.queue_free()
 
 
@@ -549,10 +550,8 @@ func adopt_piece(piece: AsteroidBody) -> void:
 ## Fitted pieces start in contact; they ignore each other until they have drifted apart.
 func _end_exceptions(piece_id: int) -> void:
 	var piece := instance_from_id(piece_id) as AsteroidBody
-	if piece == null:
-		return
-	for other in piece.get_collision_exceptions():
-		piece.remove_collision_exception_with(other)
+	if piece != null:
+		piece.end_exceptions()
 
 
 ## Spreads bursts of chips and fragments over a few frames.
