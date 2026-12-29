@@ -415,7 +415,7 @@ func update(delta: float) -> bool:
 	if state == State.CRACKING:
 		busy = true
 		_update_split(delta)
-	return busy or has_steps()
+	return busy or has_steps(true)
 
 
 func has_steps(urgent := false) -> bool:

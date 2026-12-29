@@ -92,6 +92,8 @@ var _rocks: Array[AsteroidBody] = []
 var _pieces: Array[AsteroidBody] = []
 var _active: Array[AsteroidBody] = []
 var _next_active := 0
+## Pieces that only wait for their exact collision shape; done one after the other when idle.
+var _refining: Array[AsteroidBody] = []
 var _vent_taken := false
 var _fragments: Array[AsteroidFragment] = []
 var _free_fragments: Array[AsteroidFragment] = []
@@ -439,6 +441,8 @@ func _process(delta: float) -> void:
 		var body := _active[i]
 		if not body.update(delta) and i < _active.size() and _active[i] == body:
 			_active.remove_at(i)
+			if body.has_steps() and body not in _refining:
+				_refining.append(body)
 		i = mini(i, _active.size()) - 1
 	_update_far()
 	# Worker results, one small step at a time and taking turns between rocks. What can be seen goes
@@ -446,7 +450,6 @@ func _process(delta: float) -> void:
 	# Steps always get a share of the frame, however long the updates took; otherwise many rocks
 	# breaking up at once would hold each other up forever.
 	var idle := 0
-	var urgent := true
 	var deadline := maxi(start + FRAME_BUDGET_USEC, Time.get_ticks_usec() + MIN_STEP_USEC)
 	var effect_turn := false
 	while Time.get_ticks_usec() < deadline:
@@ -455,13 +458,16 @@ func _process(delta: float) -> void:
 			(_effect_queue.pop_front() as Callable).call()
 			continue
 		if idle >= _active.size():
-			if not urgent or _active.is_empty():
+			if _refining.is_empty():
 				break
-			urgent = false
-			idle = 0
+			if _refining[0].has_steps():
+				_refining[0].run_step()
+			else:
+				_refining.remove_at(0)
+			continue
 		_next_active = (_next_active + 1) % _active.size()
 		var body := _active[_next_active]
-		if body.has_steps(urgent):
+		if body.has_steps(true):
 			body.run_step()
 			idle = 0
 		else:
@@ -502,6 +508,7 @@ func note_dig(usec: int) -> void:
 
 func remove_rock(body: AsteroidBody) -> void:
 	_active.erase(body)
+	_refining.erase(body)
 	_rocks.erase(body)
 	_pieces.erase(body)
 	_promoted.erase(body)
