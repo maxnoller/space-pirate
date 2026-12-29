@@ -39,7 +39,8 @@ EOF
 	mv "$work/clang" "$root/clang-19"
 fi
 
-# The engine links against the SDL 3 library of the system; without its -dev package only the name is missing.
+# The engine links against the SDL 3 library of the system (without its -dev package only the name is
+# missing), or against Debian's, unpacked here.
 sdl=$(PATH="$PATH:/sbin:/usr/sbin" ldconfig -p | sed -n 's/.*libSDL3\.so\.0 .*x86-64.* => //p' | head -n 1)
 paths=
 if [ -n "$sdl" ]; then
@@ -47,7 +48,21 @@ if [ -n "$sdl" ]; then
 	ln -sfn "$sdl" "$root/lib/libSDL3.so"
 	paths=" LIBRARY_PATH='$root/lib${LIBRARY_PATH:+:$LIBRARY_PATH}'"
 else
-	echo "SDL 3 is missing (Debian: libsdl3-0): the engine cannot be built, everything else can" >&2
+	# Debian 13 has 3.2, the engine wants 3.4: enough for the tests, not for a program that draws.
+	if [ ! -e "$root/lib/libSDL3.so.0" ]; then
+		mkdir "$work/sdl" "$work/sdl-files"
+		(cd "$work/sdl" && apt-get download libsdl3-0 libsndio7.0 libpipewire-0.3-0t64 >&2)
+		for deb in "$work"/sdl/*.deb; do dpkg-deb -x "$deb" "$work/sdl-files"; done
+		mkdir -p "$root/lib"
+		cp -a "$work"/sdl-files/usr/lib/x86_64-linux-gnu/lib*.so.* "$root/lib/"
+	fi
+	ln -sfn libSDL3.so.0 "$root/lib/libSDL3.so"
+	# Blood's test runner drops LD_LIBRARY_PATH, so programs have to remember where the libraries
+	# are (the old kind of path, which also holds for what SDL itself needs).
+	printf '#!/bin/sh\nexec "%s" -L"%s" -Wl,--disable-new-dtags,-rpath,"%s" "$@"\n' "$clang" "$root/lib" "$root/lib" > "$work/sdl-clang"
+	chmod +x "$work/sdl-clang"
+	clang="$root/sdl-clang"
+	mv "$work/sdl-clang" "$clang"
 fi
 
 echo "export BLOOD_CC='$clang' PATH='$root/$version':\"\$PATH\"$paths"
