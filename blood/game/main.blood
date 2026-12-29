@@ -51,25 +51,22 @@ pub struct Flight {
     steps: engine.Steps = engine.Steps {}
     rocks: Vec<sector.Rock>
     group: Vec<engine.Object> = []
-    message: str = ""
-    message_left: f32 = 0.0
+    hud: Hud
     time: f64 = 0.0
 }
 
 pub fn Flight.new() -> Flight {
     let ship = flight.Ship.new(1, .Marlin)
     ship.piloted = true
-    Flight { ship: move ship, rocks: sector.make_belt(math.DVec3.ZERO, 1500) }
+    Flight { ship: move ship, hud: Hud.new(), rocks: sector.make_belt(math.DVec3.ZERO, 1500) }
 }
-
-pub fn Flight.say(mut f: Flight, text: str) { f.message = text.clone(); f.message_left = 2.5 }
 
 /// Keys that do something once.
 pub fn Flight.keys(mut f: Flight, i: engine.Input, a: engine.Actions) {
     if a.pressed(i, TOGGLE_FLIGHT_ASSIST) { f.ship.set_flight_assist(!f.ship.flight_assist, mut f.events) }
     if a.pressed(i, FULL_STOP) { f.ship.request_full_stop(mut f.events) }
     if a.pressed(i, TRAVEL_DRIVE) { if f.ship.travel == .Off { f.ship.engage_travel(mut f.events) } else { f.ship.stop_travel(flight.Brake {}, mut f.events) } }
-    if a.pressed(i, TOGGLE_CAMERA) { f.camera.toggle(); f.say(if f.camera.mode == .Chase { "CHASE VIEW" } else { "COCKPIT VIEW" }) }
+    if a.pressed(i, TOGGLE_CAMERA) { f.camera.toggle(); f.hud.say(if f.camera.mode == .Chase { "CHASE VIEW" } else { "COCKPIT VIEW" }) }
     if a.pressed(i, ZOOM_IN) { f.camera.zoom_by(1.0 / 1.12) }
     if a.pressed(i, ZOOM_OUT) { f.camera.zoom_by(1.12) }
 }
@@ -79,9 +76,9 @@ pub fn Flight.hear(mut f: Flight) {
     let events = std.mem.replace(mut f.events, [])
     for e in events {
         match e.what {
-            .FlightAssist(on) => f.say(if on { "FLIGHT ASSIST ON" } else { "FLIGHT ASSIST OFF" })
-            .FullStop(on) => { if on { f.say("FULL STOP") } }
-            .Travel(t) => { if t == .Active { f.say("TRAVEL DRIVE") } }
+            .FlightAssist(on) => f.hud.say(if on { "FLIGHT ASSIST ON" } else { "FLIGHT ASSIST OFF" })
+            .FullStop(on) => { if on { f.hud.say("FULL STOP") } }
+            .Travel(t) => { if t == .Active { f.hud.say("TRAVEL DRIVE") } }
             .Crash(speed) => f.camera.jolt((speed / 60.0).to_f32())
         }
     }
@@ -99,9 +96,8 @@ pub fn Flight.step(mut f: Flight, i: engine.Input, mut a: engine.Actions, captur
 }
 
 /// Everything in the picture. `models`: Marlin, station, first of the 8 rocks.
-pub fn Flight.draw(mut f: Flight, mut r: engine.Renderer, models: [u64; 3], dt: f32) {
+pub fn Flight.draw(mut f: Flight, mut r: engine.Renderer, models: [u64; 3], looking: bool, captured: bool, dt: f32) {
     f.time = f.time + dt.to_f64()
-    f.message_left = f.message_left - dt
     let v = f.ship.view(f.steps.fraction())
     let position = math.DVec3.from_f32(v.position)
     let speed = v.velocity.length()
@@ -117,11 +113,8 @@ pub fn Flight.draw(mut f: Flight, mut r: engine.Renderer, models: [u64; 3], dt: 
     r.draw(models[1], .Solid, [engine.Object { position: math.DVec3.from_f32(sector.STATION) }])
     sector.draw_belt(mut r, f.rocks, models[2], time, mut f.group)
     f.exhaust.draw(mut r, position, v.rotation, nozzles)
-    let readings = Readings {
-        speed, set_speed: f.ship.commanded_forward_speed().to_f32(), throttle: f.ship.throttle.to_f32(), boost: (f.ship.boost_energy / f.ship.stats.boost_energy_max).to_f32(),
-        assist: f.ship.flight_assist, stopping: f.ship.full_stop, travel: f.ship.travel, charge: (f.ship.travel_charge / flight.TRAVEL_CHARGE_TIME).to_f32() }
     let c = std.mem.replace(mut r.canvas, engine.Canvas {})
-    draw_hud(mut c, r.font, r.width().to_f32(), r.height().to_f32(), readings, f.pilot.stick, f.pilot.steering.circle, if f.message_left > 0.0 { f.message } else { "" })
+    f.hud.draw(mut c, r, f.ship, v, f.pilot, f.camera, looking, captured, dt)
     r.canvas = move c
 }
 
@@ -180,11 +173,12 @@ priv fn play(o: Options, mut r: engine.Renderer, mut window: engine.Window, jobs
 
         f.keys(input, actions)
         f.step(input, mut actions, captured, passed, if o.demo > 0.0 { .Some(demo_command(f.time)) } else { .None })
-        f.camera.look(actions.held(input, FREE_LOOK), if captured { input.motion } else { math.Vec2.ZERO },
+        let looking = actions.held(input, FREE_LOOK)
+        f.camera.look(looking, if captured { input.motion } else { math.Vec2.ZERO },
             math.Vec2.new(actions.axis(input, YAW_RIGHT, YAW_LEFT), actions.axis(input, PITCH_DOWN, PITCH_UP)), passed.to_f32())
         let over = o.demo > 0.0 && f.time + passed >= o.demo
         // Only the last picture of a demo is drawn.
-        f.draw(mut r, models, passed.to_f32())
+        f.draw(mut r, models, looking, captured || o.demo > 0.0, passed.to_f32())
         f.exhaust.sound(mut sounds, hum)
         sounds.listen(r.view.camera.position, r.view.camera.rotation)
         sounds.send(line)

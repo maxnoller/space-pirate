@@ -59,6 +59,18 @@ pub fn Canvas.arc(mut c: Canvas, x: f32, y: f32, radius: f32, width: f32, middle
     put(mut c, [x - radius, y - radius, radius * 2.0, radius * 2.0], [0.0; 4], color, [3.0, width, middle, half])
 }
 
+pub fn Canvas.triangle(mut c: Canvas, a: math.Vec2, b: math.Vec2, d: math.Vec2, color: Color) {
+    put(mut c, [a.x, a.y, b.x, b.y], [d.x, d.y, 0.0, 0.0], color, [4.0, 0.0, 0.0, 0.0])
+}
+
+/// The outline of a box, `width` thick, inside it.
+pub fn Canvas.frame(mut c: Canvas, x: f32, y: f32, w: f32, h: f32, width: f32, color: Color) {
+    c.box(x, y, w, width, color, 0.0)
+    c.box(x, y + h - width, w, width, color, 0.0)
+    c.box(x, y + width, width, h - width * 2.0, color, 0.0)
+    c.box(x + w - width, y + width, width, h - width * 2.0, color, 0.0)
+}
+
 pub fn Font.width(f: Font, text: str, size: f32) -> f32 {
     let sum: f32 = 0.0
     for ch in text.chars() {
@@ -69,15 +81,22 @@ pub fn Font.width(f: Font, text: str, size: f32) -> f32 {
 }
 
 /// `y` is the baseline. Returns where the text ends.
-pub fn Canvas.text(mut c: Canvas, f: Font, x: f32, y: f32, size: f32, color: Color, text: str) -> f32 {
+pub fn Canvas.text(mut c: Canvas, f: Font, x: f32, y: f32, size: f32, color: Color, text: str) -> f32 { c.letters(f, x, y, size, color, text, 0.0) }
+
+/// The same letters, `grow` pixels fatter on every side: drawn first, they are an outline.
+pub fn Canvas.text_behind(mut c: Canvas, f: Font, x: f32, y: f32, size: f32, color: Color, text: str, grow: f32) { let _ = c.letters(f, x, y, size, color, text, grow) }
+
+pub fn Canvas.letters(mut c: Canvas, f: Font, x: f32, y: f32, size: f32, color: Color, text: str, grow: f32) -> f32 {
     let pen = x
     let sharp = std.f32.max(f.range * 2.0 * size, 1.0)
+    // The field ends half its range outside a letter.
+    let weight = std.f32.min(grow / sharp, 0.42)
     for ch in text.chars() {
         let id = if ch < 256 { f.index[ch.to_u64()] } else { 255u8 }
         if id == 255 { continue }
         let g = f.glyphs[id.to_u64()]
         if g.w > 0.0 {
-            put(mut c, [pen + g.x * size, y + g.y * size, g.w * size, g.h * size], g.uv, color, [1.0, sharp, 0.0, 0.0])
+            put(mut c, [pen + g.x * size, y + g.y * size, g.w * size, g.h * size], g.uv, color, [1.0, sharp, weight, 0.0])
         }
         pen = pen + g.advance * size
     }
