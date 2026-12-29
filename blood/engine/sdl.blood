@@ -30,6 +30,10 @@ pub const EVENT_PAD_UP: u32 = 0x652
 pub const EVENT_PAD_ADDED: u32 = 0x653
 pub const EVENT_PAD_REMOVED: u32 = 0x654
 
+pub const MESSAGE_ERROR: u32 = 0x10
+/// Four bytes, red first.
+pub const RGBA32: u32 = 0x16762004
+
 pub const AUDIO_F32: u32 = 0x8120
 pub const DEFAULT_PLAYBACK: u32 = 0xFFFFFFFF
 /// Or this with a monitor's id for a window position.
@@ -295,6 +299,12 @@ pub shareable extern service Sdl {
     fn push_event(event: Event) -> bool = "SDL_PushEvent"
     fn version() -> i32 = "SDL_GetVersion"
     fn string_length(text: u64) -> u64 = "SDL_strlen"
+    fn base_path() -> Option<std.ffi.CStr> = "SDL_GetBasePath"
+    fn set_metadata(name: std.ffi.CStr, version: std.ffi.CStr, id: std.ffi.CStr) -> bool = "SDL_SetAppMetadata"
+    fn message_box(flags: u32, title: std.ffi.CStr, @ptr text: [u8], window: u64) -> bool = "SDL_ShowSimpleMessageBox"
+    fn create_surface(w: i32, h: i32, format: u32, pixels: u64, pitch: i32) -> u64 = "SDL_CreateSurfaceFrom"
+    fn destroy_surface(surface: u64) = "SDL_DestroySurface"
+    fn set_window_icon(window: u64, surface: u64) -> bool = "SDL_SetWindowIcon"
 
     fn set_fullscreen(window: u64, on: bool) -> bool = "SDL_SetWindowFullscreen"
     fn set_fullscreen_mode(window: u64, mode: DisplayMode) -> bool = "SDL_SetWindowFullscreenMode"

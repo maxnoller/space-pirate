@@ -7,7 +7,7 @@ priv fn holding(keys: [engine.Source]) -> engine.Input {
 }
 
 priv fn still(position: math.DVec3, rotation: math.Quat) -> Followed {
-    Followed { position, rotation, spin: math.Vec3.ZERO, felt_accel: math.Vec3.ZERO, speed: 0.0, engine_output: 0.0, boosting: false, travelling: false }
+    Followed { id: 0, position, rotation, spin: math.Vec3.ZERO, felt_accel: math.Vec3.ZERO, speed: 0.0, engine_output: 0.0, boosting: false, travelling: false }
 }
 
 test "action numbers match the names saved settings use" {
@@ -32,7 +32,7 @@ test "the chase camera sits behind and above the ship and sees it" {
     let c = CameraRig {}
     let turned = math.Quat.from_rotation_y(1.2)
     let at = math.DVec3.new(100.0, -50.0, 20.0)
-    let view = c.update(still(at, turned), 1.0 / 60.0)
+    let view = c.update(still(at, turned), collide.Space.new(), 1.0 / 60.0)
     let local = turned.conjugate().mul_vec3(view.position.sub(at).to_f32())
     assert local.sub(math.Vec3.new(0.0, 3.6, 17.0)).length() < 1.0e-3
     let forward = view.rotation.mul_vec3(math.Vec3.NEG_Z)
@@ -43,10 +43,10 @@ test "the chase camera sits behind and above the ship and sees it" {
 test "views change smoothly and end at the pilot's eyes" {
     let c = CameraRig {}
     let ship = still(math.DVec3.ZERO, math.Quat.IDENTITY)
-    let last = c.update(ship, 0.0)
+    let last = c.update(ship, collide.Space.new(), 0.0)
     c.toggle()
     for _ in 0..60 {
-        let next = c.update(ship, 1.0 / 60.0)
+        let next = c.update(ship, collide.Space.new(), 1.0 / 60.0)
         assert next.position.sub(last.position).length() < 1.2
         last = next
     }
@@ -58,8 +58,8 @@ test "far from the origin the camera does not jitter" {
     let far = CameraRig {}
     let away = math.DVec3.new(2.0e7, -1.0e7, 3.0e7)
     for _ in 0..20 {
-        let a = near.update(still(math.DVec3.ZERO, math.Quat.IDENTITY), 1.0 / 60.0)
-        let b = far.update(still(away, math.Quat.IDENTITY), 1.0 / 60.0)
+        let a = near.update(still(math.DVec3.ZERO, math.Quat.IDENTITY), collide.Space.new(), 1.0 / 60.0)
+        let b = far.update(still(away, math.Quat.IDENTITY), collide.Space.new(), 1.0 / 60.0)
         assert b.position.sub(away).sub(a.position).length() < 1.0e-6
     }
 }
@@ -118,15 +118,15 @@ test "the Marlin has nozzles that push the way it wants to go" {
 test "a directed picture glides in and cuts back" {
     let c = CameraRig { glide: 1.0 }
     let ship = still(math.DVec3.ZERO, math.Quat.IDENTITY)
-    let own = c.update(ship, 0.0).position
+    let own = c.update(ship, collide.Space.new(), 0.0).position
     let to = math.DVec3.new(100.0, 0.0, 0.0)
     c.directed = .Some(Shot { position: to, rotation: math.Quat.IDENTITY })
-    let half = c.update(ship, 0.5).position
+    let half = c.update(ship, collide.Space.new(), 0.5).position
     assert half.sub(own.add(to.sub(own).scale(0.5))).length() < 1.0
-    assert c.update(ship, 0.6).position.sub(to).length() < 1.0e-3
+    assert c.update(ship, collide.Space.new(), 0.6).position.sub(to).length() < 1.0e-3
     c.directed = .None
     c.glide = 0.0
-    assert c.update(ship, 0.01).position.sub(own).length() < 0.5
+    assert c.update(ship, collide.Space.new(), 0.01).position.sub(own).length() < 0.5
 }
 
 test "sparks and flashes burn out" {

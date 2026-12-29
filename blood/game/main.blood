@@ -11,13 +11,15 @@
 ///      [--script FILE]            without a window, played by a list of events: see `game/script.blood`
 ///      [--show]                   the script plays in a window, in real time
 ///      [--watch]                  measures the run: see `game/watch.blood`
+/// game --version                  which game and which SDL
 /// game --album DIR ...            pictures of the menus: see `game/album.blood`
 namespace game
 
 pub struct Options {
-    packs: str = "build/packs"
-    sounds: str = "../game/assets/audio"
-    shaders: str = "engine/shaders/spv"
+    packs: str
+    sounds: str
+    shaders: str
+    icon: str
     window: engine.WindowSettings = engine.WindowSettings {}
     demo: f64 = 0.0
     out: str = ""
@@ -37,8 +39,8 @@ pub struct Options {
     every: bool = false
 }
 
-priv fn read_options(args: [str]) -> Options fails { std.Malformed, std.Overflow } {
-    let o = Options {}
+priv fn read_options(args: [str], move files: Files) -> Options fails { std.Malformed, std.Overflow } {
+    let o = Options { packs: files.packs, sounds: files.sounds, shaders: files.shaders, icon: files.icon }
     let i: u64 = 0
     while i < args.len() {
         let a = args[i]
@@ -286,6 +288,14 @@ priv fn Flight.guns(f: Flight) -> (bool, bool) {
     (firing, if craft.cannon is .Some(cannon) { cannon.charge >= 1.0 } else { false })
 }
 
+/// Where the camera looks at a ship of that half length from, that stands at `at` in a port.
+fn dock_view(at: math.Vec3, p: world.Port, size: f32, port: u64, sway: f32) -> math.Vec3 {
+    let (out, up) = (p.out(), p.pose.basis.y_axis)
+    let side = out.cross(up).scale(if port % 2 == 0 { 1.0 } else { -1.0 })
+    let (wide, high) = if p.large { (21.0f32, 10.0f32) } else { (10.0f32, 4.5f32) }
+    at.add(out.scale((size * 2.4 + 8.0) * (1.0 + sway))).add(side.scale(wide * (0.75 - sway))).add(up.scale(high * 0.8))
+}
+
 /// Where the ship stands at the dock, seen from the side of the hangar.
 priv fn Flight.watch_dock(mut f: Flight, mut r: engine.Renderer, dt: f64) {
     let s = f.session
@@ -304,12 +314,9 @@ priv fn Flight.watch_dock(mut f: Flight, mut r: engine.Renderer, dt: f64) {
     let .Some(k) = s.world.find_station(station) else { return }
     let p = s.world.stations[k].ports[port]
     let size = s.world.crafts[i].half.to_f32()
-    let (out, up) = (p.out(), p.pose.basis.y_axis)
-    let side = out.cross(up).scale(if port % 2 == 0 { 1.0 } else { -1.0 })
-    let sway = std.f64.sin(f.docked * 0.12).to_f32() * 0.25
-    let (wide, high) = if p.large { (21.0f32, 10.0f32) } else { (10.0f32, 4.5f32) }
-    let from = f.seen.position.add(out.scale((size * 2.4 + 8.0) * (1.0 + sway))).add(side.scale(wide * (0.75 - sway))).add(up.scale(high * 0.8))
-    let at = f.seen.position.sub(out.scale(size * 0.4))
+    let up = p.pose.basis.y_axis
+    let from = dock_view(f.seen.position, p, size, port, std.f64.sin(f.docked * 0.12).to_f32() * 0.25)
+    let at = f.seen.position.sub(p.out().scale(size * 0.4))
     f.camera.directed = .Some(Shot { position: place_of(from), rotation: core.look_rotation(at.sub(from), up) })
     f.camera.glide = 1.4
     f.dock_lamp = .Some((place_of(from.add(up.scale(2.0))), size * 7.0 + 20.0))
@@ -336,7 +343,7 @@ pub fn Flight.draw(mut f: Flight, mut r: engine.Renderer, mut scene: Scene, mut 
     f.dock_lamp = .None
     f.watch_dock(mut r, dt.to_f64())
     let camera = f.camera.update(Followed {
-        position, rotation: v.rotation, spin: v.spin, felt_accel: v.felt_accel, speed: v.velocity.length(), engine_output: output, boosting, travelling }, dt)
+        id: f.session.player.ship, position, rotation: v.rotation, spin: v.spin, felt_accel: v.felt_accel, speed: v.velocity.length(), engine_output: output, boosting, travelling }, f.session.world.space, dt)
     let first = if nozzles.is_empty() { math.Vec3.ZERO } else { nozzles[0].at }
     f.exhaust.update(output, throttle, boosting, position.add(math.DVec3.from_f32(v.rotation.mul_vec3(first))), dt)
     if f.sky_is_new { r.set_sky(f.sky.env, f.sky.turn); f.sky_is_new = false }
@@ -488,10 +495,11 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
 
 priv fn run(o: Options, start: u64) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { engine.GpuError, std.sys.IoError, image.Error, shapes.Malformed } {
     let shown = o.demo == 0.0 && (o.script == "" || o.show)
-    if !engine.sdl.Sdl.init(if shown { engine.sdl.INIT_VIDEO | engine.sdl.INIT_GAMEPAD } else { engine.sdl.INIT_VIDEO }) { fail engine.failure("start") }
+    if !engine.sdl.Sdl.init(if shown { engine.sdl.INIT_VIDEO | engine.sdl.INIT_GAMEPAD } else { engine.sdl.INIT_VIDEO }) { fail engine.failure("There is no screen to open a window on") }
     defer engine.sdl.Sdl.quit()
     let window = if shown { engine.Window.open(c"Space Pirate", o.window)? } else { engine.Window.none() }
-    let gpu = engine.Gpu.open(window.handle, o.validate, if shown { 8.0 } else { 1.0 })?
+    if shown { show_icon(window, o.icon) }
+    let gpu = engine.Gpu.open(window.handle, o.validate, if shown { 8.0 } else { 1.0 }) catch { engine.GpuError { what } => { fail engine.GpuError { what: no_card_text(what) } } }
     if shown { window.apply(o.window, .Some(gpu)) }
     let f = Flight.new(new_galaxy(), std.sys.Fs.read("${o.packs}/shapes.bin")?)?
     let font = std.sys.Fs.read("${o.packs}/font.sdf")?
@@ -514,7 +522,7 @@ priv fn run(o: Options, start: u64) needs { engine.sdl.Sdl, std.sys.Clock, std.s
         let trouble: Option<str> = .None
         play(o, mut f, mut r, mut window, jobs, done, line, parcels, receipts, errands, outcomes, start) catch {
             engine.GpuError { what } => { trouble = .Some(what) }
-            std.sys.IoError { .. } => { trouble = .Some("a file cannot be read or written") }
+            std.sys.IoError { path, .. } => { trouble = .Some("$path cannot be read or written") }
             std.Malformed { .. } => { trouble = .Some("the script cannot be read") }
             image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { trouble = .Some("a picture cannot be written") }
         }
@@ -543,15 +551,37 @@ priv fn run(o: Options, start: u64) needs { engine.sdl.Sdl, std.sys.Clock, std.s
     if trouble is .Some(what) { fail engine.GpuError { what } }
 }
 
+/// Without it the window has the desktop's own picture.
+priv fn show_icon(window: engine.Window, path: str) needs { engine.sdl.Sdl, std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return }
+    let p = image.decode(bytes, image.Caps.default()) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return }
+    window.set_icon(p.w, p.h, p.pixels)
+}
+
+/// The end of a game that could not go on. A player who started it with the mouse sees no terminal.
+priv fn give_up(o: Options, why: str) -> u8 needs { engine.sdl.Sdl, std.sys.Stdio } {
+    std.sys.Stdio.eprintln(why)
+    if o.demo == 0.0 && o.script == "" { let _ = engine.alarm(c"Space Pirate cannot go on", why) }
+    1
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, engine.sdl.Sdl, std.tasks.PoolTasks } {
         let start = engine.now()
         let args = std.os.args()
-        if args.len() > 0 && args[0] == "--album" { return album(args.slice(1, args.len())) }
-        let o = read_options(args) catch { _ => { std.sys.Stdio.eprintln("unknown option; see the top of game/main.blood"); return 2 } }
+        let files = Files.beside(engine.own_folder())
+        let sdl = engine.sdl_version()
+        if args.len() > 0 && args[0] == "--version" { std.sys.Stdio.write_out("Space Pirate ${VERSION.to_str() ?? "?"}, SDL ${sdl.0}.${sdl.1}.${sdl.2}\n") catch { std.sys.IoError { .. } => return 1 }; return 0 }
+        if args.len() > 0 && args[0] == "--album" { return album(args.slice(1, args.len()), files) }
+        let o = read_options(args, files) catch { _ => { std.sys.Stdio.eprintln("unknown option; see the top of game/main.blood"); return 2 } }
+        if sdl.0 == 3 && sdl.1 < 4 { return give_up(o, old_sdl_text(sdl)) }
+        let missing = Files { packs: o.packs.clone(), sounds: o.sounds.clone(), shaders: o.shaders.clone(), icon: "" }.missing()
+        if !missing.is_empty() { return give_up(o, missing_text(missing)) }
+        engine.introduce(c"Space Pirate", VERSION, c"space-pirate")
         run(o, start) catch {
-            engine.GpuError { what } => { std.sys.Stdio.eprintln("failed: $what"); return 1 }
-            _ => { std.sys.Stdio.eprintln("failed: a file is missing or cannot be written"); return 1 }
+            engine.GpuError { what } => return give_up(o, what)
+            std.sys.IoError { path, .. } => return give_up(o, "$path cannot be read or written.")
+            shapes.Malformed { .. } | image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return give_up(o, "One of the game's files is damaged. Unpack it again.")
         }
         0
     }

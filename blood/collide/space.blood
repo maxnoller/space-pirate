@@ -165,3 +165,32 @@ pub fn Space.ray(s: Space, from: math.Vec3, to: math.Vec3, ignored: Option<u32>,
     }
     best
 }
+
+/// How much of the way from `from` to `to` is free for something `width` metres to every side, 0..=1. Felt with five
+/// rays, so what is thinner than that may slip through. Only bodies count of which `counts` says so, which also gets
+/// the radius of the sphere around them.
+pub fn Space.room(s: Space, from: math.Vec3, to: math.Vec3, width: f32, counts: (Body, f32) -> bool) -> f32 {
+    let way = to.sub(from)
+    if way.length_sq() == 0.0 { return 1.0 }
+    let line = Way.new(from, way, width)
+    let across = if way.y.abs() > (way.x.abs() + way.z.abs()) { math.Vec3.X } else { math.Vec3.Y }
+    let side = core.normalized(way.cross(across)).scale(width)
+    let up = core.normalized(side.cross(way)).scale(width)
+    let free: f32 = 1.0
+    for group in 0..s.spheres.groups() {
+        let bits = s.spheres.near_way(group, line)
+        while bits != 0 {
+            let body = s.bodies[group * 8 + bits.trailing_zeros().to_u64()]
+            bits &= bits - 1
+            if !counts(body, s.solids[body.solid].radius * body.scale) { continue }
+            let pose = body.pose()
+            let size = 1.0 / body.scale
+            let along = pose.local_direction(way).scale(size)
+            for offset in [math.Vec3.ZERO, side, side.neg(), up, up.neg()] {
+                let start = pose.local_point(from.add(offset)).scale(size)
+                if s.solids[body.solid].cut(start, along, .Passes) is .Some(cut) { free = free.min(cut.share) }
+            }
+        }
+    }
+    free
+}

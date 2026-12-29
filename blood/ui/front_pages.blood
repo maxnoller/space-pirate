@@ -89,23 +89,24 @@ fn Menus.main_page(mut m: Menus) needs { std.sys.Clock } {
     let tall = ENTRY * (if newest { 6.0 } else { 4.0 }) + (if newest { 24.0 } else { 0.0 })
     let list = std.mem.replace(mut m.needle, NeedleList {})
     list.begin(Rect.new(96.0, std.f32.max((s.h - tall) * 0.52, 190.0), 420.0, tall))
-    let begin = false
+    // After all of it is drawn: a page that ends in the middle is seen for one picture.
+    let to: Option<Page> = .None
     if newest {
         let e = m.saves.list[0]
         let note = "${e.facts.sector}, ${ago((std.time.wall_ns() / 1_000_000_000 - e.saved).to_f64())}"
         if list.entry(mut m.u, "Continue", note, true) { m.wishes.push(.Load(m.saves.list[0].slot.clone())) }
     }
-    if list.entry(mut m.u, "New game", "", true) { begin = true }
-    if newest { if list.entry(mut m.u, "Load", "", true) { m.push(.Load); return } }
-    if list.entry(mut m.u, "Settings", "", true) { m.push(.Settings); return }
-    if list.entry(mut m.u, "Credits", "", true) { m.push(.Credits); return }
+    if list.entry(mut m.u, "New game", "", true) { to = .Some(.NewGame) }
+    if newest { if list.entry(mut m.u, "Load", "", true) { to = .Some(.Load) } }
+    if list.entry(mut m.u, "Settings", "", true) { to = .Some(.Settings) }
+    if list.entry(mut m.u, "Credits", "", true) { to = .Some(.Credits) }
     if list.entry(mut m.u, "Quit", "", true) { m.wishes.push(.Quit) }
     list.end(mut m.u)
     m.needle = list
     m.u.label(Rect.new(96.0, s.h - 48.0 - 22.0, 300.0, 22.0), "Prototype", SMALL, TEXT_DIM, .Left)
-    if begin {
-        m.draft.seed = random_seed()
-        m.push(.NewGame)
+    if to is .Some(page) {
+        if page == .NewGame { m.draft.seed = random_seed() }
+        m.push(page)
     }
 }
 

@@ -122,6 +122,9 @@ textures with mipmaps, four levels of detail. Packs are not in Git. In `blood/`,
     blood build game.main --release -o build/game
     build/game --mode borderless
 
+`pack.sh` does all of this and makes one folder of it that runs from anywhere: `build/space-pirate/`, with SDL beside the program
+(rpath `$ORIGIN`) and the rest in `data`. `game --album --icon FILE.png` draws the game's picture, which is in `game/desktop`.
+
 The font is Open Sans SemiBold, Godot's own, under the SIL Open Font License: `fonts/OFL.txt` has to be
 shipped with the game.
 
