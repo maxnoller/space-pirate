@@ -48,8 +48,10 @@ pub fn Begin.galaxy(b: Begin) -> sim.Galaxy {
             g = sim.Galaxy.new(sim.NewGame { seed: b.seed, credits: b.credits + fee, difficulty: b.difficulty })
             let place = sim.Place { sector: g.ships[slot].sector, position: g.ships[slot].position.add(math.Vec3.new(300.0, 40.0, 500.0)) }
             let mule = g.add_ship(.Mule, place, .Player, "First Haul")
-            g.hire_pilot(mule, .None) catch { sim.Refused { .. } => {} }
-            g.set_orders(mule, [.AutoTrade(sim.Route { max_jumps: 2 })]) catch { sim.Refused { .. } => {} }
+            // Without a pilot to hire the freighter waits for one.
+            let hired = true
+            g.hire_pilot(mule, .None) catch { sim.Refused { .. } => { hired = false } }
+            if hired { g.set_orders(mule, [.AutoTrade(sim.Route { max_jumps: 2 })]) catch { sim.Refused { .. } => { hired = false } } }
         }
         .Frontier => {
             let wildest: u64 = 0

@@ -117,7 +117,7 @@ pub const DEFS: [Def; 55] = [
     Def { setting: .AsteroidDistance, page: .Graphics, section: "World", code: "asteroid_distance", label: "Asteroid view distance", kind: .Choice, usual: 2.0, cost: 2, hidden: true,
         picks: [Pick { code: "low", label: "Low" }, Pick { code: "medium", label: "Medium" }, Pick { code: "high", label: "High" }, Pick { code: "ultra", label: "Ultra" }, NONE, NONE, NONE, NONE],
         help: "How far away asteroid belts are drawn: 7.5, 10, 12 or 18 kilometres." },
-    Def { setting: .Dust, page: .Graphics, section: "World", code: "dust", label: "Space dust", kind: .Choice, usual: 3.0, cost: 1, hidden: true,
+    Def { setting: .Dust, page: .Graphics, section: "World", code: "dust", label: "Space dust", kind: .Choice, usual: 3.0, cost: 1,
         picks: [Pick { code: "off", label: "Off" }, Pick { code: "low", label: "Low" }, Pick { code: "medium", label: "Medium" }, Pick { code: "high", label: "High" }, NONE, NONE, NONE, NONE],
         help: "Fine particles that show your speed and direction." },
 
@@ -377,3 +377,35 @@ pub fn Settings.bloom(s: Settings) -> f32 { let steps: [f32; 3] = [0.0, 0.35, 0.
 /// Seconds between automatic saves; 0: never.
 pub fn Settings.autosave(s: Settings) -> f64 { let minutes: [f64; 5] = [0.0, 5.0, 10.0, 15.0, 30.0]; minutes[s.pick(.Autosave)] * 60.0 }
 pub fn Settings.vision(s: Settings) -> Vision { match s.pick(.ColorVision) { 0 => .Standard, 1 => .Deuteranopia, 2 => .Protanopia, _ => .Tritanopia } }
+pub fn Settings.units(s: Settings) -> Units { match s.pick(.Units) { 0 => .Metric, 1 => .Road, _ => .Imperial } }
+/// How much of the pilot's head motion, the shaking and the widening view is left.
+pub fn Settings.motion(s: Settings, k: Setting) -> f32 { if s.on(.ReducedMotion) { 0.0 } else { s.share(k) } }
+/// How much of the dust is drawn.
+pub fn Settings.dust(s: Settings) -> f32 { s.pick(.Dust).to_f32() / 3.0 }
+/// Brightness of muzzle flashes, explosions and the kick of the boost engine.
+pub fn Settings.flash(s: Settings) -> f32 { if s.on(.ReducedFlashing) { 0.25 } else { 1.0 } }
+
+/// Which way a stick turns the ship.
+pub fn Settings.direction(s: Settings, yaw: Setting, pitch: Setting) -> math.Vec2 { math.Vec2.new(if s.on(yaw) { -1.0 } else { 1.0 }, if s.on(pitch) { -1.0 } else { 1.0 }) }
+
+/// `focused`: the player is at this window and not at another one.
+pub fn Settings.set_volumes(s: Settings, mut sounds: engine.Sounds, focused: bool) {
+    let buses: [(engine.Bus, Setting); 5] = [(.Music, .Music), (.Effects, .Effects), (.Engine, .Engines), (.Interface, .Interface), (.Voice, .Voice)]
+    for (bus, k) in buses { sounds.set_bus(bus, s.get(k).to_f32()) }
+    sounds.set_master(if !focused && s.on(.MuteUnfocused) { 0.0 } else { s.get(.Master).to_f32() })
+}
+
+priv const STEERING: [str; 4] = ["pitch_up", "pitch_down", "yaw_left", "yaw_right"]
+priv const MOVING: [str; 8] = ["thrust_forward", "thrust_back", "strafe_left", "strafe_right", "thrust_up", "thrust_down", "roll_left", "roll_right"]
+
+/// Dead zones of the sticks, and which buttons switch instead of being held.
+pub fn Settings.set_actions(s: Settings, mut a: engine.Actions) {
+    for i in 0..a.list.len() {
+        let name = a.list[i].name
+        if STEERING.any(|n: str| -> bool { n == name }) { a.list[i].deadzone = s.share(.PadSteerDeadzone) }
+        if MOVING.any(|n: str| -> bool { n == name }) { a.list[i].deadzone = s.share(.PadMoveDeadzone) }
+        if name == "boost" { a.list[i].toggles = s.pick(.BoostMode) == 1 }
+        if name == "free_look" { a.list[i].toggles = s.pick(.FreeLookMode) == 1 }
+        if !a.list[i].toggles { a.release(i) }
+    }
+}

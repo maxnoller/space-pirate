@@ -135,3 +135,16 @@ pub fn duration(seconds: f64) -> str {
     let minutes = (seconds / 60.0).to_i64()
     if minutes < 60 { "$minutes min" } else { "${minutes / 60} h ${minutes % 60} min" }
 }
+
+/// What speeds and distances are given in.
+@derive(Copy, Eq, Show) pub enum Units { Metric, Road, Imperial }
+
+/// The number to show for metres per second.
+pub fn Units.speed(u: Units, speed: f32) -> f32 { speed * (match u { .Metric => 1.0, .Road => 3.6, .Imperial => 2.236936 }) }
+pub fn Units.speed_name(u: Units) -> str { match u { .Metric => "m/s", .Road => "km/h", .Imperial => "mph" } }
+
+/// "850 m", "12.4 km"
+pub fn Units.distance(u: Units, metres: f32) -> str {
+    if u == .Imperial { return if metres < 5000.0 { "${(metres * 3.28084).round().to_i32()} ft" } else { "${tenths((metres * 0.000621371).to_f64())} mi" } }
+    if metres < 5000.0 { "${metres.round().to_i32()} m" } else { "${tenths((metres * 0.001).to_f64())} km" }
+}

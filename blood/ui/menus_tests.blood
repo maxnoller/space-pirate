@@ -423,6 +423,64 @@ test "autosaves take turns" {
     }
 }
 
+test "in flight another thread writes, and the receipt speaks" {
+    let font = provide { std.sys.Host } { measures()? }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let p = Player.new(font, 1920.0, 1080.0)
+        let g = a_game(1)
+        p.m.sends = true
+        p.m.quick_save(g, .None)
+        assert p.m.outbox.len() == 1 && p.m.underway == 1 && p.m.told.is_empty() && p.m.saved_at is .None
+        assert !std.sys.Fs.exists("/home/me/space/saves/quicksave.save")?
+        p.m.delivered(std.mem.take(mut p.m.outbox)[0].deliver())
+        assert p.m.underway == 0 && p.m.told == ["GAME SAVED"] && p.m.saved_at == .Some(g.time)
+        assert p.m.load_game(QUICK) is .Some(_)
+        // From a page the game is written at once.
+        p.m.open_pause(g)
+        p.m.save_game(g, .None, "save_1", "By hand")
+        assert p.m.outbox.is_empty() && p.m.saves.find("save_1").is_some()
+    }
+}
+
+test "a disk that refuses is no secret" {
+    let font = provide { std.sys.Host } { measures()? }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let p = Player.new(font, 1920.0, 1080.0)
+        let g = a_game(1)
+        std.sys.Fs.make_dir_all("/home/me/space")?
+        std.sys.Fs.write("/home/me/space/saves", std.bytes.of_str("a file where the folder should be"))?
+        p.m.quick_save(g, .None)
+        assert p.m.told == ["THE GAME WAS NOT SAVED"] && p.m.saved_at is .None
+        p.m.open_pause(g)
+        p.frames(2)
+        p.click("Main menu")
+        p.frames(1)
+        p.click("Save first")
+        let .Some(.Save { slot, title }) = p.wish() else { assert false; return }
+        p.m.save_game(g, .None, slot, title)
+        p.frames(1)
+        // Nobody is sent away with a game that is not saved.
+        assert p.sees("The game was not saved") && p.wish() is .None
+    }
+}
+
+test "while saving is impossible, nothing offers it" {
+    let font = provide { std.sys.Host } { measures()? }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let p = Player.new(font, 1920.0, 1080.0)
+        p.m.open_pause(a_game(1))
+        p.m.blocked = "Not during a jump"
+        p.frames(2)
+        assert p.sees("Not during a jump")
+        p.click("Save")
+        p.frames(1)
+        assert p.m.page() == .Some(.Pause)
+        p.click("Quit")
+        p.frames(1)
+        assert p.sees("Leave without saving") && !p.sees("Save first")
+    }
+}
+
 test "leaving with unsaved progress warns, and can save first" {
     let font = provide { std.sys.Host } { measures()? }
     provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {

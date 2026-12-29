@@ -10,7 +10,7 @@ fn Menus.pause_page(mut m: Menus) {
     list.begin(Rect.new(left, top + 84.0, 380.0, ENTRY * 7.0))
     let to: Option<Page> = .None
     let resume = list.entry(mut m.u, "Resume", "", true)
-    if list.entry(mut m.u, "Save", "", true) { to = .Some(.Save) }
+    if list.entry(mut m.u, "Save", m.blocked, m.blocked == "") { to = .Some(.Save) }
     if list.entry(mut m.u, "Load", "", true) { to = .Some(.Load) }
     if list.entry(mut m.u, "Settings", "", true) { to = .Some(.Settings) }
     if list.entry(mut m.u, "Controls", "", true) { to = .Some(.Controls) }
@@ -36,7 +36,7 @@ pub fn Menus.ask_leave(mut m: Menus, quit: bool) {
     if warning == "" { m.wishes.push(if quit { .Quit } else { .Leave }); return }
     m.ask(.Leave { quit }, Dialog {
         title: if quit { "Quit the game?" } else { "Leave to the main menu?" }, text: warning
-        buttons: [("Save first", .Primary), ("Leave without saving", .Danger), ("Cancel", .Normal)]
+        buttons: if m.blocked == "" { [("Save first", .Primary), ("Leave without saving", .Danger), ("Cancel", .Normal)] } else { [("Leave without saving", .Danger), ("Cancel", .Normal)] }
     })
 }
 

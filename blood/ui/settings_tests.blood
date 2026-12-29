@@ -26,7 +26,7 @@ test "every setting has a page, a description, a name of its own and a default t
     }
     // Nothing in the game uses these yet.
     let hidden = [d.setting for d in DEFS if d.hidden]
-    assert hidden == [.AsteroidDistance, .Dust, .Voice, .Subtitles]
+    assert hidden == [.AsteroidDistance, .Voice, .Subtitles]
 }
 
 test "changed settings survive the file, and the file names nothing else" {
@@ -107,4 +107,33 @@ test "the engine gets what the player chose" {
     assert q.samples == 1 && q.shadow_size == 1024 && q.scale == 0.75 && q.anisotropy == 2.0
     s.set(.Autosave, 1.0)
     assert s.autosave() == 300.0
+}
+
+test "speeds and distances come in the player's units" {
+    assert Units.Metric.distance(849.6) == "850 m" && Units.Road.distance(12449.0) == "12.4 km"
+    assert Units.Imperial.distance(1000.0) == "3281 ft" && Units.Imperial.distance(16093.4) == "10.0 mi"
+    assert Units.Road.speed(100.0).round() == 360.0 && Units.Imperial.speed(100.0).round() == 224.0
+    let s = Settings.new()
+    assert s.units() == .Metric
+    s.set(.Units, 2.0)
+    assert s.units() == .Imperial
+}
+
+test "calm settings reach the flight" {
+    let s = Settings.new()
+    let a = some_actions()
+    assert s.motion(.HeadMotion) == 1.0 && s.flash() == 1.0
+    s.set(.ReducedMotion, 1.0)
+    s.set(.ReducedFlashing, 1.0)
+    assert s.motion(.HeadMotion) == 0.0 && s.motion(.CameraShake) == 0.0 && s.flash() < 1.0
+    s.set(.BoostMode, 1.0)
+    s.set(.PadSteerDeadzone, 30.0)
+    s.set_actions(mut a)
+    let (boost, free) = (a.find("boost") ?? 0, a.find("free_look") ?? 0)
+    assert a.list[boost].toggles && !a.list[free].toggles
+    s.set(.MouseInvertPitch, 1.0)
+    let there = s.direction(.MouseInvertYaw, .MouseInvertPitch)
+    s.set(.MouseInvertPitch, 0.0)
+    let back = s.direction(.MouseInvertYaw, .MouseInvertPitch)
+    assert there.x == back.x && there.y == -back.y
 }

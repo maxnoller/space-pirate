@@ -54,6 +54,13 @@ pub struct Menus {
     pub told: Vec<str> = []
     /// The game that is paused.
     pub facts: Option<Facts> = .None
+    /// Why it cannot be saved right now; empty if it can. The owner says so after `open_pause`.
+    pub blocked: str = ""
+    /// The owner sends the games in `outbox` to the disk with a thread of its own and hands the receipts to
+    /// `delivered`. It waits for those `underway` before it opens a menu or loads a game.
+    pub sends: bool = false
+    pub outbox: Vec<Parcel> = []
+    pub underway: u64 = 0
     /// Its time when it was last saved.
     pub saved_at: Option<f64> = .None
 
@@ -115,6 +122,7 @@ pub fn Menus.open_main(mut m: Menus) needs { std.sys.Clock, std.sys.Fs } {
 /// Stops the game for the pause menu.
 pub fn Menus.open_pause(mut m: Menus, g: sim.Galaxy) needs { std.sys.Clock, std.sys.Fs } {
     m.facts = .Some(facts(g))
+    m.blocked = ""
     m.saves.refresh()
     m.stack = []
     m.push(.Pause)
@@ -312,33 +320,43 @@ priv fn Menus.ask_away(mut m: Menus) needs { engine.sdl.Sdl, std.sys.Clock, std.
 
 // --- The running game -----------------------------------------------------------------------------------------
 
-/// Writes the game, tells the pilot, and does what was to happen after it.
-pub fn Menus.save_game(mut m: Menus, g: sim.Galaxy, picture: Option<image.Image>, slot: str, title: str) needs { std.sys.Clock, std.sys.Fs } {
-    let after = std.mem.replace(mut m.after, .None)
-    let trouble: Option<str> = .None
-    m.saves.write(slot, title, g, picture) catch { std.sys.IoError { .. } => { trouble = .Some("The file cannot be written: ${m.saves.path(slot)}") } }
+/// Writes the game, tells the pilot, and does what was to happen after it. In flight it only goes to the `outbox`,
+/// if the owner sends those.
+pub fn Menus.save_game(mut m: Menus, g: sim.Galaxy, move picture: Option<image.Image>, slot: str, title: str) needs { std.sys.Clock, std.sys.Fs } {
+    let parcel = m.saves.pack(slot, title, g, move picture)
     m.since_save = 0.0
-    if trouble is .Some(why) {
+    if m.sends && !m.is_open() { m.outbox.push(move parcel); m.underway += 1; return }
+    let receipt = parcel.deliver()
+    m.saves.refresh()
+    if m.facts.is_some() && receipt.trouble == "" { m.facts = .Some(facts(g)) }
+    m.finish(receipt)
+}
+
+/// A parcel from the `outbox` has reached the disk, or not.
+pub fn Menus.delivered(mut m: Menus, receipt: Receipt) { m.underway = m.underway.saturating_sub(1); m.finish(receipt) }
+
+priv fn Menus.finish(mut m: Menus, receipt: Receipt) {
+    let after = std.mem.replace(mut m.after, .None)
+    if receipt.trouble != "" {
         // In flight a line has to do; a question would take the stick out of the pilot's hands.
-        if m.is_open() { m.fail_with("The game was not saved", why) } else { m.told.push("THE GAME WAS NOT SAVED") }
+        if m.is_open() { m.fail_with("The game was not saved", receipt.trouble) } else { m.told.push("THE GAME WAS NOT SAVED") }
         return
     }
-    m.saved_at = .Some(g.time)
-    if m.facts.is_some() { m.facts = .Some(facts(g)) }
-    m.told.push(if slot.starts_with("autosave_") { "AUTOSAVED" } else { "GAME SAVED" })
+    m.saved_at = .Some(receipt.time)
+    m.told.push(if receipt.slot.starts_with("autosave_") { "AUTOSAVED" } else { "GAME SAVED" })
     if m.page() == .Some(.Save) { m.back() }
     if after is .Some(wish) { m.wishes.push(move wish) }
 }
 
-pub fn Menus.quick_save(mut m: Menus, g: sim.Galaxy, picture: Option<image.Image>) needs { std.sys.Clock, std.sys.Fs } {
-    m.save_game(g, picture, QUICK, title_for(QUICK))
+pub fn Menus.quick_save(mut m: Menus, g: sim.Galaxy, move picture: Option<image.Image>) needs { std.sys.Clock, std.sys.Fs } {
+    m.save_game(g, move picture, QUICK, title_for(QUICK))
 }
 
 /// Overwrites the oldest of the automatic saves.
-pub fn Menus.autosave(mut m: Menus, g: sim.Galaxy, picture: Option<image.Image>) needs { std.sys.Clock, std.sys.Fs } {
+pub fn Menus.autosave(mut m: Menus, g: sim.Galaxy, move picture: Option<image.Image>) needs { std.sys.Clock, std.sys.Fs } {
     m.saves.refresh()
     let slot = m.saves.auto_slot()
-    m.save_game(g, picture, slot, title_for(slot))
+    m.save_game(g, move picture, slot, title_for(slot))
 }
 
 /// Counts the time in flight; true when the next automatic save is due.
@@ -356,8 +374,6 @@ pub fn Menus.quick_load(mut m: Menus) needs { std.sys.Clock, std.sys.Fs } {
 
 /// The game of a slot. If it cannot be read the player learns why.
 pub fn Menus.load_game(mut m: Menus, slot: str) -> Option<sim.Galaxy> needs { std.sys.Fs } {
-    let trouble = ""
-    let game: Option<sim.Galaxy> = .None
     let g = m.saves.read(slot) catch {
         sim.Unreadable { why } => {
             if m.is_open() { m.fail_with("The game could not be loaded", "$why.") } else { m.told.push("THE GAME COULD NOT BE LOADED") }
