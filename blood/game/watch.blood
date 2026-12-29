@@ -43,7 +43,10 @@ pub fn Watch.frame(mut w: Watch, phase: str) needs { engine.sdl.Sdl, std.sys.Fs,
     let now = engine.now()
     if w.phase != phase {
         w.report()
-        std.sys.Stdio.eprintln("$phase after ${(now - w.start) / 1_000_000} ms")
+        // Opening something is part of the picture before.
+        let work: f32 = 0.0
+        for (_, took) in w.parts { work += took }
+        std.sys.Stdio.eprintln("$phase after ${(now - w.start) / 1_000_000} ms${if w.begun == 0 { "" } else { "; the picture before it took ${ms((now - w.begun).to_f32() / 1.0e6)}, work ${ms(work)}" }}")
         w.phase = phase.clone()
         w.since = now
         w.most.clear()
