@@ -69,6 +69,41 @@ pub fn Volume.reach(v: Volume, center: math.Vec3) -> f64 {
     most.sqrt().to_f64() + v.cell
 }
 
+/// Goes on with a copy and says whether it is complete. A big rock is some MB, too much for one step of a game:
+/// every call copies up to `count` numbers, and there are three for each point. `into` starts without points; memory
+/// that its lists have is used again. The rock must not change in the meantime.
+pub fn Volume.copy_on(v: Volume, count: u64, mut into: Volume) -> bool {
+    into.size = v.size
+    into.origin = v.origin
+    into.cell = v.cell
+    into.solid = v.solid
+    into.centroid = v.centroid
+    let left = count
+    copy_more(v.field, mut left, mut into.field)
+    copy_more(v.old_field(), mut left, mut into.skin)
+    copy_more(v.shade, mut left, mut into.shade)
+    into.shade.len() == v.shade.len()
+}
+
+priv fn copy_more<T: std.Copy>(from: [T], mut left: u64, mut into: Vec<T>) {
+    if into.is_empty() { into.reserve(from.len()) }
+    while left > 0 && into.len() < from.len() {
+        let some = std.num.min(std.num.min(left, from.len() - into.len()), 16_384)
+        into.append_copy(from[into.len()..into.len() + some].to_vec())
+        left -= some
+    }
+}
+
+/// Lists for `points` points without any in them. Memory that nobody has used before is slow: whoever has time makes
+/// some for `copy_on` in advance.
+pub fn Volume.spare(points: u64) -> Volume {
+    let v = Volume { field: Vec.filled(points, 1.0f32), skin: Vec.filled(points, 1.0f32), shade: Vec.filled(points, 1u8), ..Volume.EMPTY.clone() }
+    v.field.clear()
+    v.skin.clear()
+    v.shade.clear()
+    v
+}
+
 // --- Building ---------------------------------------------------------------------------------------------
 
 /// Distances further away than this are not kept.
@@ -218,7 +253,10 @@ pub fn Volume.free_space(v: Volume, p: math.Vec3) -> f64 {
 priv fn Volume.end(v: Volume) -> math.Vec3 { v.place(v.size.x - 1, v.size.y - 1, v.size.z - 1) }
 
 /// Like `sample`, for the skin before anything was taken away.
-pub fn Volume.sample_skin(v: Volume, p: math.Vec3) -> f64 { v.read(if v.skin.is_empty() { v.field } else { v.skin }, p) ?? 3.0 }
+pub fn Volume.sample_skin(v: Volume, p: math.Vec3) -> f64 { v.read(v.old_field(), p) ?? 3.0 }
+
+/// The skin, or the field as long as they are the same. With `[..]`: an `if` between two lists copies one of them.
+fn Volume.old_field(v: Volume) -> [f32] { if v.skin.is_empty() { v.field[..] } else { v.skin[..] } }
 
 /// Between the eight points around a place; nothing outside of the grid.
 priv fn Volume.read(v: Volume, values: [f32], p: math.Vec3) -> Option<f64> {

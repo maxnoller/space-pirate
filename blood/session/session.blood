@@ -42,9 +42,13 @@ pub enum News {
     Died { killer: str }
     /// A ship blew up. `size`: 1 for a fighter.
     Exploded { position: math.Vec3, velocity: math.Vec3, size: f64 }
-    /// A ship went through a gate, or came out of one.
-    Jumped { position: math.Vec3, velocity: math.Vec3, size: f64 }
+    /// A ship went through a gate, or came out of one: the player's or another. `position` is where the light is.
+    /// The player arrives with `SectorEntered` and `Boarded` instead.
+    Jumped { ship: u32, way: Way, position: math.Vec3, velocity: math.Vec3, size: f64 }
 }
+
+@derive(Copy, Eq, Show)
+pub enum Way { Arrived, Left }
 
 /// What the player's hands do during one step.
 @derive(Copy)

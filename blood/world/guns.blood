@@ -32,7 +32,7 @@ priv fn World.fire(mut w: World, i: u64, mut gun: combat.Gun, cannon: bool, powe
     let craft = w.crafts[i]
     let info = data.WEAPONS[gun.weapon.tag()]
     let shape = w.shapes.ships[craft.class.tag()]
-    let muzzles = if cannon { shape.muzzles[..1] } else if craft.in_wings { shape.wing_muzzles[..] } else { shape.muzzles[..] }
+    let muzzles = craft.muzzles(shape, cannon)
     let barrel = gun.next
     let turning = if cannon || craft.turrets.is_empty() { Option<math.Vec3>.None } else { Option<math.Vec3>.Some(w.turret_aim(craft, gun.weapon)) }
     if turning is .Some(aim) {
@@ -62,6 +62,11 @@ priv fn World.fire(mut w: World, i: u64, mut gun: combat.Gun, cannon: bool, powe
     }
 }
 
+/// The muzzles that a ship's guns or its cannon fire from; barrel numbers count these. `shape` is that of its class.
+pub fn Craft.muzzles(c: Craft, shape: shapes.ShipShape, cannon: bool) -> [shapes.Muzzle] {
+    if cannon { shape.muzzles[..1] } else if c.in_wings { shape.wing_muzzles[..] } else { shape.muzzles[..] }
+}
+
 /// Where a muzzle is in the world.
 pub fn Craft.muzzle(c: Craft, shape: shapes.ShipShape, muzzle: shapes.Muzzle) -> core.Pose {
     let .Some(t) = muzzle.turret else { return c.pose().then(muzzle.place) }
@@ -80,8 +85,7 @@ pub fn World.is_assisted(w: World, i: u64, cannon: bool) -> bool {
     let craft = w.crafts[i]
     let .Some(gun) = (if cannon { craft.cannon } else { craft.gun }) else { return false }
     let shape = w.shapes.ships[craft.class.tag()]
-    let muzzle = if craft.in_wings && !cannon { shape.wing_muzzles[gun.next] } else { shape.muzzles[gun.next] }
-    let origin = craft.muzzle(shape, muzzle).position
+    let origin = craft.muzzle(shape, craft.muzzles(shape, cannon)[gun.next]).position
     craft.assist.holds(craft.converge(origin), w.lead(craft, origin, gun.weapon))
 }
 

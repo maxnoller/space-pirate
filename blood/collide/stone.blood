@@ -9,6 +9,11 @@ pub fn Solid.from_rock(move stone: rock.Volume, dots: u64) -> Solid {
     out
 }
 
+/// The same rock with a copy of its stone, for digging.
+pub fn Solid.with_stone(s: Solid, move stone: rock.Volume) -> Solid {
+    Solid { dots: s.dots.clone(), center: s.center, radius: s.radius, center_of_mass: s.center_of_mass, stone }
+}
+
 /// Spreads so many points over a rock.
 priv fn Solid.feel_with(mut s: Solid, dots: u64) {
     s.dots.clear()
@@ -20,10 +25,21 @@ priv fn Solid.feel_with(mut s: Solid, dots: u64) {
     }
 }
 
+/// Moves the points that hang in the air, because the rock below them is gone, down to the surface.
+priv fn Solid.renew_dots(mut s: Solid) {
+    for i in 0..s.dots.len() {
+        if s.stone.sample(s.dots[i]) < 0.1 { continue }
+        let out = core.normalized(s.dots[i].sub(s.center))
+        let far = (s.radius * 1.1).to_f64()
+        let from = s.center.add(out.scale(far.to_f32()))
+        if s.stone.ray(from, out.neg(), far) is .Some(t) { s.dots[i] = from.sub(out.scale(t.to_f32())) }
+    }
+}
+
 /// Digs into the rock of a solid that only one body has.
 pub fn Space.dig(mut s: Space, solid: u32, craters: [rock.Crater], seed: i64) -> rock.Dug {
     let dug = s.solids[solid].stone.dig(craters, seed)
-    if dug.removed > 0.0 { s.solids[solid].feel_with(s.solids[solid].dots.len()) }
+    if dug.removed > 0.0 { s.solids[solid].renew_dots() }
     dug
 }
 

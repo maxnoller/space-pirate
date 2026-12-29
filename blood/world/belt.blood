@@ -82,6 +82,7 @@ pub fn World.add_belt(mut w: World, plan: BeltPlan) {
     let far = place_far(plan, mut rng)
     for rock in move near { w.want(rock) }
     for rock in move far { w.belt.far.push(FarRock { plan: rock }) }
+    w.want_spare()
 }
 
 /// Mostly small rocks, few big ones.

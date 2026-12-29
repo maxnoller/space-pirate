@@ -43,3 +43,24 @@ test "work on rocks takes milliseconds" {
 priv fn tell(what: str, start: u64) needs { std.sys.Clock, std.sys.Stdio } {
     std.sys.Stdio.eprintln("$what: ${(std.sys.Clock.now() - start).to_f64() / 1.0e6} ms")
 }
+
+test "a rock is copied bit by bit" {
+    provide { std.sys.Host } {
+        let rock = Volume.new(Outline.new(1337), 96)
+        for spare in [false, true, true] {
+            let copy = if spare { Volume.spare(700_000) } else { Volume.EMPTY.clone() }
+            let steps: u64 = 1
+            let slowest: u64 = 0
+            loop {
+                let start = std.sys.Clock.now()
+                let is_complete = rock.copy_on(400_000, mut copy)
+                slowest = std.num.max(slowest, std.sys.Clock.now() - start)
+                if is_complete { break }
+                steps += 1
+            }
+            let where = if spare { "spare" } else { "new" }
+            std.sys.Stdio.eprintln("rocks: copied into $where memory in $steps steps, the slowest took ${slowest / 1000} us")
+            assert copy.field == rock.field && copy.skin == rock.field && copy.shade == rock.shade && copy.solid == rock.solid
+        }
+    }
+}

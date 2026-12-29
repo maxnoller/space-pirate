@@ -5,19 +5,23 @@ namespace world
 
 pub struct Job {
     id: u64
+    what: Errand
     work: Work
 }
 
 /// What came out of a job.
 pub struct Answer {
     id: u64
-    solids: Vec<collide.Solid>
+    what: Errand
+    solids: Vec<collide.Solid> = []
+    spare: Option<rock.Volume> = .None
 }
 
 priv enum Work {
     Bake(Kind)
     /// `scale` in metres, for how fine the pieces have to be.
     Break { stone: rock.Volume, cracks: rock.Cracks, scale: f64 }
+    Spare
 }
 
 /// Somebody waits for this.
@@ -35,6 +39,19 @@ enum Errand {
     Bake(Kind)
     /// The rock with this id.
     Break(u32)
+    /// Memory for a copy of a rock. Without helpers the world does without.
+    Spare
+}
+
+/// As many rocks can be hit for the first time before a helper has made more memory.
+priv const SPARES: u64 = 3
+/// Points of the biggest rocks, or more.
+priv const SPARE_POINTS: u64 = 640_000
+
+/// Asks for memory for the copies of rocks that will be hit.
+fn World.want_spare(mut w: World) {
+    let coming = w.tasks.count({ t => t.what == .Spare })
+    for _ in w.spares.len() + coming..SPARES { w.add_task(.Spare, 0.0) }
 }
 
 fn World.add_task(mut w: World, what: Errand, left: f64) {
@@ -46,18 +63,21 @@ fn World.add_task(mut w: World, what: Errand, left: f64) {
 pub fn World.next_job(mut w: World) -> Option<Job> {
     let .Some(i) = w.tasks.find_index({ t => !t.is_taken }) else { return .None }
     w.tasks[i].is_taken = true
-    .Some(Job { id: w.tasks[i].id, work: w.work_for(w.tasks[i].what) })
+    .Some(w.job(w.tasks[i].id, w.tasks[i].what))
 }
 
-priv fn World.work_for(w: World, what: Errand) -> Work {
-    match what {
+priv fn World.job(mut w: World, id: u64, what: Errand) -> Job {
+    let work: Work = match what {
         .Bake(kind) => .Bake(kind)
-        .Break(id) => {
-            let i = w.rock(id) ?? 0
-            let body = w.space.bodies[w.rocks[i].body]
-            .Break { stone: w.space.solids[body.solid].stone.clone(), cracks: w.rocks[i].cracks.clone(), scale: body.scale.to_f64() }
+        .Break(broken) => {
+            // It is there: rocks that break do not go away before they are cut, and their copy was made for this.
+            let i = w.rock(broken) ?? 0
+            let stone = std.mem.replace(mut w.rocks[i].copy, rock.Volume.EMPTY.clone())
+            .Break { stone, cracks: w.rocks[i].cracks.clone(), scale: w.space.bodies[w.rocks[i].body].scale.to_f64() }
         }
+        .Spare => .Spare
     }
+    Job { id, what, work }
 }
 
 /// Needs nothing but the job itself.
@@ -65,7 +85,7 @@ pub fn Job.run(j: Job) -> Answer {
     match j.work {
         .Bake(kind) => {
             let stone = rock.Volume.new(rock.Outline.new(kind.seed), kind.cells)
-            Answer { id: j.id, solids: [collide.Solid.from_rock(stone, DOTS)] }
+            Answer { id: j.id, what: j.what, solids: [collide.Solid.from_rock(stone, DOTS)] }
         }
         .Break { stone, cracks, scale } => {
             let count = cracks.sites.len()
@@ -77,14 +97,15 @@ pub fn Job.run(j: Job) -> Answer {
                     if piece.radius() * scale >= 0.3 { solids.push(collide.Solid.from_rock(piece, DOTS)) }
                 }
             }
-            Answer { id: j.id, solids }
+            Answer { id: j.id, what: j.what, solids }
         }
+        .Spare => Answer { id: j.id, what: j.what, spare: .Some(rock.Volume.spare(SPARE_POINTS)) }
     }
 }
 
-/// Brings the answer to a job back. It is no longer needed if its rock is gone.
+/// Brings the answer to a job back. One that nobody waits for any more does no harm, also if it is from another game.
 pub fn World.finish(mut w: World, move answer: Answer) {
-    if w.tasks.find_index({ t => t.id == answer.id }) is .Some(i) { w.tasks[i].answer = .Some(answer) }
+    if w.tasks.find_index({ t => t.id == answer.id && t.what == answer.what }) is .Some(i) { w.tasks[i].answer = .Some(answer) }
 }
 
 /// Uses the answers that are there. At most one that is missing is worked out here and now.
@@ -97,24 +118,25 @@ fn World.settle_tasks(mut w: World, dt: f64) {
         let is_answered = w.tasks[i].answer is .Some(_)
         let is_due = w.tasks[i].left <= 0.0
         // Shapes are used as soon as they are there. What somebody else works on is waited for.
-        if !(is_answered && (is_due || what is .Bake(_)) || is_due && !w.tasks[i].is_taken && !has_worked) {
+        if !(is_answered && (is_due || what is .Bake(_)) || is_due && !w.tasks[i].is_taken && !has_worked && what != .Spare) {
             i += 1
             continue
         }
         let answer = std.mem.replace(mut w.tasks[i].answer, .None)
         if answer is .None {
-            answer = .Some(Job { id: 0, work: w.work_for(what) }.run())
+            answer = .Some(w.job(w.tasks[i].id, what).run())
             has_worked = true
         }
         let _ = w.tasks.try_remove(i)
         let .Some(done) = answer else { continue }
-        w.use_answer(what, done.solids)
+        w.use_answer(what, done)
     }
 }
 
-priv fn World.use_answer(mut w: World, what: Errand, move solids: Vec<collide.Solid>) {
+priv fn World.use_answer(mut w: World, what: Errand, move answer: Answer) {
     match what {
-        .Bake(kind) => { for solid in move solids { w.add_kind(kind, solid) } }
-        .Break(id) => { if w.rock(id) is .Some(i) { w.come_apart(i, solids) } }
+        .Bake(kind) => { for solid in move answer.solids { w.add_kind(kind, solid) } }
+        .Break(id) => { if w.rock(id) is .Some(i) { w.come_apart(i, move answer.solids) } }
+        .Spare => { if move answer.spare is .Some(spare) { w.spares.push(spare) } }
     }
 }

@@ -163,7 +163,8 @@ priv fn jump(mut s: Session, i: u64, to: u64) {
     s.world.crafts[i].health.invulnerable = true
     s.world.stop_travel(i, flight.Brake {})
     if s.player.docking is .Granted { .. } { cancel_docking(mut s) }
-    s.news.push(.Jumped { position: s.world.crafts[i].ship.position, velocity: s.world.crafts[i].ship.velocity, size: 60.0 })
+    let ship = s.world.crafts[i].ship
+    s.news.push(.Jumped { ship: ship.id, way: .Left, position: ship.position, velocity: ship.velocity, size: 60.0 })
     darken(mut s, .Jump(to), 0.35)
 }
 

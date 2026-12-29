@@ -154,7 +154,7 @@ priv fn spawn(mut s: Session, id: u32) {
         if core.distance(position, gate.pose.position) >= 200.0 { continue }
         pose = world.arrival(gate.pose.position, ((id % 5).to_f32() - 2.0) * 28.0)
         velocity = pose.ahead().scale(90.0)
-        s.news.push(.Jumped { position: gate.pose.position, velocity: math.Vec3.ZERO, size: gate.opening.to_f64() * 1.6 })
+        s.news.push(.Jumped { ship: id, way: .Arrived, position: gate.pose.position, velocity: math.Vec3.ZERO, size: gate.opening.to_f64() * 1.6 })
     }
     s.world.place(i, pose.position, core.quat_of(pose.basis), velocity)
     hire(mut s, i, launch)
@@ -211,7 +211,7 @@ priv fn heed_pilot(mut s: Session, k: u64, what: ai.Report) {
             if s.world.find(id) is .Some(i) {
                 let ship = s.world.crafts[i].ship
                 let size = if s.world.gate_to(to) is .Some(gate) { gate.opening.to_f64() * 1.2 } else { 0.0 }
-                s.news.push(.Jumped { position: ship.position, velocity: math.Vec3.ZERO, size })
+                s.news.push(.Jumped { ship: id, way: .Left, position: ship.position, velocity: math.Vec3.ZERO, size })
             }
             remove(mut s, id)
             s.galaxy.report_gate_jump(id, to)

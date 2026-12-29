@@ -128,6 +128,8 @@ the grid and end on the surface that is drawn; ships feel for it with points on 
   `looks` says how bright the skin is and how deep a corner is below it: broken stone looks fresh there
   (`asteroid.gdshader` has the whole material: `COLOR.r * 1.25` is `brightness`, `COLOR.g * 4.0` is `depth * 4.0`).
 - **Damage** (`r.own_shape`): the event `.Rock(.Reshaped { rock, first, last })` says which chunks to make anew, about 0.1 ms each.
+  All others still look as they do for the `kind`. The first hole in a big rock appears up to 0.15 s after the hit, because
+  its shape is copied over a few steps.
   A piece of a broken rock is a new rock without a `kind`, so make all its chunks. It has the body space of the rock it
   comes from: cracks, wounds and textures stay where they were, and nothing jumps.
 - **`wounds`**, **`cracks`** and `open` are the shader's inputs in the rock's own space; `rock.BEND` and `Cracks.bend` say how the
@@ -139,7 +141,8 @@ the grid and end on the surface that is drawn; ships feel for it with points on 
 **Heavy work.** Making the shape of a kind takes 40 to 180 ms (up to 24 of them in a sector), cutting a big rock into pieces up to
 100 ms. Whoever runs the game should do this on other threads. Jobs carry everything they need, and nothing breaks if they take
 long: rocks are drawn, but not solid, until then, and cracks stay open a little longer. What nobody has taken after a moment, a step
-does itself, and stutters. Complete, with a test, in `session/belt_tests.blood`
+does itself, and stutters. Some jobs only prepare memory, because memory nobody has used before is slow; without helpers the first
+hits take 1 or 2 ms instead of 0.3. Answers to jobs from a game that is over do no harm. Complete, with a test, in `session/belt_tests.blood`
 (both channels are unbounded, `Channel.new(0)`, so nothing is lost):
 
 ```blood
@@ -264,7 +267,8 @@ The number of cases is simulated hours times 100, 12 hours at most; from 2000 on
 | 40 fighting ships, one step of `flight` | 6 us | 202 us |
 | one step of the game, small galaxy, 40 ships around the player, 24 of them fighting | 28 us | 4460 us |
 | the same with 456 ships in the galaxy and 70 rocks | 37 us, at worst 60 us | |
-| the same among the rocks | 50 us, at worst 0.8 ms (first hole in a rock) | |
+| the same among the rocks | 50 us, at worst 0.4 ms | |
+| a big rock and its pieces under fire from guns and a cannon until all is broken | 75 us, at worst 0.6 ms | |
 | a hole in a rock, with its new surface | 0.5 ms | 46 ms on a worker |
 | making the shapes for a sector | 2.5 s, on 4 threads about 1 s | 3.5 s on its workers |
 | save, load | 1.1 ms, 3.4 ms | |

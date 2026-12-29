@@ -91,7 +91,7 @@ priv fn Volume.cut_out(v: Volume, cracks: Cracks, borders: [Border], low: Spot, 
     let per_cell = 1.0 / out.cell
     // Broken stone is rough. Both sides of a border get the same bumps, so that they still fit together.
     let rough = Hills { seed: (cracks.phase * 1000.0).to_i64(), frequency: 0.16, layers: 3 }
-    let skin = if v.skin.is_empty() { v.field } else { v.skin }
+    let skin = v.old_field()
     let (row, layer) = v.steps()
     let points = out.size.count()
     out.field = Vec.with_capacity(points)

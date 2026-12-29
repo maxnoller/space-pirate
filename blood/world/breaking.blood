@@ -1,8 +1,9 @@
 /// How rocks fall apart.
 namespace world
 
-/// Seconds from the last hit until the pieces come apart, for the cracks to open in.
-priv const BREAK_TIME: f64 = 0.4
+/// Seconds from the last hit until the pieces come apart, for the cracks to open in. Copying a big rock takes up to
+/// 0.15 s more.
+priv const BREAK_TIME: f64 = 0.3
 /// Fitted pieces start in contact: they ignore each other for so long, in seconds.
 priv const APART_AFTER: f64 = 2.5
 
@@ -37,7 +38,12 @@ fn World.start_breaking(mut w: World, i: u64) {
     w.rocks[i].mood = .Breaking
     let id = w.rocks[i].id
     w.events.push(.Rock(.Breaking { rock: id, position: w.middle(i), radius: w.rocks[i].radius }))
-    w.add_task(.Break(id), BREAK_TIME)
+}
+
+/// Has the pieces made, from the copy of the rock.
+fn World.cut(mut w: World, i: u64) {
+    w.rocks[i].is_cut = true
+    w.add_task(.Break(w.rocks[i].id), BREAK_TIME)
 }
 
 priv fn World.middle(w: World, i: u64) -> math.Vec3 { w.space.bodies[w.rocks[i].body].middle() }
