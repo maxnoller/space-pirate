@@ -398,6 +398,10 @@ func _add_wound(at: Vector3, normal_r: Vector3, r: float, heat: float) -> void:
 func update(delta: float) -> bool:
 	if _shrink >= 0.0:
 		return _update_shrink(delta)
+	if health <= 0.0 and state == State.WHOLE and radius < MIN_RADIUS * 2.0 \
+			and (_job_task < 0 or WorkerThreadPool.is_task_completed(_job_task)):
+		_begin_split()  # bursts: nobody needs to see its last crater first
+		return false
 	var busy := _cool(delta)
 	busy = _update_cracks(delta) or busy
 	if _job != null:
