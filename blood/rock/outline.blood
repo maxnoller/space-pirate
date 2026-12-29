@@ -1,0 +1,71 @@
+namespace rock
+
+/// How far the skin of one kind of rock is from its middle in every direction. Rocks are about 1 in radius.
+/// The meshes for the distance and the volume that can be dug into both ask this, so a rock keeps its outline
+/// when it changes from one to the other.
+pub struct Outline {
+    pub squash: math.Vec3
+    lumpiness: f64
+    hills: Hills
+    dots: Dots
+    craters: Vec<Pit> = []
+}
+
+@derive(Copy)
+priv struct Pit {
+    way: math.Vec3
+    /// The angle it covers, radians.
+    size: f32
+    /// Of the angle beyond which it changes nothing.
+    cosine: f32
+}
+
+pub fn Outline.new(seed: i64) -> Outline {
+    let rng = core.Rng.new(seed)
+    let x = rng.randf_range(0.75, 1.2)
+    let y = rng.randf_range(0.55, 0.95)
+    let z = rng.randf_range(0.8, 1.35)
+    let lumpiness = rng.randf_range(0.28, 0.45)
+    let craters: Vec<Pit> = []
+    for _ in 0..rng.randi_range(3, 7) {
+        let x = rng.randf_range(-1.0, 1.0)
+        let y = rng.randf_range(-1.0, 1.0)
+        let z = rng.randf_range(-1.0, 1.0)
+        let size = rng.randf_range(0.18, 0.5)
+        craters.push(Pit { way: core.normalized(core.vec3(x, y, z)), size: size.to_f32(), cosine: (size * 1.4).cos().to_f32() })
+    }
+    Outline {
+        hills: Hills { seed, frequency: 0.75, layers: 4 }, dots: Dots { seed: seed + 17, frequency: 2.2, layers: 5 }
+        squash: core.vec3(x, y, z), lumpiness, craters
+    }
+}
+
+/// Height of the skin above a ball of radius 1 in the direction `n`, length 1, before the squash.
+pub fn Outline.height(o: Outline, n: math.Vec3) -> f64 {
+    let p = n.scale(1.3)
+    let out = o.hills.at(p.x, p.y, p.z).to_f64() * o.lumpiness + o.dots.at(n.x, n.y, n.z).to_f64() * 0.1
+    for crater in o.craters {
+        let c = n.dot(crater.way)
+        if c <= crater.cosine { continue }
+        let size = crater.size.to_f64()
+        let x = c.to_f64().min(1.0).acos() / size
+        // A bowl with a raised rim.
+        if x < 1.0 {
+            out -= (1.0 - x * x) * size * 0.45
+        } else {
+            out += ((x - 1.0) / 0.4 * std.f64.PI).sin() * size * 0.06
+        }
+    }
+    out
+}
+
+/// Brightness of the weathered skin at that height: hollows are darker.
+pub fn brightness(height: f64) -> f64 { (0.8 + height * 1.3).clamp(0.35, 1.1) }
+
+/// Direction number `i` of `n` that cover a ball evenly.
+priv fn spread(i: u64, n: u64) -> math.Vec3 {
+    let y = 1.0 - 2.0 * (i.to_f64() + 0.5) / n.to_f64()
+    let a = i.to_f64() * 2.39996323
+    let r = (1.0 - y * y).sqrt()
+    core.vec3(a.cos() * r, y, a.sin() * r)
+}

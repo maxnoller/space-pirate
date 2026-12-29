@@ -1,0 +1,135 @@
+/// Taking rock away.
+namespace rock
+
+/// A lumpy hole to be dug.
+@derive(Copy)
+pub struct Crater { pub center: math.Vec3, pub radius: f64 }
+
+/// What digging has changed: all points from `low` to `high`, and nothing if `low` is greater.
+@derive(Copy)
+pub struct Dug {
+    pub low: Spot
+    pub high: Spot
+    /// Rock taken away, in cells.
+    pub removed: f64
+}
+
+/// How lumpy holes are.
+priv const ROUGHNESS: f64 = 0.32
+
+/// Digs holes and removes the crumbs that are left floating in them. `seed` is for the lumps.
+pub fn Volume.dig(mut v: Volume, craters: [Crater], seed: i64) -> Dug {
+    let out = Dug { low: v.size, high: Spot.all(-1), removed: 0.0 }
+    if v.skin.is_empty() { v.skin = v.field.clone() }
+    for crater in craters { v.carve(crater, ROUGHNESS, seed, mut out) }
+    if out.high.x < 0 { return out }
+    out.low = out.low.sub(Spot.all(2))
+    out.high = out.high.add(Spot.all(2))
+    out.removed += v.drop_crumbs(out.low, out.high)
+    out
+}
+
+/// The points that may be changed: the outermost ones are never rock.
+priv fn Volume.inner(v: Volume, p: Spot) -> Spot { p.max(Spot.all(1)).min(v.size.sub(Spot.all(2))) }
+
+priv fn Volume.carve(mut v: Volume, crater: Crater, roughness: f64, seed: i64, mut dug: Dug) {
+    let center = core.divide(crater.center.sub(v.origin), v.cell.to_f32())
+    let r = crater.radius / v.cell
+    let reach = math.Vec3.splat((r * (1.0 + roughness * 1.5) + 1.0).to_f32())
+    let from = center.sub(reach)
+    let to = center.add(reach)
+    let low = v.inner(Spot { x: from.x.ceil().to_i64(), y: from.y.ceil().to_i64(), z: from.z.ceil().to_i64() })
+    let high = v.inner(Spot { x: to.x.floor().to_i64(), y: to.y.floor().to_i64(), z: to.z.floor().to_i64() })
+    // Lumps about the size of the hole, but never finer than the grid can show.
+    let frequency = 1.0 / (r * 1.1).max(4.5)
+    let depth = r * roughness * 1.5
+    let lumps = Hills { seed, frequency: 1.0 }
+    let removed: f64 = 0.0
+    let changed = false
+    for z in low.z..high.z + 1 {
+        for y in low.y..high.y + 1 {
+            for x in low.x..high.x + 1 {
+                let i = v.at(x, y, z)
+                let old = v.field[i].to_f64()
+                let bare = r - core.distance(Spot { x, y, z }.to_vec3(), center).to_f64()
+                if bare + depth <= old { continue }
+                let n = lumps.at(
+                    (x.to_f64() * frequency).to_f32(), (y.to_f64() * frequency).to_f32(), (z.to_f64() * frequency).to_f32(),
+                )
+                let now = bare + n.to_f64() * depth
+                if now <= old { continue }
+                v.field[i] = now.to_f32()
+                changed = true
+                removed += share(old) - share(now)
+            }
+        }
+    }
+    if !changed { return }
+    v.solid -= removed
+    dug.removed += removed
+    dug.low = dug.low.min(low)
+    dug.high = dug.high.max(high)
+}
+
+/// A crumb that is gone leaves this distance.
+priv const GONE: f32 = 0.6
+
+/// Removes groups of rock that touch nothing outside of the box.
+priv fn Volume.drop_crumbs(mut v: Volume, from: Spot, to: Spot) -> f64 {
+    let low = v.inner(from)
+    let high = v.inner(to)
+    let size = high.sub(low).add(Spot.all(1))
+    let seen: Vec<bool> = Vec.filled(size.count(), false)
+    let stack: Vec<Spot> = []
+    // Whatever hangs together with the border stays.
+    for z in 0..size.z {
+        for y in 0..size.y {
+            let is_edge = z == 0 || z == size.z - 1 || y == 0 || y == size.y - 1
+            let x: i64 = 0
+            while x < size.x {
+                v.reach(low, size, Spot { x, y, z }, mut seen, mut stack)
+                x += if is_edge { 1 } else { std.num.max(size.x - 1, 1) }
+            }
+        }
+    }
+    // The whole rock may be in the box; then its biggest part is the rock.
+    if stack.is_empty() { return v.keep_largest() }
+    v.spread_out(low, size, mut seen, mut stack)
+    let removed: f64 = 0.0
+    let k: u64 = 0
+    for z in low.z..high.z + 1 {
+        for y in low.y..high.y + 1 {
+            for x in low.x..high.x + 1 {
+                let i = v.at(x, y, z)
+                if !seen[k] && v.field[i] < 0.0 {
+                    removed += share(v.field[i].to_f64())
+                    v.field[i] = GONE
+                }
+                k += 1
+            }
+        }
+    }
+    v.solid -= removed
+    removed
+}
+
+/// Notes a point of the box if it is rock and was not seen before.
+priv fn Volume.reach(v: Volume, low: Spot, size: Spot, p: Spot, mut seen: Vec<bool>, mut stack: Vec<Spot>) {
+    if p.x < 0 || p.y < 0 || p.z < 0 || p.x >= size.x || p.y >= size.y || p.z >= size.z { return }
+    let k = (p.x + (p.y + p.z * size.y) * size.x).to_u64()
+    if seen[k] || v.field[v.at(low.x + p.x, low.y + p.y, low.z + p.z)] >= 0.0 { return }
+    seen[k] = true
+    stack.push(p)
+}
+
+/// Follows the rock from the points on the stack.
+priv fn Volume.spread_out(v: Volume, low: Spot, size: Spot, mut seen: Vec<bool>, mut stack: Vec<Spot>) {
+    while stack.try_pop() is .Some(p) {
+        v.reach(low, size, Spot { x: p.x + 1, ..p }, mut seen, mut stack)
+        v.reach(low, size, Spot { x: p.x - 1, ..p }, mut seen, mut stack)
+        v.reach(low, size, Spot { y: p.y + 1, ..p }, mut seen, mut stack)
+        v.reach(low, size, Spot { y: p.y - 1, ..p }, mut seen, mut stack)
+        v.reach(low, size, Spot { z: p.z + 1, ..p }, mut seen, mut stack)
+        v.reach(low, size, Spot { z: p.z - 1, ..p }, mut seen, mut stack)
+    }
+}
