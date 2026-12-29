@@ -3,12 +3,13 @@
 #define SAMPLES 96
 // The sky as seen by a surface of a given roughness (GGX), for reflections and ambient light.
 layout(set = 2, binding = 0) uniform sampler2D nebula_map;
-layout(std140, set = 3, binding = 0) uniform P { vec4 p; vec4 sun_dir; vec4 sun_color; };   // roughness
+layout(std140, set = 3, binding = 0) uniform P { vec4 p; vec4 sun_dir; vec4 sun_color; vec4 sky_turn[3]; };   // p.x = roughness
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 out_color;
 const float PI = 3.14159265, TAU = 6.2831853;
 vec3 sky(vec3 d, float lod) {
-	vec3 col = textureLod(nebula_map, vec2(atan(d.z, d.x) / TAU + 0.5, 0.5 - asin(clamp(d.y, -1.0, 1.0)) / PI), lod).rgb;
+	vec3 s = vec3(dot(sky_turn[0].xyz, d), dot(sky_turn[1].xyz, d), dot(sky_turn[2].xyz, d));
+	vec3 col = textureLod(nebula_map, vec2(atan(s.z, s.x) / TAU + 0.5, 0.5 - asin(clamp(s.y, -1.0, 1.0)) / PI), lod).rgb;
 	float ang = acos(clamp(dot(d, sun_dir.xyz), -1.0, 1.0));
 	return col + sun_color.rgb * (exp(-ang * 14.0) * 0.7 + exp(-ang * 4.5) * 0.05);
 }

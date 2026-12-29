@@ -9,6 +9,8 @@ priv const BLOOM: u32 = sdl.R11G11B10_UFLOAT
 priv const BLOOM_LEVELS: u64 = 7
 /// How much each bloom level adds, from half size down (the first version's glow levels).
 priv const BLOOM_WEIGHTS: [f32; 7] = [0.0, 0.4, 0.9, 1.0, 0.7, 0.4, 0.2]
+/// As in `frame.glsl`.
+priv const MOST_LAMPS: u64 = 8
 priv const DATA_SPACE: u32 = 4 * 1024 * 1024
 /// Numbers kept free for effects and flat drawing when there are too many objects.
 priv const FOR_END: u64 = 262144
@@ -62,7 +64,7 @@ priv const FOR_END: u64 = 262144
 
 priv struct Pipelines {
     solid: u64, solid_two: u64, rock: u64, planet: u64, shadow: u64, sky: u64, star: u64
-    glass: u64, air: u64, plume: u64, trail: u64, glow: u64, down: u64, up: u64, finish: u64, ui: u64
+    glass: u64, air: u64, plume: u64, trail: u64, effect: u64, down: u64, up: u64, finish: u64, ui: u64
 }
 
 priv struct Targets { width: u32, height: u32, color: u64, depth: u64, distance: u64, distance_flat: u64, hdr: u64, bloom: Vec<u64>, output: u64 }
@@ -87,11 +89,18 @@ pub struct Renderer {
     stars: u64
     star_count: u32
     pub models: Vec<Model>
+    /// Which number stands for a name's hash.
+    names: Map<u32, u64>
     ball: u64
     pub font: Font
     pub canvas: Canvas
     pub view: View
-    pub env: Environment
+    env: Environment
+    /// How the galaxy is turned around this sector.
+    turn: math.Quat
+    /// Turns the sky into light; to do before the next frame.
+    sky_filter: u64
+    sky_is_new: bool
     planet: Option<Planet>
     time: f32
     /// The frame's data and how many numbers of it are used.
@@ -101,7 +110,8 @@ pub struct Renderer {
     placed: Vec<Placed>
     plumes: Vec<f32>
     trails: Vec<f32>
-    glows: Vec<f32>
+    effects: Vec<f32>
+    lamps: Vec<f32>
     frame: Vec<f32>
     pub timing: Timing
     pub draws: u32
@@ -128,7 +138,7 @@ pub fn process_time() -> u64 needs { sdl.Sdl } {
 priv fn make_pipelines(g: Gpu, folder: str, samples: u32, output: u32) -> Pipelines needs { sdl.Sdl, std.sys.Fs } fails { GpuError, std.sys.IoError } {
     let scene: Vec<u32> = [HDR, sdl.R32_FLOAT]
     let mesh = PipelineDesc { vertex: "mesh.vert", fragment: "mesh.frag", vertex_buffers: 2, fragment_samplers: 6, fragment_uniforms: 2, formats: scene.clone(), depth: .TestAndWrite, cull: sdl.CULL_BACK, samples }
-    let effect = PipelineDesc { vertex: "glow.vert", fragment: "glow.frag", vertex_buffers: 2, fragment_uniforms: 0, formats: [HDR], blend: .Add, depth: .Test, samples, strip: true }
+    let effect = PipelineDesc { vertex: "effect.vert", fragment: "effect.frag", vertex_buffers: 2, fragment_uniforms: 1, formats: [HDR], blend: .Over, depth: .Test, samples, strip: true }
     let screen = PipelineDesc { vertex: "screen.vert", fragment: "down.frag", fragment_samplers: 1, formats: [BLOOM] }
     Pipelines {
         solid: g.pipeline(folder, mesh)?,
@@ -140,9 +150,9 @@ priv fn make_pipelines(g: Gpu, folder: str, samples: u32, output: u32) -> Pipeli
         star: g.pipeline(folder, PipelineDesc { vertex: "star.vert", fragment: "star.frag", vertex_samplers: 1, vertex_buffers: 1, fragment_uniforms: 0, formats: scene.clone(), blend: .Add, depth: .Test, samples, strip: true, first_only: true })?,
         glass: g.pipeline(folder, PipelineDesc { fragment: "glass.frag", formats: [HDR], blend: .Alpha, depth: .Test, cull: sdl.CULL_NONE, ..mesh.clone() })?,
         air: g.pipeline(folder, PipelineDesc { fragment: "atmosphere.frag", fragment_samplers: 0, formats: [HDR], blend: .Add, depth: .Test, ..mesh.clone() })?,
-        plume: g.pipeline(folder, PipelineDesc { vertex: "plume.vert", fragment: "plume.frag", fragment_samplers: 1, fragment_uniforms: 1, depth: .Off, cull: sdl.CULL_FRONT, strip: false, ..effect.clone() })?,
-        trail: g.pipeline(folder, PipelineDesc { vertex: "trail.vert", fragment: "trail.frag", ..effect.clone() })?,
-        glow: g.pipeline(folder, effect)?,
+        plume: g.pipeline(folder, PipelineDesc { vertex: "plume.vert", fragment: "plume.frag", fragment_samplers: 1, blend: .Add, depth: .Off, cull: sdl.CULL_FRONT, strip: false, ..effect.clone() })?,
+        trail: g.pipeline(folder, PipelineDesc { vertex: "trail.vert", fragment: "trail.frag", fragment_uniforms: 0, blend: .Add, ..effect.clone() })?,
+        effect: g.pipeline(folder, effect)?,
         down: g.pipeline(folder, screen)?,
         up: g.pipeline(folder, PipelineDesc { fragment: "up.frag", blend: .Add, ..screen.clone() })?,
         finish: g.pipeline(folder, PipelineDesc { fragment: "finish.frag", fragment_samplers: 2, formats: [output], ..screen.clone() })?,
@@ -226,10 +236,10 @@ priv fn ball_pack(rings: u32, slices: u32) -> Vec<u8> {
     let out: Vec<u8> = []
     let vertices = (rings + 1) * (slices + 1)
     let indices = rings * slices * 6
-    let vertex_at: u32 = (36 + 64 + 72 + 15) / 16 * 16
-    for w in [0x314B5053u32, vertices, indices, 0u32, 1u32, 1u32, 0u32, vertex_at, vertex_at + vertices * 32] { out.push_u32_le(w) }
+    let vertex_at: u32 = (36 + 64 + 68 + 12 + 15) / 16 * 16
+    for w in [0x324B5053u32, vertices, indices, 0u32, 1u32, 1u32, 1u32, vertex_at, vertex_at + vertices * 32] { out.push_u32_le(w) }
     for _ in 0..16 { out.push_u32_le(0xFFFFFFFF) }
-    for w in [0u32, 0u32, 0u32, 0u32, indices, indices, indices, indices, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, (1.0f32).to_bits(), 0u32] { out.push_u32_le(w) }
+    for w in [0u32, 0u32, 0u32, 0u32, indices, indices, indices, indices, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, (1.0f32).to_bits(), name_hash("ball"), 0u32, 1u32] { out.push_u32_le(w) }
     while out.len() < vertex_at.to_u64() { out.push(0) }
     for r in 0u32..rings + 1 {
         for s in 0u32..slices + 1 {
@@ -301,41 +311,47 @@ pub fn Renderer.new(g: Gpu, shaders: str, font: [u8], quality: Quality, env: Env
         galaxy.cool.x, galaxy.cool.y, galaxy.cool.z, 0.0, galaxy.warm.x, galaxy.warm.y, galaxy.warm.z, 0.0])
     sdl.Sdl.generate_mipmaps(commands, nebula)
     fill(g, commands, planet_pipe, surface, 0, [], [])
-    for i in 0u32..6u32 {
-        fill(g, commands, filter_pipe, sky_light, i, [sdl.TextureBinding { texture: nebula, sampler: g.sky }], [
-            i.to_f32() / 5.0, 0.0, 0.0, 0.0, env.sun.direction.x, env.sun.direction.y, env.sun.direction.z, 0.0, env.sun.color.x, env.sun.color.y, env.sun.color.z, 0.0])
-    }
     if !sdl.Sdl.submit(commands) { fail failure("sky") }
-    for p in [nebula_pipe, planet_pipe, filter_pipe] { sdl.Sdl.release_pipeline(g.device, p) }
+    for p in [nebula_pipe, planet_pipe] { sdl.Sdl.release_pipeline(g.device, p) }
 
     let camera = Camera { position: math.DVec3.ZERO, rotation: math.Quat.IDENTITY }
     let r = Renderer {
         gpu: g, quality, geometry: move geometry, blank, pipes: move pipes, targets: make_targets(g, width, height, samples)?,
         data: g.buffer(sdl.BUFFER_STORAGE, DATA_SPACE)?, staging: g.staging(DATA_SPACE, false)?,
         shadow_map: g.texture(TextureDesc { format: sdl.D32_FLOAT, width: quality.shadow_size, height: quality.shadow_size, usage: sdl.USE_SAMPLER | sdl.USE_DEPTH, layers: 4 })?,
-        nebula, sky_light, surface, stars, star_count, models: [], ball: 0, font: Font.load(g, font)?, canvas: Canvas {},
+        nebula, sky_light, sky_filter: filter_pipe, sky_is_new: true, turn: math.Quat.IDENTITY, surface, stars, star_count, models: [], names: Map.new(), ball: 0, font: Font.load(g, font)?, canvas: Canvas {},
         view: View.new(camera, env, width, height, quality.shadow_size), env, planet: .None, time: 0.0,
-        lists: Vec.filled(DATA_SPACE.to_u64() / 4, 0.0f32), used: 0, batches: Vec.with_capacity(256), placed: Vec.with_capacity(4096), plumes: [], trails: [], glows: [], frame: Vec.with_capacity(256),
+        lists: Vec.filled(DATA_SPACE.to_u64() / 4, 0.0f32), used: 0, batches: Vec.with_capacity(256), placed: Vec.with_capacity(4096), plumes: [], trails: [], effects: [], lamps: [], frame: Vec.with_capacity(256),
         timing: Timing { lists: 0, upload: 0, record: 0, acquire: 0, submit: 0, card: 0 }, draws: 0, triangles: 0, format,
     }
-    r.ball = r.add_model(ball_pack(96, 192), false)?
+    r.add_pack(ball_pack(96, 192))?
+    r.ball = r.model("ball")
     r
 }
 
-/// Makes room for `count` models that are filled in later; the numbers from the returned one on stand for them.
-pub fn Renderer.new_models(mut r: Renderer, count: u64) -> u64 {
-    for _ in 0..count { r.models.push(Model.empty()) }
-    r.models.len() - count
+/// The number of a model, for `draw`. Nothing is drawn for it before its pack is loaded.
+pub fn Renderer.model(mut r: Renderer, name: str) -> u64 { r.model_of(name_hash(name)) }
+
+priv fn Renderer.model_of(mut r: Renderer, name: u32) -> u64 {
+    if r.names.lookup(name) is .Some(id) { return id }
+    let id = r.models.len()
+    r.models.push(Model { name, ..Model.empty() })
+    r.names.insert(name, id)
+    id
 }
 
-/// Uploads a pack and waits for it; its parts become separate models if there are `shapes`. Returns the first.
-/// Games use `Loader`.
-pub fn Renderer.add_model(mut r: Renderer, pack: [u8], shapes: bool) -> u64 needs { sdl.Sdl } fails { GpuError } {
+/// Puts loaded models where their names belong.
+pub fn Renderer.take_models(mut r: Renderer, move models: Vec<Model>) {
+    for m in move models {
+        let id = r.model_of(m.name)
+        r.models[id] = move m
+    }
+}
+
+/// Uploads a pack and waits for it. Games use `Loader`.
+pub fn Renderer.add_pack(mut r: Renderer, pack: [u8]) needs { sdl.Sdl } fails { GpuError } {
     let place = r.geometry.reserve(pack)?
-    let model = upload_model(r.gpu, r.geometry.vertices, r.geometry.indices, place, pack, r.blank)?
-    let first = r.models.len()
-    if shapes { for m in move model.split() { r.models.push(move m) } } else { r.models.push(move model) }
-    first
+    r.take_models(upload_model(r.gpu, r.geometry.vertices, r.geometry.indices, place, pack, r.blank)?)
 }
 
 /// Starts the frame's lists.
@@ -347,7 +363,8 @@ pub fn Renderer.begin(mut r: Renderer, camera: Camera, planet: Option<Planet>, t
     r.batches.clear()
     r.plumes.clear()
     r.trails.clear()
-    r.glows.clear()
+    r.effects.clear()
+    r.lamps.clear()
     r.canvas.data.clear()
 }
 
@@ -424,9 +441,71 @@ pub fn Renderer.trail(mut r: Renderer, position: math.DVec3, width: f32, color: 
     r.trails.append_copy([p.x, p.y, p.z, width, color.x, color.y, color.z, 0.0])
 }
 
+/// The kinds of `effect.frag`.
+@derive(Copy, Eq, std.EnumTag) priv enum Effect { Glow, Streak, Jet, Dust, Line, Portal, Burn }
+
+/// `x` and `y`: from the middle to its sides, `p`: relative to the camera.
+@inline priv fn Renderer.effect(mut r: Renderer, kind: Effect, p: math.Vec3, x: math.Vec3, y: math.Vec3, color: math.Vec3, seed: f32) {
+    r.effects.append_copy([p.x, p.y, p.z, kind.tag().to_f32(), x.x, x.y, x.z, 0.0, y.x, y.y, y.z, 0.0, color.x, color.y, color.z, seed])
+}
+
+/// A round soft light. Colours of effects may be brighter than 1.
 pub fn Renderer.glow(mut r: Renderer, position: math.DVec3, radius: f32, color: math.Vec3) {
     let p = position.sub(r.view.camera.position).to_f32()
-    if r.view.sees(p, radius) & 1 != 0 { r.glows.append_copy([p.x, p.y, p.z, radius, color.x, color.y, color.z, 0.0]) }
+    if r.view.sees(p, radius) & 1 != 0 { r.effect(.Glow, p, r.view.right.scale(radius), r.view.up.scale(radius), color, 0.0) }
+}
+
+/// Something long that turns its flat side to the camera. `axis`: from one end to the other.
+priv fn Renderer.strip(mut r: Renderer, kind: Effect, middle: math.DVec3, axis: math.Vec3, width: f32, thinnest: f32, color: math.Vec3) {
+    let p = middle.sub(r.view.camera.position).to_f32()
+    let length = axis.length()
+    if r.view.sees(p, (length + width) * 0.5) & 1 == 0 { return }
+    let away = std.f32.max(p.length(), 0.001)
+    let to_eye = p.scale(-1.0 / away)
+    let wide = std.f32.max(width, away * thinnest)
+    let side = axis.cross(to_eye)
+    let side_length = side.length()
+    let side = if side_length > 0.0001 { side.scale(1.0 / side_length) } else { r.view.right }
+    let half = axis.scale(0.5)
+    // Seen from its end, a streak is still a dot.
+    if kind == .Streak { half = half.add(to_eye.cross(side).scale(wide * 0.5)) }
+    r.effect(kind, p, side.scale(wide * 0.5), half, color, 0.0)
+}
+
+/// A tracer, a spark or a flame: never thinner than about a pixel.
+pub fn Renderer.streak(mut r: Renderer, middle: math.DVec3, axis: math.Vec3, width: f32, color: math.Vec3) { r.strip(.Streak, middle, axis, width, 0.003, color) }
+
+/// Gas from a small nozzle, which is where `axis` starts; `width` at its far end.
+pub fn Renderer.jet(mut r: Renderer, middle: math.DVec3, axis: math.Vec3, width: f32, color: math.Vec3) { r.strip(.Jet, middle, axis, width, 0.0, color) }
+
+/// A speck of dust, drawn out along `axis` and fading there.
+pub fn Renderer.dust(mut r: Renderer, middle: math.DVec3, axis: math.Vec3, width: f32, color: math.Vec3) { r.strip(.Dust, middle, axis, width, 0.0, color) }
+
+/// A thin line that fades at both ends.
+pub fn Renderer.ray(mut r: Renderer, middle: math.DVec3, axis: math.Vec3, width: f32, color: math.Vec3) { r.strip(.Line, middle, axis, width, 0.0, color) }
+
+/// The surface inside a jump gate.
+pub fn Renderer.portal(mut r: Renderer, position: math.DVec3, rotation: math.Quat, radius: f32, brightness: f32) {
+    let p = position.sub(r.view.camera.position).to_f32()
+    if r.view.sees(p, radius) & 1 == 0 { return }
+    r.effect(.Portal, p, rotation.mul_vec3(math.Vec3.X).scale(radius), rotation.mul_vec3(math.Vec3.NEG_Y).scale(radius), math.Vec3.new(0.0219, 0.2140, 1.0).scale(brightness), 0.0)
+}
+
+/// A burn mark on a surface. `strength`: 0 to 1, `seed`: 0 to 1 for its shape.
+pub fn Renderer.burn(mut r: Renderer, position: math.DVec3, normal: math.Vec3, radius: f32, strength: f32, seed: f32) {
+    let p = position.sub(r.view.camera.position).to_f32()
+    if r.view.sees(p, radius) & 1 == 0 { return }
+    let side = (if std.f32.abs(normal.y) < 0.9 { math.Vec3.Y } else { math.Vec3.X }).cross(normal).normalize_or_zero()
+    // Lifted off the surface a little more the further away it is.
+    let at = p.add(normal.scale(0.03 + p.length() * 0.0005))
+    r.effect(.Burn, at, side.scale(radius), normal.cross(side).scale(radius), math.Vec3.splat(strength), seed)
+}
+
+/// A light that reaches `range` metres and throws no shadows. `falloff`: 1 as usual, less is more even. There is
+/// room for eight; more are left out.
+pub fn Renderer.lamp(mut r: Renderer, position: math.DVec3, range: f32, color: math.Vec3, falloff: f32) {
+    let p = position.sub(r.view.camera.position).to_f32()
+    if r.lamps.len() < MOST_LAMPS * 8 && r.view.sees(p, range) & 1 != 0 { r.lamps.append_copy([p.x, p.y, p.z, 1.0 / range, color.x, color.y, color.z, falloff]) }
 }
 
 priv fn vec4(mut out: Vec<f32>, v: math.Vec3, w: f32) { out.append_copy([v.x, v.y, v.z, w]) }
@@ -448,6 +527,35 @@ priv fn write_frame(mut r: Renderer) {
     vec4(mut r.frame, r.env.ambient, r.env.sky_share)
     let (w, h) = (r.targets.width.to_f32(), r.targets.height.to_f32())
     r.frame.append_copy([w, h, 1.0 / w, 1.0 / h])
+    push_turn(mut r.frame, r.turn)
+    r.frame.append_copy([(r.lamps.len() / 8).to_f32(), 0.0, 0.0, 0.0])
+    r.frame.append_copy(r.lamps)
+    for _ in r.lamps.len()..MOST_LAMPS * 8 { r.frame.push(0.0) }
+}
+
+/// A direction in the world to one in the galaxy map, as rows of a matrix.
+priv fn push_turn(mut out: Vec<f32>, turn: math.Quat) {
+    for axis in [math.Vec3.X, math.Vec3.Y, math.Vec3.Z] { vec4(mut out, turn.mul_vec3(axis), 0.0) }
+}
+
+/// The light and the sky of a sector: `turn` is how the galaxy is turned around it.
+pub fn Renderer.set_sky(mut r: Renderer, env: Environment, turn: math.Quat) {
+    r.env = env
+    r.turn = turn
+    r.sky_is_new = true
+}
+
+/// The light that comes from the sky, for every roughness.
+priv fn light_from_sky(mut r: Renderer, commands: u64) needs { sdl.Sdl } {
+    r.sky_is_new = false
+    let sun = r.env.sun
+    for i in 0u32..6u32 {
+        let block: Vec<f32> = [i.to_f32() / 5.0, 0.0, 0.0, 0.0]
+        vec4(mut block, sun.direction, 0.0)
+        vec4(mut block, sun.color, 0.0)
+        push_turn(mut block, r.turn)
+        fill(r.gpu, commands, r.sky_filter, r.sky_light, i, [sdl.TextureBinding { texture: r.nebula, sampler: r.gpu.sky }], block)
+    }
 }
 
 /// Draws the parts of one batch. `material` false: shape only, for shadows.
@@ -513,7 +621,7 @@ pub fn Renderer.end(mut r: Renderer, wait: bool) needs { sdl.Sdl } fails { GpuEr
     }
     let plume_first = append(mut r, r.plumes, 32)?
     let trail_first = append(mut r, r.trails, 8)?
-    let glow_first = append(mut r, r.glows, 8)?
+    let effect_first = append(mut r, r.effects, 16)?
     let ui_first = append(mut r, r.canvas.data, 16)?
     let size = (r.used * 4).to_u32()
     let commands = checked(sdl.Sdl.acquire_commands(g.device), "commands")?
@@ -541,6 +649,8 @@ pub fn Renderer.end(mut r: Renderer, wait: bool) needs { sdl.Sdl } fails { GpuEr
     sdl.Sdl.upload_buffer(copy, sdl.BufferBinding { buffer: r.staging, offset: 0 }, sdl.BufferRegion { buffer: r.data, offset: 0, size }, true)
     sdl.Sdl.end_copy(copy)
     let t3 = thread_time()
+
+    if r.sky_is_new { light_from_sky(mut r, commands) }
 
     // Shadows, one map per cascade.
     let matrix: Vec<f32> = Vec.with_capacity(16)
@@ -632,9 +742,9 @@ pub fn Renderer.end(mut r: Renderer, wait: bool) needs { sdl.Sdl } fails { GpuEr
         sdl.Sdl.bind_fragment_samplers(pass, 0, [sdl.TextureBinding { texture: r.targets.distance_flat, sampler: g.nearest }], 1)
         sdl.Sdl.draw(pass, 36, (r.plumes.len() / 32).to_u32(), 0, plume_first)
     }
-    if r.glows.len() > 0 {
-        sdl.Sdl.bind_pipeline(pass, r.pipes.glow)
-        sdl.Sdl.draw(pass, 4, (r.glows.len() / 8).to_u32(), 0, glow_first)
+    if r.effects.len() > 0 {
+        sdl.Sdl.bind_pipeline(pass, r.pipes.effect)
+        sdl.Sdl.draw(pass, 4, (r.effects.len() / 16).to_u32(), 0, effect_first)
     }
     sdl.Sdl.end_pass(pass)
 
@@ -712,7 +822,7 @@ pub fn Renderer.close(move r: Renderer) needs { sdl.Sdl } {
     for b in [r.geometry.vertices, r.geometry.indices, r.data, r.stars] { sdl.Sdl.release_buffer(g.device, b) }
     sdl.Sdl.release_transfer(g.device, r.staging)
     let p = r.pipes
-    for x in [p.solid, p.solid_two, p.rock, p.planet, p.shadow, p.sky, p.star, p.glass, p.air, p.plume, p.trail, p.glow, p.down, p.up, p.finish, p.ui] { sdl.Sdl.release_pipeline(g.device, x) }
+    for x in [r.sky_filter, p.solid, p.solid_two, p.rock, p.planet, p.shadow, p.sky, p.star, p.glass, p.air, p.plume, p.trail, p.effect, p.down, p.up, p.finish, p.ui] { sdl.Sdl.release_pipeline(g.device, x) }
     for s in [g.linear, g.nearest, g.material, g.sky, g.shadow] { sdl.Sdl.release_sampler(g.device, s) }
     if g.window != 0 { sdl.Sdl.release_window(g.device, g.window) }
     sdl.Sdl.destroy_device(g.device)

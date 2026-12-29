@@ -15,7 +15,8 @@ namespace engine
     pub shadow: u64
 }
 
-@derive(Copy, Eq) pub enum Blend { Off, Add, Alpha }
+/// `Over` adds the colour as it is; its alpha hides what is behind.
+@derive(Copy, Eq) pub enum Blend { Off, Add, Alpha, Over }
 @derive(Copy, Eq) pub enum Depth { Off, Test, TestAndWrite, Shadow }
 
 pub struct PipelineDesc {
@@ -143,8 +144,8 @@ pub fn Gpu.pipeline(g: Gpu, folder: str, d: PipelineDesc) -> u64 needs { sdl.Sdl
     for format in d.formats {
         let skip = d.first_only && colors.len() > 0
         colors.push(sdl.ColorDescription {
-            format, src_color: if d.blend == .Alpha { sdl.SRC_ALPHA } else { sdl.ONE }, dst_color: if d.blend == .Alpha { sdl.ONE_MINUS_SRC_ALPHA } else { sdl.ONE }, color_op: 1,
-            src_alpha: sdl.ONE, dst_alpha: if d.blend == .Alpha { sdl.ONE_MINUS_SRC_ALPHA } else { sdl.ONE }, alpha_op: 1,
+            format, src_color: if d.blend == .Alpha { sdl.SRC_ALPHA } else { sdl.ONE }, dst_color: if d.blend == .Alpha || d.blend == .Over { sdl.ONE_MINUS_SRC_ALPHA } else { sdl.ONE }, color_op: 1,
+            src_alpha: sdl.ONE, dst_alpha: if d.blend == .Alpha || d.blend == .Over { sdl.ONE_MINUS_SRC_ALPHA } else { sdl.ONE }, alpha_op: 1,
             write_mask: if skip { 0 } else { 15 }, blend: d.blend != .Off && !skip, masked: skip, pad: [0; 5],
         })
     }
