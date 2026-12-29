@@ -1,6 +1,15 @@
 Lock {
   deps: [
     LockedDep {
+      name: "image"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.26"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:6761a7d96cb23baeb6328b6fc69d577be5712f369ebddf77a76d3f1429a50621"
+      path: "pkg/image"
+    }
+    LockedDep {
       name: "math"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
@@ -8,6 +17,14 @@ Lock {
       commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
       hash: "blake3:4cab60c623580f21264a107fb388a3527db9069bb9585cac0d213dde827eb158"
       path: "pkg/math"
+    }
+    LockedDep {
+      name: "text.font"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "5e4c59655105afcd1f4a3e4072f892e65ac4f12b"
+      hash: "blake3:0f29e53f62f826da1b8f8629a2be55e690cf5c4e65f40a396fcdb88c2859765a"
+      path: "pkg/text/font"
     }
   ]
 }

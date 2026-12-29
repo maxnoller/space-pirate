@@ -1,0 +1,11 @@
+/// The scene that decides whether the engine is good enough: see `docs/blood-engine.md`.
+Package {
+    name: "acceptance"
+    entry: "acceptance.main"
+    caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "engine", allow_ffi: true, caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "math", source: .Blood },
+        Dep { name: "image", source: .Blood },
+    ]
+}

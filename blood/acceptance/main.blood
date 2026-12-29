@@ -1,0 +1,359 @@
+/// The acceptance scene: everything the engine must be able to draw, at once, with measurements.
+///
+/// acceptance [--window] [--mode vsync|mailbox|immediate] [--size W H] [--frames N] [--gpu] [--validate]
+///            [--offset METRES] [--view N] [--packs DIR] [--shaders DIR] [--out FILE.png] [--fixed] [--no-hud] [--describe] [--plain]
+namespace acceptance
+
+pub struct Options {
+    window: bool = false
+    mode: u32 = 0
+    width: u32 = 1920
+    height: u32 = 1080
+    frames: u64 = 1
+    gpu: bool = false
+    validate: bool = false
+    offset: f64 = 0.0
+    view: u64 = 0
+    packs: str = "build/packs"
+    shaders: str = "engine/shaders/spv"
+    out: str = ""
+    fixed: bool = false
+    hud: bool = true
+    plain: bool = false
+    describe: bool = false
+}
+
+priv fn read_options(args: [str]) -> Options fails { std.Malformed, std.Overflow } {
+    let o = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        let more = args.len() - i - 1
+        i = i + 1
+        if a == "--window" { o.window = true }
+        else if a == "--gpu" { o.gpu = true }
+        else if a == "--validate" { o.validate = true }
+        else if a == "--fixed" { o.fixed = true }
+        else if a == "--no-hud" { o.hud = false }
+        else if a == "--plain" { o.plain = true }
+        else if a == "--describe" { o.describe = true }
+        else if more == 0 { fail std.Malformed { at: i } }
+        else {
+            let v = args[i]
+            i = i + 1
+            if a == "--mode" { o.mode = if v == "mailbox" { engine.sdl.MAILBOX } else if v == "immediate" { engine.sdl.IMMEDIATE } else { engine.sdl.VSYNC } }
+            else if a == "--size" && more > 1 { o.width = std.num.parse_u32(v)?; o.height = std.num.parse_u32(args[i])?; i = i + 1 }
+            else if a == "--frames" { o.frames = std.num.parse_u64(v)? }
+            else if a == "--offset" { o.offset = std.num.parse_i64(v)?.to_f64() }
+            else if a == "--view" { o.view = std.num.parse_u64(v)? }
+            else if a == "--packs" { o.packs = v.clone() }
+            else if a == "--shaders" { o.shaders = v.clone() }
+            else if a == "--out" { o.out = v.clone() }
+            else { fail std.Malformed { at: i } }
+        }
+    }
+    o
+}
+
+priv struct Rock { object: engine.Object, shape: u64, axis: math.Vec3, spin: f32, start: math.Quat }
+
+priv struct Scene {
+    origin: math.DVec3
+    marlin: u64
+    hub: u64
+    shapes: u64
+    rocks: Vec<Rock>
+    /// Rocks of one shape, refilled every frame.
+    group: Vec<engine.Object>
+}
+
+priv fn random(mut state: u64) -> f32 {
+    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    ((state >> 40) & 0xFFFFFF).to_f32() / 16777216.0
+}
+
+priv fn some_direction(mut state: u64) -> math.Vec3 {
+    let z = random(mut state) * 2.0 - 1.0
+    let (s, c) = std.f32.sin_cos(random(mut state) * std.f32.TAU)
+    let r = std.f32.sqrt(1.0 - z * z)
+    math.Vec3.new(r * c, r * s, z)
+}
+
+/// A belt that reaches from close by to several kilometres away.
+priv fn make_rocks(origin: math.DVec3) -> Vec<Rock> {
+    let state: u64 = 7
+    let out: Vec<Rock> = []
+    while out.len() < 1500 {
+        let near = out.len() % 3 == 0
+        let along = (random(mut state) - 0.5) * (if near { 1600.0 } else { 7000.0 })
+        let away = if near { 40.0 + random(mut state) * 900.0 } else { 700.0 + random(mut state) * 4500.0 }
+        let height = (random(mut state) + random(mut state) - 1.0) * (if near { 260.0 } else { 700.0 })
+        let at = math.Vec3.new(along * 0.9 + away * 0.25, height - 30.0, -away + along * 0.2)
+        let size = (if near { 3.0 } else { 9.0 }) * std.f32.pow(random(mut state) + 0.03, -0.6)
+        // Free space for the ship and the station.
+        if at.length() < size * 1.6 + 30.0 || at.sub(HUB).length() < 330.0 + size { continue }
+        let dark = 0.75 + random(mut state) * 0.45
+        let warm = (random(mut state) - 0.5) * 0.05
+        let start = math.Quat.from_axis_angle(some_direction(mut state), random(mut state) * std.f32.TAU)
+        out.push(Rock {
+            object: engine.Object { position: origin.add(math.DVec3.from_f32(at)), rotation: start, scale: size,
+                params: [size, (0.1470 + warm) * dark, 0.1262 * dark, (0.1070 - warm) * dark] },
+            shape: (out.len() * 5) % 8, axis: some_direction(mut state), spin: (0.02 + random(mut state) * 0.12) * 3.0 / std.f32.sqrt(size), start,
+        })
+    }
+    // Neighbours in the list are of one shape.
+    out.sort_by_key(|x: Rock| -> u64 { x.shape })
+    out
+}
+
+priv const HUB: math.Vec3 = math.Vec3.new(-330.0, 70.0, -900.0)
+
+priv fn seconds(ns: u64) -> f32 { (ns.to_f64() / 1e9).to_f32() }
+
+/// Milliseconds with two decimals.
+priv fn ms(ns: u64) -> str {
+    let h = (ns + 5000) / 10000
+    "${h / 100}.${h / 10 % 10}${h % 10}"
+}
+
+priv fn trail(mut r: engine.Renderer, start: math.DVec3, back: math.Vec3, speed: f32, width: f32, time: f32) {
+    let color = math.Vec3.new(0.047, 0.147, 1.0).scale(1.6)
+    for i in 0u32..25 {
+        let t = i.to_f32() / 24.0
+        let sway = std.f32.sin(time * 1.3 - t * 1.1) * t * t * 1.6
+        let p = start.add(math.DVec3.from_f32(back.scale(t * 0.55 * speed).add(math.Vec3.new(0.0, sway, 0.0))))
+        let left = (1.0 - t) * (1.0 - t)
+        r.trail(p, if i == 24 { 0.0 } else { width * (0.55 + 0.45 * t) }, color.scale(left))
+    }
+}
+
+priv fn ship_engines(mut r: engine.Renderer, ship: engine.Object, output: f32, seed: f32) {
+    for (x, z, radius) in [(0.0f32, 4.02f32, 0.55f32), (-1.3f32, 3.9f32, 0.3f32), (1.3f32, 3.9f32, 0.3f32)] {
+        let at = ship.position.add(math.DVec3.from_f32(ship.rotation.mul_vec3(math.Vec3.new(x, 0.02, z))))
+        r.plume(engine.Plume { position: at, rotation: ship.rotation, radius, length: (0.7 + 4.6 * output) * radius / 0.55,
+            intensity: 0.35 + 0.75 * std.f32.min(output, 1.6), power: output * 0.95, seed: seed + x })
+    }
+}
+
+priv fn hud(mut c: engine.Canvas, font: engine.Font, view: engine.View, w: u32, h: u32, scene: Scene, lines: [str]) {
+    let white = engine.Color { r: 0.86, g: 0.93, b: 0.97, a: 0.95 }
+    let cyan = engine.Color { r: 0.42, g: 0.80, b: 0.90, a: 0.9 }
+    let faint = engine.Color { r: 0.42, g: 0.80, b: 0.90, a: 0.22 }
+    let green = engine.Color { r: 0.40, g: 0.95, b: 0.62, a: 0.95 }
+    let amber = engine.Color { r: 0.98, g: 0.72, b: 0.30, a: 0.95 }
+    let k = h.to_f32() / 1080.0
+    let (cx, cy) = (w.to_f32() * 0.5, h.to_f32() * 0.5)
+    let _ = c.text(font, 24.0 * k, 44.0 * k, 24.0 * k, white, "Cinder Reach")
+    let _ = c.text(font, 24.0 * k, 66.0 * k, 15.0 * k, amber, "Acceptance scene")
+    let y = 96.0 * k
+    for s in lines { let _ = c.text(font, 24.0 * k, y, 14.0 * k, green, s); y = y + 19.0 * k }
+    c.arc(cx, cy, 250.0 * k, 1.2 * k, 0.0, 4.0, faint)
+    c.arc(cx, cy, 14.0 * k, 1.6 * k, 0.0, 4.0, white)
+    c.arc(cx, cy, 250.0 * k, 3.0 * k, std.f32.PI, 0.35, cyan)
+    c.arc(cx, cy, 250.0 * k, 3.0 * k, 0.0, 0.25, green)
+    c.line(cx - 300.0 * k, cy - 120.0 * k, cx - 300.0 * k, cy + 120.0 * k, 2.0 * k, faint)
+    c.line(cx - 300.0 * k, cy + 20.0 * k, cx - 300.0 * k, cy + 120.0 * k, 5.0 * k, cyan)
+    for i in 0u32..11 {
+        let ty = cy + (i.to_f32() * 24.0 - 120.0) * k
+        c.line(cx - 312.0 * k, ty, cx - 304.0 * k, ty, 1.0 * k, cyan)
+    }
+    let _ = c.text(font, cx - 380.0 * k, cy + 8.0 * k, 26.0 * k, white, "148")
+    for i in 0u32..2 {
+        let x = cx + (330.0 + i.to_f32() * 22.0) * k
+        c.box(x, cy - 90.0 * k, 9.0 * k, 180.0 * k, faint, 2.0 * k)
+        c.box(x, cy - (if i == 0 { 40.0 } else { -30.0 }) * k, 9.0 * k, (if i == 0 { 130.0 } else { 60.0 }) * k, if i == 0 { cyan } else { amber }, 2.0 * k)
+    }
+    let _ = c.text(font, cx + 318.0 * k, cy - 100.0 * k, 13.0 * k, cyan, "BOOST HEAT")
+    for i in 0u32..2 {
+        c.box(cx - 130.0 * k, h.to_f32() - (110.0 - i.to_f32() * 12.0) * k, 260.0 * k, 7.0 * k, if i == 0 { cyan } else { green }, 1.0 * k)
+    }
+    let hub = scene.origin.add(math.DVec3.from_f32(HUB))
+    if view.project(hub, w, h) is .Some(p) {
+        let s = 16.0 * k
+        for (dx, dy) in [(-1.0f32, -1.0f32), (1.0f32, -1.0f32), (-1.0f32, 1.0f32), (1.0f32, 1.0f32)] {
+            c.line(p.x + dx * s, p.y + dy * s, p.x + dx * s * 0.4, p.y + dy * s, 1.6 * k, green)
+            c.line(p.x + dx * s, p.y + dy * s, p.x + dx * s, p.y + dy * s * 0.4, 1.6 * k, green)
+        }
+        let away = hub.sub(view.camera.position).length().to_u64()
+        let _ = c.text(font, p.x + 26.0 * k, p.y + 5.0 * k, 15.0 * k, green, "Lantern Station  $away m")
+    }
+}
+
+priv fn draw(mut r: engine.Renderer, mut s: Scene, o: Options, t: f32, w: u32, h: u32, lines: [str]) {
+    let down = 0.0174533f32
+    let bank = std.f32.sin(t * 0.6) * 0.25
+    // The ship moves on, so that nothing in the picture stands still.
+    let path = math.DVec3.new((std.f32.sin(t * 0.3) * 6.0).to_f64(), (std.f32.sin(t * 0.43) * 3.0).to_f64(), -(t * 8.0).to_f64())
+    let ship = engine.Object { position: s.origin.add(path), rotation: math.Quat.from_axis_angle(math.Vec3.Y, 0.12).mul(math.Quat.from_axis_angle(math.Vec3.Z, bank)), params: [1.0, 0.0, 0.0, 0.0] }
+    let (offset, yaw, pitch) = if o.view == 1 { (math.Vec3.new(-9.0, 3.2, -9.5), -2.40f32, -0.22f32) }
+        else if o.view == 2 { (math.Vec3.new(1.5, 2.0, 12.0), -1.45f32, 0.12f32) }
+        else if o.view == 3 { (math.Vec3.new(-150.0, 40.0, -520.0), 0.42f32, 0.02f32) }
+        else { (math.Vec3.new(1.2, 3.3, 14.5), 0.0f32, -0.10f32) }
+    let camera = engine.Camera {
+        position: ship.position.add(math.DVec3.from_f32(offset)),
+        rotation: math.Quat.from_axis_angle(math.Vec3.Y, yaw).mul(math.Quat.from_axis_angle(math.Vec3.X, pitch)), fov: 68.0 * down,
+    }
+    let planet = engine.Planet {
+        direction: math.Vec3.new(-0.55, 0.12, -0.83).normalize_or_zero(), distance: 75000.0, radius: 22000.0,
+        rotation: math.Quat.from_axis_angle(math.Vec3.Y, 40.0 * down).mul(math.Quat.from_axis_angle(math.Vec3.X, 18.0 * down)).mul(math.Quat.from_axis_angle(math.Vec3.Z, -12.0 * down)),
+    }
+    r.begin(camera, .Some(planet), t)
+    r.draw(s.hub, .Solid, [engine.Object { position: s.origin.add(math.DVec3.from_f32(HUB)) }])
+
+    s.group.clear()
+    s.group.push(ship)
+    for i in 0u32..40 {
+        let f = i.to_f32()
+        let row = (i / 8).to_f32()
+        let col = (i % 8).to_f32() - 3.5
+        let at = math.Vec3.new(col * 26.0 + 40.0 + std.f32.sin(t * 0.7 + f) * 2.0, 10.0 + row * 9.0 + std.f32.sin(t + f * 1.7), -70.0 - row * 60.0 - (t * 14.0) % 400.0)
+        s.group.push(engine.Object { position: s.origin.add(math.DVec3.from_f32(at)), rotation: math.Quat.from_axis_angle(math.Vec3.Z, std.f32.sin(t * 0.8 + f) * 0.5), params: [0.8, 0.0, 0.0, 0.0] })
+    }
+    r.draw(s.marlin, .Solid, s.group)
+    for i in 0..s.group.len() {
+        let one = s.group[i]
+        ship_engines(mut r, one, if i == 0 { 1.0 } else { 0.7 }, i.to_f32() * 3.1)
+        let back = one.rotation.mul_vec3(math.Vec3.Z)
+        let nozzle = one.position.add(math.DVec3.from_f32(back.scale(4.3)))
+        trail(mut r, nozzle, back, if i == 0 { 40.0 } else { 70.0 }, 0.38, t + i.to_f32())
+        if i > 0 { r.glow(nozzle, 2.2, math.Vec3.new(0.1, 0.3, 1.0).scale(0.8)) }
+    }
+
+    let k: u64 = 0
+    for shape in 0..8 {
+        s.group.clear()
+        while k < s.rocks.len() && s.rocks[k].shape == shape {
+            let rock = s.rocks[k]
+            let object = rock.object
+            object.rotation = math.Quat.from_axis_angle(rock.axis, rock.spin * t).mul(rock.start)
+            s.group.push(object)
+            k = k + 1
+        }
+        r.draw(s.shapes + shape, .Rock, s.group)
+    }
+    if o.hud {
+        let c = std.mem.replace(mut r.canvas, engine.Canvas {})
+        hud(mut c, r.font, r.view, w, h, s, lines)
+        r.canvas = move c
+    }
+}
+
+/// "median / 99th of a hundred / worst"
+priv fn summary(mut v: Vec<u64>) -> str {
+    if v.len() == 0 { return "-" }
+    v.sort()
+    "${ms(v[v.len() / 2])} / ${ms(v[v.len() * 99 / 100])} / ${ms(v[v.len() - 1])}"
+}
+
+priv fn run(o: Options) needs { engine.sdl.Sdl, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { engine.GpuError, std.sys.IoError, image.Error } {
+    let start = engine.now()
+    if !engine.sdl.Sdl.init(engine.sdl.INIT_VIDEO) { fail engine.failure("start") }
+    defer engine.sdl.Sdl.quit()
+    let window: u64 = 0
+    if o.window {
+        window = engine.checked(engine.sdl.Sdl.create_window(c"Space Pirate", o.width.to_i32(), o.height.to_i32(), engine.sdl.WINDOW_BORDERLESS | engine.sdl.WINDOW_HIGH_PIXEL_DENSITY), "window")?
+    }
+    let gpu = engine.Gpu.open(window, o.validate, if o.plain { 1.0 } else { 8.0 })?
+    std.sys.Stdio.eprintln("card: ${gpu.name()}")
+    if window != 0 && o.mode != engine.sdl.VSYNC {
+        if !engine.sdl.Sdl.supports_present(gpu.device, window, o.mode) || !engine.sdl.Sdl.set_swapchain(gpu.device, window, 0, o.mode) { fail engine.failure("present mode") }
+    }
+    let opened = engine.now()
+    let sun = math.Vec3.new(1.0, 0.35, 0.15).normalize_or_zero()
+    let normal = math.Vec3.new(-0.45, 0.726, 0.386).normalize_or_zero()
+    let core = math.Vec3.new(0.22, 0.5, -0.8)
+    let env = engine.Environment {
+        sun: engine.Light { direction: sun, color: math.Vec3.new(1.0, 0.8903, 0.7484).scale(2.2) },
+        fill: engine.Light { direction: sun.scale(-1.0).sub(math.Vec3.new(0.0, 0.4, 0.0)).normalize_or_zero(), color: math.Vec3.new(0.1703, 0.2633, 0.6038).scale(0.22) },
+        ambient: math.Vec3.new(0.0176, 0.0227, 0.0395),
+    }
+    let galaxy = engine.Galaxy {
+        normal, core: core.sub(normal.scale(core.dot(normal))).normalize_or_zero(),
+        cool: math.Vec3.new(0.15, -0.35, 0.9).normalize_or_zero(), warm: math.Vec3.new(-0.95, -0.12, 0.2).normalize_or_zero(),
+    }
+    let names: [str; 4] = ["marlin.pack", "trade_hub.pack", "rocks.pack", "font.sdf"]
+    let (marlin, hub, rocks, font) = all {
+        std.sys.Fs.read("${o.packs}/${names[0]}")?, std.sys.Fs.read("${o.packs}/${names[1]}")?, std.sys.Fs.read("${o.packs}/${names[2]}")?, std.sys.Fs.read("${o.packs}/${names[3]}")?
+    }
+    let read = engine.now()
+    let r = engine.Renderer.new(gpu, o.shaders, font, engine.Quality {}, env, galaxy, o.width, o.height)?
+    let made = engine.now()
+    let origin = math.DVec3.new(o.offset, o.offset * 0.25, -o.offset * 0.5)
+    let scene = Scene { origin, marlin: r.add_model(marlin)?, hub: r.add_model(hub)?, shapes: r.add_shapes(rocks)?, rocks: make_rocks(origin), group: [] }
+    let sent = engine.now()
+    let _ = engine.sdl.Sdl.wait_idle(gpu.device)
+    let ready = engine.now()
+    std.sys.Stdio.eprintln("start (ms): window and device ${ms(opened - start)}, reading ${ms(read - opened)}, renderer ${ms(made - read)}, models ${ms(sent - made)}, card ready ${ms(ready - sent)}, total ${ms(ready - start)}")
+
+    let walls: Vec<u64> = Vec.with_capacity(o.frames)
+    let mains: Vec<u64> = Vec.with_capacity(o.frames)
+    let works: Vec<u64> = Vec.with_capacity(o.frames)
+    let everything: Vec<u64> = Vec.with_capacity(o.frames)
+    let cards: Vec<u64> = Vec.with_capacity(o.frames)
+    let parts: [u64; 6] = [0; 6]
+    let first = engine.now()
+    let last = first
+    let main0 = engine.thread_time()
+    let all0 = engine.process_time()
+    let event = engine.sdl.Event { words: [0; 32] }
+    let lines: Vec<str> = []
+    let frame: u64 = 0
+    let warm: u64 = if o.frames > 100 { 60 } else { 0 }
+    let running = true
+    while running && frame < o.frames {
+        while engine.sdl.Sdl.poll_event(mut event) {
+            if event.words[0] == engine.sdl.EVENT_QUIT || event.words[0] == engine.sdl.EVENT_WINDOW_CLOSE { running = false }
+        }
+        let t = if o.fixed { 2.0 } else { 2.0 + frame.to_f32() / 165.0 }
+        let (w, h) = (r.width(), r.height())
+        let work0 = engine.thread_time()
+        draw(mut r, mut scene, o, t, w, h, lines)
+        let drawn = engine.thread_time()
+        if frame == 0 && o.describe { std.sys.Stdio.eprintln(r.describe()) }
+        r.end(o.gpu || window == 0)?
+        let main1 = engine.thread_time()
+        let all1 = engine.process_time()
+        let time = engine.now()
+        if frame >= warm {
+            walls.push(time - last)
+            mains.push(main1 - main0)
+            works.push(main1 - work0)
+            everything.push(all1 - all0)
+            if r.timing.card > 0 { cards.push(r.timing.card) }
+            let x = r.timing
+            let now: [u64; 6] = [drawn - work0, x.lists, x.acquire, x.upload, x.record, x.submit]
+            for i in 0..6 { parts[i] = parts[i] + now[i] }
+        }
+        if frame % 60 == 0 {
+            lines.clear()
+            lines.push("${ms(time - last)} ms per frame, ${ms(main1 - main0)} ms processor")
+            lines.push("${r.draws} draws, ${r.triangles / 1000}k triangles")
+        }
+        last = time
+        main0 = main1
+        all0 = all1
+        frame = frame + 1
+    }
+    let n = std.num.max(walls.len(), 1)
+    std.sys.Stdio.eprintln("$n frames of ${r.width()} x ${r.height()}, ${r.draws} draws, ${r.triangles} triangles; median / 99 % / worst in ms")
+    std.sys.Stdio.eprintln("  whole frame       ${summary(mut walls)}")
+    std.sys.Stdio.eprintln("  main thread CPU   ${summary(mut mains)}")
+    std.sys.Stdio.eprintln("  all threads CPU   ${summary(mut everything)}")
+    std.sys.Stdio.eprintln("  submit to done    ${summary(mut cards)}")
+    std.sys.Stdio.eprintln("  mean CPU: scene ${ms(parts[0] / n)}, lists ${ms(parts[1] / n)}, acquire ${ms(parts[2] / n)}, upload ${ms(parts[3] / n)}, record ${ms(parts[4] / n)}, submit ${ms(parts[5] / n)}")
+    if o.out != "" && window == 0 { std.sys.Fs.write(o.out, image.png_encode(r.picture()?)?)? }
+    engine.Renderer.close(move r)
+    if window != 0 { engine.sdl.Sdl.destroy_window(window) }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, engine.sdl.Sdl, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let o = read_options(args) catch { _ => { std.sys.Stdio.eprintln("unknown option; see the top of main.blood"); return 2 } }
+        run(o) catch {
+            engine.GpuError { what } => { std.sys.Stdio.eprintln("failed: $what"); return 1 }
+            _ => { std.sys.Stdio.eprintln("failed: a file is missing or cannot be written"); return 1 }
+        }
+        0
+    }
+}
