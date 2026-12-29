@@ -1,0 +1,39 @@
+/// Counts, and what was found.
+namespace soak
+
+pub struct Tally { counts: Vec<(str, i64)> = [] }
+
+pub fn Tally.add(mut t: Tally, what: str, n: i64) {
+    for i in 0..t.counts.len() {
+        if t.counts[i].0 == what {
+            t.counts[i].1 += n
+            return
+        }
+    }
+    t.counts.push((what.clone(), n))
+}
+
+pub fn Tally.count(t: Tally, what: str) -> i64 {
+    for (name, n) in t.counts { if name == what { return n } }
+    0
+}
+
+/// One line, the names in order.
+pub fn Tally.text(t: Tally) -> str {
+    let names = [name.clone() for (name, _) in t.counts]
+    names.sort()
+    let parts = ["$name ${t.count(name)}" for name in names]
+    std.text.join(parts, ", ")
+}
+
+/// Things that should not be. Of every kind the first ones are kept.
+pub struct Findings { tally: Tally = Tally {}, lines: Vec<str> = [] }
+
+priv const KEPT: i64 = 6
+
+pub fn Findings.add(mut f: Findings, kind: str, time: f64, what: str) {
+    f.tally.add(kind, 1)
+    if f.tally.count(kind) <= KEPT { f.lines.push("$kind at ${time.round()} s: $what") }
+}
+
+pub fn Findings.is_empty(f: Findings) -> bool { f.lines.is_empty() }

@@ -1,0 +1,77 @@
+/// A game that was saved and loaded has to go on like the one that was not.
+namespace soak
+
+/// Saves, loads and compares. Gives the loaded galaxy.
+priv fn reload(s: session.Session, mut f: Findings) -> Option<sim.Galaxy> {
+    let now = s.galaxy.time
+    let bytes = s.galaxy.save()
+    let loaded = sim.load_game(bytes) catch { sim.Unreadable { why } => {
+        f.add("save cannot be read", now, why)
+        return .None
+    } }
+    // What a save leaves out on purpose.
+    let kept = s.galaxy.clone()
+    kept.events = []
+    for slot in kept.fleet { kept.ships[slot].in_world = false }
+    if kept != loaded { f.add("loaded game differs", now, difference(kept, loaded)) }
+    if loaded.save() != bytes && kept == loaded {
+        let again = loaded.save()
+        let plain = kept.save()
+        if again != plain { f.add("saved twice differs", now, "${again.len()} and ${plain.len()} bytes") }
+    }
+    let ahead = loaded.clone()
+    for _ in 0..600 {
+        kept.advance(1.0)
+        ahead.advance(1.0)
+    }
+    if kept != ahead { f.add("loaded galaxy goes another way", now, difference(kept, ahead)) }
+    .Some(loaded)
+}
+
+/// The first thing that is not the same.
+priv fn difference(a: sim.Galaxy, b: sim.Galaxy) -> str {
+    if a.time != b.time { return "time ${a.time} and ${b.time}" }
+    if a.credits != b.credits { return "credits ${a.credits} and ${b.credits}" }
+    if a.fleet != b.fleet { return "fleet of ${a.fleet.len()} and ${b.fleet.len()}" }
+    for slot in a.fleet { if a.ships[slot] != b.ships[slot] { return "${a.ships[slot].name} and ${b.ships[slot].name}" } }
+    for i in 0..a.stations.len() { if a.stations[i] != b.stations[i] { return a.stations[i].name.clone() } }
+    if a.missions != b.missions { return "missions" }
+    if a.sectors != b.sectors { return "sectors" }
+    if a.factions != b.factions { return "factions" }
+    "something else"
+}
+
+/// What the player notices after loading: they are where they were, in the same ship, with the same things.
+priv fn compare_sessions(old: session.Session, new: session.Session, mut f: Findings) {
+    let now = old.galaxy.time
+    if old.cover is .Some(_) || old.player.is_dead || old.player.ship != old.galaxy.player { return }
+    if new.sector != old.sector { f.add("loaded into another sector", now, "${old.sector} and ${new.sector}") }
+    let was = if docked_at(old) is .Some(station) { station.to_i64() } else { -1i64 }
+    let is = if docked_at(new) is .Some(station) { station.to_i64() } else { -1i64 }
+    if was != is && !(old.player.docking is .Capture { .. }) { f.add("loaded at another station", now, "$was and $is") }
+    let far = core.distance(old.player.position, new.player.position)
+    if far > 200.0 { f.add("loaded somewhere else", now, "$far m away") }
+    if own(new) is .None { f.add("loaded without a ship", now, "") }
+}
+
+/// Two sessions from the same save, with the same hands, have to stay the same.
+priv fn play_twice(galaxy: sim.Galaxy, shapes_file: [u8], seed: i64, mut f: Findings) needs { std.tasks.Tasks } fails { shapes.Malformed } {
+    let a = session.Session.new(galaxy.clone(), shapes.Library.open(shapes_file)?)
+    let b = session.Session.new(galaxy.clone(), shapes.Library.open(shapes_file)?)
+    let p = Player.new(seed)
+    let for_a = Helpers {}
+    let for_b = Helpers {}
+    for i in 0u64..1800 {
+        if i % 60 == 0 { p.whim = p.any_hands() }
+        for_a.help(mut a)
+        for_b.help(mut b)
+        a.step(.Some(p.whim), DT)
+        b.step(.Some(p.whim), DT)
+        a.clear_events()
+        b.clear_events()
+        if i % 600 == 599 && a.galaxy != b.galaxy {
+            f.add("two loaded games differ", galaxy.time, "after ${i + 1} steps: ${difference(a.galaxy, b.galaxy)}")
+            return
+        }
+    }
+}

@@ -26,6 +26,8 @@ pub struct World {
     next_id: u32 = 1
     tasks: Vec<Task> = []
     next_task: u64 = 0
+    /// Memory for copies of rocks.
+    spares: Vec<rock.Volume> = []
     /// Ore that came loose but does not fill a unit yet, by ware.
     bank: Vec<f64>
 }

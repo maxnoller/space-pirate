@@ -1,0 +1,12 @@
+/// Plays the whole game by itself for hours, without a picture, and looks for anything that is not as it should be.
+/// Run it on demand; how is at the top of `main.blood`.
+Package {
+    name: "soak"
+    entry: "soak.main"
+    caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "core" }, Dep { name: "data" }, Dep { name: "flight" }, Dep { name: "combat" }, Dep { name: "collide" },
+        Dep { name: "shapes" }, Dep { name: "sim" }, Dep { name: "world" }, Dep { name: "ai" }, Dep { name: "session" },
+        Dep { name: "math", source: .Blood },
+    ]
+}

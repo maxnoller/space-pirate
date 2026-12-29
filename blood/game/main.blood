@@ -215,7 +215,7 @@ pub fn Flight.hear(mut f: Flight, mut scene: Scene, mut rocks: Rocks, mut n: Noi
                 f.camera.glide = 2.5
             }
             .Exploded { position, velocity, size } => { f.effects.explosion(position, velocity, size.to_f32()); n.explosion(mut s, position, 13.0) }
-            .Jumped { position, velocity, size } => f.effects.flare(position, velocity, math.Vec3.new(0.4, 0.7, 1.0).scale(3.0), size.to_f32(), 0.45)
+            .Jumped { position, velocity, size, .. } => f.effects.flare(position, velocity, math.Vec3.new(0.4, 0.7, 1.0).scale(3.0), size.to_f32(), 0.45)
         }
     }
     for e in f.session.galaxy.events { f.hud.log(e) }

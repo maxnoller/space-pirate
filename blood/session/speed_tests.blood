@@ -38,6 +38,7 @@ priv fn time_steps(name: str, g: sim.Galaxy, station: u64) needs { std.sys.Clock
         fighting = 0
         rounds = 0
         for i in 0..TICKS {
+            help(mut s)
             let start = std.sys.Clock.now()
             idle(mut s)
             best[i] = std.num.min(best[i], std.sys.Clock.now() - start)

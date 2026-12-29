@@ -29,10 +29,14 @@ pub struct Rock {
     /// Something is going on that has to be looked after in every step.
     is_busy: bool = false
     is_damaged: bool = false
+    /// Its pieces are being made.
+    is_cut: bool = false
     /// Its place in `Belt.far`.
     far: Option<u64> = .None
     /// Seconds since it broke off.
     age: f64 = 0.0
+    /// Of its shape: before the first hole, and before it breaks. A few steps' work.
+    copy: rock.Volume = rock.Volume.EMPTY
     /// Holes that are dug in the next step, in the rock's own space.
     craters: Vec<rock.Crater> = []
     /// For the lumps in its holes.
@@ -102,6 +106,8 @@ priv const DOTS: u64 = 48
 priv const LEAST_RADIUS: f64 = 2.2
 priv const MOST_WOUNDS: u64 = 8
 priv const MOST_CRATERS: u64 = 24
+/// In one step. One hit of a cannon makes as many.
+priv const MOST_DUG: u64 = 4
 /// The share of damage at which cracks appear.
 priv const CRACKS_FROM: f64 = 0.3
 
@@ -172,6 +178,7 @@ priv fn World.tend(mut w: World, i: u64, dt: f64) {
     let is_opening = w.open_cracks(i, dt)
     if w.rocks[i].mood == .Breaking {
         w.vent(i)
+        if !w.rocks[i].is_cut && w.copy_shape(i) { w.cut(i) }
         return
     }
     if w.rocks[i].health <= 0.0 {
@@ -205,16 +212,33 @@ priv fn World.open_cracks(mut w: World, i: u64, dt: f64) -> bool {
     true
 }
 
+/// Numbers that are copied in one step, for about 0.3 ms. The biggest rocks have 1.8 million.
+priv const COPIED: u64 = 250_000
+
+/// Goes on with the copy of a rock's shape, and says whether it is complete.
+priv fn World.copy_shape(mut w: World, i: u64) -> bool {
+    if w.rocks[i].copy.field.is_empty() {
+        if w.spares.try_pop() is .Some(spare) { w.rocks[i].copy = spare } else if w.has_helper() { return false }
+        w.want_spare()
+    }
+    let solid = w.space.bodies[w.rocks[i].body].solid
+    w.space.solids[solid].stone.copy_on(COPIED, mut w.rocks[i].copy)
+}
+
 priv fn World.dig(mut w: World, i: u64) {
-    let craters = std.mem.replace(mut w.rocks[i].craters, [])
     let body = w.rocks[i].body
     let solid = w.space.bodies[body].solid
     if !w.rocks[i].own_shape {
-        solid = w.space.add_solid(w.space.solids[solid].clone())
+        if !w.copy_shape(i) { return }
+        let stone = std.mem.replace(mut w.rocks[i].copy, rock.Volume.EMPTY.clone())
+        solid = w.space.add_solid(w.space.solids[solid].with_stone(stone))
         w.space.bodies[body].solid = solid
         w.rocks[i].own_shape = true
     }
-    let dug = w.space.dig(solid, craters, w.rocks[i].seed)
+    // What is too much for one step is left for the next.
+    let count = std.num.min(w.rocks[i].craters.len(), MOST_DUG)
+    let dug = w.space.dig(solid, w.rocks[i].craters[..count], w.rocks[i].seed)
+    w.rocks[i].craters = w.rocks[i].craters[count..].to_vec()
     if dug.low.x > dug.high.x { return }
     let (first, last) = w.space.solids[solid].stone.touched(dug)
     w.events.push(.Rock(.Reshaped { rock: w.rocks[i].id, first, last }))
