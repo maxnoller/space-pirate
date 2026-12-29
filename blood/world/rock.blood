@@ -218,7 +218,7 @@ priv const COPIED: u64 = 250_000
 /// Goes on with the copy of a rock's shape, and says whether it is complete.
 priv fn World.copy_shape(mut w: World, i: u64) -> bool {
     if w.rocks[i].copy.field.is_empty() {
-        if w.spares.try_pop() is .Some(spare) { w.rocks[i].copy = spare }
+        if w.spares.try_pop() is .Some(spare) { w.rocks[i].copy = spare } else if w.has_helper() { return false }
         w.want_spare()
     }
     let solid = w.space.bodies[w.rocks[i].body].solid

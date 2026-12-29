@@ -1,0 +1,180 @@
+/// Plays the game by itself, for hours of the game and without a picture, and looks for anything that is not as it
+/// should be: traps, numbers out of bounds, ships that are stuck, lists and memory that grow, long steps, and saved
+/// games that go on differently. Ends with 1 if it found something. The same options give the same game.
+///
+///     blood build soak.main --release -o build/soak && build/soak --hours 10 --seeds 4
+///
+/// soak [--hours N]    of the game, for each seed; 10
+///      [--seeds N]    how many; 3
+///      [--first N]    the first one; 1
+///      [--shapes FILE]
+///      [--passes N]   2: plays every game twice and counts the faster run of every step, because whatever
+///                     differs is other load on the machine; 1
+namespace soak
+
+priv const DT: f64 = 1.0 / 60.0
+
+priv struct Options { hours: f64 = 10.0, seeds: u64 = 3, first: u64 = 1, passes: u64 = 1, shapes: str = "parity/data/shapes.bin" }
+
+priv fn read_options(args: [str]) -> Options fails { std.Malformed, std.Overflow } {
+    let o = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        if i + 1 >= args.len() { fail std.Malformed { at: i } }
+        let value = args[i + 1]
+        match args[i] {
+            "--hours" => { o.hours = std.num.parse_u64(value)?.to_f64() }
+            "--seeds" => { o.seeds = std.num.parse_u64(value)? }
+            "--first" => { o.first = std.num.parse_u64(value)? }
+            "--passes" => { o.passes = std.num.parse_u64(value)? }
+            "--shapes" => { o.shapes = value.clone() }
+            _ => fail std.Malformed { at: i }
+        }
+        i += 2
+    }
+    o
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let o = read_options(std.os.args()) catch { _ => {
+            std.sys.Stdio.eprintln("unknown option; see the top of soak/main.blood")
+            return 2
+        } }
+        let is_clean = true
+        for seed in o.first..o.first + o.seeds {
+            let clock = StepClock {}
+            for pass in 0..std.num.max(o.passes, 1) {
+                clock.start(pass + 1 >= o.passes)
+                let is_fine = play(o, seed.to_i64(), mut clock) catch { _ => {
+                    std.sys.Stdio.eprintln("cannot read ${o.shapes}")
+                    return 2
+                } }
+                is_clean = is_clean && is_fine
+            }
+        }
+        if is_clean { 0 } else { 1 }
+    }
+}
+
+/// Seconds of the game between two saves.
+priv const SAVE_TIME: f64 = 1200.0
+
+/// One game from its beginning. Whether nothing was found.
+priv fn play(o: Options, seed: i64, mut clock: StepClock) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, shapes.Malformed } {
+    let shapes_file = std.sys.Fs.read(o.shapes)?
+    let levels: [sim.Difficulty; 3] = [.Normal, .Easy, .Hard]
+    let difficulty = levels[(seed % 3).to_u64()]
+    // Some begin rich, so that their company grows large.
+    let credits: i64 = if seed % 2 == 0 { 3_000_000 } else { 25_000 }
+    std.sys.Stdio.eprintln("seed $seed: $difficulty, $credits Cr")
+    let s = session.Session.new(sim.Galaxy.new(sim.NewGame { seed, credits, difficulty }), shapes.Library.open(shapes_file)?)
+    let player = Player.new(seed)
+    let watch = Watch {}
+    let found = Findings {}
+    let helpers = Helpers {}
+    let start = std.sys.Clock.now()
+    let steps: u64 = 0
+    let save_at = SAVE_TIME
+    let report_at = 3600.0f64
+    while s.galaxy.time < o.hours * 3600.0 {
+        helpers.help(mut s)
+        let hands = player.play(mut s, mut found)
+        let memory = std.perf.heap_bytes()
+        let before = std.sys.Clock.now()
+        s.step(hands, DT)
+        clock.add(std.sys.Clock.now() - before, std.perf.heap_bytes() - memory, s, player)
+        steps += 1
+        if steps % 60 == 0 { watch.look(s, mut found) }
+        s.clear_events()
+        if s.galaxy.time >= save_at {
+            save_at += SAVE_TIME
+            if reload(s, mut found) is .Some(loaded) {
+                play_twice(loaded, shapes_file, steps.to_i64(), mut found)?
+                let next = session.Session.new(loaded, shapes.Library.open(shapes_file)?)
+                compare_sessions(s, next, mut found)
+                // Every other time the loaded one is played on.
+                if player.chance(0.5) { s = next }
+            }
+        }
+        if s.galaxy.time >= report_at {
+            let memory = (std.perf.rss_bytes() ?? 0) / 1_000_000
+            let g = s.galaxy
+            let company = "${g.ships_of(.Player).len()} ships and ${g.stations.count({ x => x.owner == .Player })} stations"
+            std.sys.Stdio.eprintln("  ${report_at / 3600.0} h: ${g.credits} Cr, $company, ${g.stats.player_deaths} deaths, ${g.stats.missions_done} missions, ${g.stats.player_kills} kills; memory $memory MB, save ${g.save().len() / 1000} kB; ${watch.most.text()}")
+            watch.most = Lengths {}
+            report_at += 3600.0
+        }
+    }
+    let seconds = (std.sys.Clock.now() - start) / 1_000_000_000
+    std.sys.Stdio.eprintln("  $steps steps in $seconds s; ${clock.text()}")
+    std.sys.Stdio.eprintln("  ${player.tally.text()}")
+    for (name, _) in player.tally.counts { if name == name.upper() { found.add(name, 0.0, "") } }
+    for line in found.lines { std.sys.Stdio.eprintln("  FOUND $line") }
+    if !found.is_empty() { std.sys.Stdio.eprintln("  FOUND in all: ${found.tally.text()}") }
+    found.is_empty()
+}
+
+/// Does what other threads do in the game. Of what they have made the world gets one thing per step.
+struct Helpers { ready: Vec<world.Answer> = [] }
+
+fn Helpers.help(mut h: Helpers, mut s: session.Session) needs { std.tasks.Tasks } {
+    let jobs: Vec<world.Job> = []
+    while s.world.next_job() is .Some(job) { jobs.push(job) }
+    if !jobs.is_empty() { h.ready.append_move(std.tasks.par_map(jobs, { job => job.run() })) }
+    if h.ready.try_remove(0) is .Some(answer) { s.world.finish(answer) }
+}
+
+/// How long the steps take.
+struct StepClock {
+    /// Nanoseconds of every step of the game so far, at best.
+    best: Vec<u32> = []
+    step: u64 = 0
+    is_last: bool = true
+    total: u64 = 0
+    /// Steps by their time: below 2, 4, 8 ... microseconds.
+    counts: Vec<u64> = Vec.filled(24, 0)
+    /// The longest, with what was going on.
+    slowest: Vec<(u64, str)> = []
+}
+
+priv const SLOWEST: u64 = 8
+
+/// Another pass through the game. Only the last one is reported.
+fn StepClock.start(mut c: StepClock, is_last: bool) {
+    c.step = 0
+    c.is_last = is_last
+}
+
+fn StepClock.add(mut c: StepClock, measured: u64, bytes: u64, s: session.Session, p: Player) {
+    if c.step == c.best.len() { c.best.push(std.u32.MAX) }
+    c.best[c.step] = std.num.min(c.best[c.step].to_u64(), measured).to_u32()
+    let nanos = c.best[c.step].to_u64()
+    c.step += 1
+    if !c.is_last { return }
+    c.total += nanos
+    let micros = nanos / 1000
+    let k: u64 = 0
+    while k + 1 < c.counts.len() && micros >> (k + 1) > 0 { k += 1 }
+    c.counts[k] += 1
+    // Another sector is loaded behind a dark screen.
+    if s.news.any({ x => x is .SectorEntered(_) }) { return }
+    if c.slowest.len() == SLOWEST && nanos <= c.slowest[SLOWEST - 1].0 { return }
+    let w = s.world
+    let scene = "${w.crafts.len()} crafts, ${w.rounds.len()} rounds, ${w.rocks.len()} rocks, ${w.lumps.len()} lumps, ${w.events.len()} events, took ${bytes / 1000} kB"
+    c.slowest.push((micros * 1000, "$scene, ${p.describe(s)}"))
+    c.slowest.sort_by { (a, b) -> std.Ordering => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } }
+    c.slowest.truncate(SLOWEST)
+}
+
+fn StepClock.text(c: StepClock) -> str {
+    if !c.is_last { return "first pass" }
+    let all: u64 = 0
+    for n in c.counts { all += n }
+    let parts: Vec<str> = []
+    for k in 0..c.counts.len() { if c.counts[k] > 0 { parts.push("${c.counts[k]} below ${1u64 << (k + 1)}") } }
+    let slow = ["    ${time / 1000} us: $what" for (time, what) in c.slowest]
+    let shares = std.text.join(parts, ", ")
+    let longest = std.text.join(slow, "\n")
+    "average ${c.total / all / 1000} us; steps by microseconds: $shares\n$longest"
+}

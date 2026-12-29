@@ -54,6 +54,9 @@ fn World.want_spare(mut w: World) {
     for _ in w.spares.len() + coming..SPARES { w.add_task(.Spare, 0.0) }
 }
 
+/// Whether somebody is making more of that memory.
+fn World.has_helper(w: World) -> bool { w.tasks.any({ t => t.what == .Spare && t.is_taken }) }
+
 fn World.add_task(mut w: World, what: Errand, left: f64) {
     w.next_task += 1
     w.tasks.push(Task { id: w.next_task, what, left })

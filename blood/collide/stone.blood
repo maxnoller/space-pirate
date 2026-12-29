@@ -100,14 +100,25 @@ priv fn Solid.cover_triangle(mut s: Solid, hull: u64, a: math.Vec3, b: math.Vec3
 /// Bodies touch in so many places at most.
 priv const MOST_CONTACTS: u64 = 4
 
+/// A point of one body inside of another.
+@derive(Copy)
+priv struct Dot {
+    /// In the world.
+    point: math.Vec3
+    depth: f32
+    /// It is one of the second body's.
+    is_other: bool
+    /// The way out in the frame of the body it is in. For rocks that takes long and comes last: until then it is the
+    /// place in the rock's own space.
+    out: math.Vec3
+}
+
 /// The contacts of two bodies of which at least one is a rock, in the world. The normals point away from `b`.
 fn Space.feel(s: Space, a: Body, b: Body) -> Vec<Contact> {
-    let found: Vec<Contact> = []
-    s.feel_one_way(a, b, mut found)
-    let own = found.len()
-    s.feel_one_way(b, a, mut found)
-    for i in own..found.len() { found[i].normal = found[i].normal.neg() }
-    if found.len() <= MOST_CONTACTS { return found }
+    let found: Vec<Dot> = []
+    s.feel_one_way(a, b, false, mut found)
+    s.feel_one_way(b, a, true, mut found)
+    if found.len() <= MOST_CONTACTS { return [s.finish_dot(a, b, dot) for dot in found] }
     // The deepest, and then those far from the ones that were chosen.
     let apart = (s.solids[a.solid].radius * a.scale).min(s.solids[b.solid].radius * b.scale) * 0.4
     let out: Vec<Contact> = []
@@ -121,13 +132,13 @@ fn Space.feel(s: Space, a: Body, b: Body) -> Vec<Contact> {
             }
         }
         let .Some(i) = next else { break }
-        out.push(found[i])
+        out.push(s.finish_dot(a, b, found[i]))
     }
     out
 }
 
-/// Where points of `a` are inside of `b`. The normals point away from `b`.
-priv fn Space.feel_one_way(s: Space, a: Body, b: Body, mut out: Vec<Contact>) {
+/// Where points of `a` are inside of `b`.
+priv fn Space.feel_one_way(s: Space, a: Body, b: Body, is_other: bool, mut found: Vec<Dot>) {
     let solid = s.solids[b.solid]
     let pose = b.pose()
     let frame = pose.local(a.pose())
@@ -136,19 +147,27 @@ priv fn Space.feel_one_way(s: Space, a: Body, b: Body, mut out: Vec<Contact>) {
     for dot in s.solids[a.solid].dots {
         let p = frame.point(dot.scale(a.scale))
         if p.distance_sq(center) > radius * radius { continue }
-        let .Some((normal, depth)) = solid.sunk(p, b.scale) else { continue }
-        out.push(Contact { normal: pose.direction(normal), point: pose.point(p), depth })
+        if solid.is_rock() {
+            let q = core.divide(p, b.scale)
+            let distance = solid.stone.sample(q)
+            if distance >= 0.0 { continue }
+            found.push(Dot { point: pose.point(p), depth: (-distance * solid.stone.cell).to_f32() * b.scale, out: q, is_other })
+        } else if solid.sunk(p) is .Some((out, depth)) {
+            found.push(Dot { point: pose.point(p), depth, out, is_other })
+        }
     }
 }
 
-/// The way out for a point inside of the solid, and how far it is, in metres.
-priv fn Solid.sunk(s: Solid, p: math.Vec3, scale: f32) -> Option<(math.Vec3, f32)> {
-    if s.is_rock() {
-        let q = core.divide(p, scale)
-        let distance = s.stone.sample(q)
-        if distance >= 0.0 { return .None }
-        return .Some((s.stone.normal(q), (-distance * s.stone.cell).to_f32() * scale))
-    }
+priv fn Space.finish_dot(s: Space, a: Body, b: Body, dot: Dot) -> Contact {
+    let host = if dot.is_other { a } else { b }
+    let solid = s.solids[host.solid]
+    let out = if solid.is_rock() { solid.stone.normal(dot.out) } else { dot.out }
+    let normal = host.pose().direction(out)
+    Contact { normal: if dot.is_other { normal.neg() } else { normal }, point: dot.point, depth: dot.depth }
+}
+
+/// The way out for a point inside of the hulls, and how far it is, in metres.
+priv fn Solid.sunk(s: Solid, p: math.Vec3) -> Option<(math.Vec3, f32)> {
     let ball = Way.new(p, math.Vec3.ZERO, 0.0)
     let best: Option<(math.Vec3, f32)> = .None
     let deepest: f32 = 0.0

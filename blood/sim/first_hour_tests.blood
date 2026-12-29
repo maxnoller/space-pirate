@@ -67,7 +67,7 @@ priv fn play_newcomer(mut g: Galaxy) {
     while g.credits < goal && g.time < 10_800.0 {
         g.advance(1.0)
         for id in [m.id for m in g.missions if m.state == .Offered && (m.kind == .Courier || m.kind == .Deliver || m.kind == .Bounty)] {
-            if count_jobs(g) < 2 { g.accept_mission(id) catch { Refused { .. } => {} } }
+            if count_jobs(g) < 2 { let _ = takes_on(mut g, id) }
         }
         let .Some(id) = next_job(g) else {
             trade_best(mut g)
@@ -114,10 +114,39 @@ priv fn visit(mut g: Galaxy, station: u64) {
 
 priv fn docked_at(g: Galaxy) -> Option<u64> { if g.player_slot() is .Some(ship) { g.ships[ship].docked } else { .None } }
 priv fn player_is_idle(g: Galaxy) -> bool { if g.player_slot() is .Some(ship) { g.ships[ship].orders.is_empty() } else { true } }
-priv fn order_player(mut g: Galaxy, move orders: Vec<Order>) { g.set_orders(g.player, orders) catch { Refused { .. } => {} } }
+
+priv fn order_player(mut g: Galaxy, move orders: Vec<Order>) {
+    let is_obeyed = obeys(mut g, orders)
+    assert is_obeyed
+}
+
+priv fn obeys(mut g: Galaxy, move orders: Vec<Order>) -> bool {
+    g.set_orders(g.player, orders) catch { Refused { .. } => { return false } }
+    true
+}
+
+priv fn takes_on(mut g: Galaxy, mission: u32) -> bool {
+    g.accept_mission(mission) catch { Refused { .. } => { return false } }
+    true
+}
+
+priv fn gives_up(mut g: Galaxy, mission: u32) -> bool {
+    g.abandon_mission(mission) catch { Refused { .. } => { return false } }
+    true
+}
 
 priv fn buys(mut g: Galaxy, ware: data.Ware, amount: i64) -> bool {
     g.buy(g.player, ware, amount) catch { Refused { .. } => { return false } }
+    true
+}
+
+priv fn sells(mut g: Galaxy, ware: data.Ware, amount: i64) -> bool {
+    g.sell(g.player, ware, amount) catch { Refused { .. } => { return false } }
+    true
+}
+
+priv fn drops(mut g: Galaxy, ware: data.Ware, amount: i64) -> bool {
+    g.jettison(g.player, ware, amount) catch { Refused { .. } => { return false } }
     true
 }
 
@@ -126,7 +155,7 @@ priv fn unload(mut g: Galaxy, ware: data.Ware) {
     let .Some(ship) = g.player_slot() else { return }
     let units = g.ships[ship].units(ware)
     if g.ships[ship].docked is .None || units == 0 { return }
-    g.sell(g.player, ware, units) catch { Refused { .. } => { g.jettison(g.player, ware, units) catch { Refused { .. } => {} } } }
+    let _ = sells(mut g, ware, units) || drops(mut g, ware, units)
 }
 
 priv fn trade_best(mut g: Galaxy) {
@@ -165,7 +194,7 @@ priv fn deliver(mut g: Galaxy, id: u32) {
         }
     }
     // It is done if the goods were what the client wanted.
-    g.abandon_mission(id) catch { Refused { .. } => {} }
+    let _ = gives_up(mut g, id)
 }
 
 priv fn hunt_down(mut g: Galaxy, prey: u32) {

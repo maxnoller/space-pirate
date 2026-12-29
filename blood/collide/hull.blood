@@ -55,7 +55,8 @@ pub fn Hull.box(size: math.Vec3, at: math.Vec3) -> Hull {
     Hull.around(points)
 }
 
-/// A ball with 162 corners.
+/// A ball with 162 corners. It has no edges: comparing them with those of another ball takes milliseconds, and its
+/// sides are so many that they are enough.
 pub fn Hull.ball(radius: f32) -> Hull {
     let points = icosahedron()
     for _ in 0..2 {
@@ -71,7 +72,9 @@ pub fn Hull.ball(radius: f32) -> Hull {
             }
         }
     }
-    Hull.around([p.scale(radius) for p in points])
+    let ball = Hull.around([p.scale(radius) for p in points])
+    ball.edges.clear()
+    ball
 }
 
 priv fn icosahedron() -> Vec<math.Vec3> {

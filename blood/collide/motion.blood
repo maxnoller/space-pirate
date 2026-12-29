@@ -18,7 +18,12 @@ priv const MOST_SPIN: f32 = 47.0
 
 /// Two bodies that may touch during a step. The first one can be pushed.
 @derive(Copy)
-priv struct Pair { a: u32, b: u32 }
+priv struct Pair {
+    a: u32
+    b: u32
+    /// Into how many parts their way has to be split.
+    steps: u64
+}
 
 priv struct Touch {
     pair: Pair
@@ -56,12 +61,13 @@ pub fn Space.step(mut s: Space, dt: f64) {
     }
     if pairs.is_empty() { return }
     let touches: Vec<Touch> = []
-    for _ in 0..steps {
+    for k in 0..steps {
         for i in 0..busy.len() {
             if busy[i] { s.move_body(i.to_u32(), time / steps.to_f32()) }
         }
         touches.clear()
-        for pair in pairs { s.touch(pair, mut touches) }
+        // Slow pairs are not looked at every time because of one that is fast.
+        for pair in pairs { if (k + 1) * pair.steps / steps > k * pair.steps / steps { s.touch(pair, mut touches) } }
         s.part(mut touches)
     }
 }
@@ -73,14 +79,14 @@ priv fn Space.move_body(mut s: Space, i: u32, time: f32) {
     s.place(i, position, rotation)
 }
 
-/// Gives the number of steps the fastest pair needs.
+/// Gives the number of steps that the fastest pair needs.
 priv fn Space.find_pairs(s: Space, time: f32, mut out: Vec<Pair>) -> u64 {
     let fastest: f32 = 0.0
     for b in s.bodies {
         if !b.gone { fastest = fastest.max(b.velocity.length_sq()) }
     }
     let longest = fastest.sqrt() * time
-    let steps: f32 = 1.0
+    let most: u64 = 1
     for i in 0..s.bodies.len() {
         let a = s.bodies[i]
         let is_firm = a.inverse_mass == 0.0
@@ -99,13 +105,14 @@ priv fn Space.find_pairs(s: Space, time: f32, mut out: Vec<Pair>) -> u64 {
                 if !b.is_waiting() && (is_firm || b.inverse_mass > 0.0 && j < i) { continue }
                 let way = a.velocity.sub(b.velocity).scale(time)
                 if s.may_meet(center, way, radius, b) {
-                    out.push(if is_firm { Pair { a: j.to_u32(), b: i.to_u32() } } else { Pair { a: i.to_u32(), b: j.to_u32() } })
-                    steps = steps.max(core.length(way) / STRIDE)
+                    let steps = (core.length(way) / STRIDE).clamp(1.0, MOST_STEPS).ceil().to_u64()
+                    out.push(if is_firm { Pair { a: j.to_u32(), b: i.to_u32(), steps } } else { Pair { a: i.to_u32(), b: j.to_u32(), steps } })
+                    most = std.num.max(most, steps)
                 }
             }
         }
     }
-    steps.min(MOST_STEPS).ceil().to_u64()
+    most
 }
 
 priv fn Body.is_still(b: Body) -> bool { b.velocity.length_sq() == 0.0 && b.spin.length_sq() == 0.0 }
@@ -159,7 +166,7 @@ priv fn Space.part(mut s: Space, mut touches: Vec<Touch>) {
     for _ in 0..ROUNDS {
         for touch in mut touches {
             let Contact { normal, point, .. } = touch.contact
-            let Pair { a, b } = touch.pair
+            let Pair { a, b, .. } = touch.pair
             let speed = s.bodies[a].velocity_at(point).sub(s.bodies[b].velocity_at(point))
             let more = (touch.part - speed.dot(normal)) / (s.bodies[a].give(point, normal) + s.bodies[b].give(point, normal))
             let push = (touch.push + more).max(0.0)
@@ -180,7 +187,7 @@ priv fn Space.part(mut s: Space, mut touches: Vec<Touch>) {
         }
     }
     for touch in touches {
-        let Pair { a, b } = touch.pair
+        let Pair { a, b, .. } = touch.pair
         s.bodies[a].spin = core.limit_length(s.bodies[a].spin, MOST_SPIN)
         s.bodies[b].spin = core.limit_length(s.bodies[b].spin, MOST_SPIN)
         let normal = touch.contact.normal
