@@ -8,6 +8,7 @@ pub struct Space {
     /// Around each body.
     priv spheres: Spheres = Spheres {}
     priv free: Vec<u32> = []
+    priv free_solids: Vec<u32> = []
     /// Room to work in.
     priv corners: Vec<math.Vec3> = []
 }
@@ -25,10 +26,12 @@ pub struct Body {
     pub position: math.Vec3
     /// Length 1.
     pub rotation: math.Quat = math.Quat.IDENTITY
+    /// Metres per unit of the solid's own space; 1 for everything but rocks.
+    pub scale: f32 = 1.0
     /// World space, m/s and rad/s. Bodies that cannot be pushed move by them, too.
     pub velocity: math.Vec3 = math.Vec3.ZERO
     pub spin: math.Vec3 = math.Vec3.ZERO
-    /// The point it turns around, in its own frame.
+    /// The point it turns around, in its own frame, in metres.
     pub center_of_mass: math.Vec3 = math.Vec3.ZERO
     /// 1 / kg. 0 for what nothing can push.
     pub inverse_mass: f32 = 0.0
@@ -47,9 +50,22 @@ pub fn Body.velocity_at(b: Body, p: math.Vec3) -> math.Vec3 {
     b.velocity.add(b.spin.cross(p.sub(b.pose().point(b.center_of_mass))))
 }
 
+/// Gives the solid's number.
 pub fn Space.add_solid(mut s: Space, move solid: Solid) -> u32 {
-    s.solids.push(solid)
-    (s.solids.len() - 1).to_u32()
+    if s.free_solids.try_pop() is .Some(old) {
+        s.solids[old] = solid
+        old
+    } else {
+        s.solids.push(solid)
+        (s.solids.len() - 1).to_u32()
+    }
+}
+
+/// Forgets a solid that no body has any more.
+pub fn Space.drop_solid(mut s: Space, solid: u32) {
+    assert !s.bodies.any({ b => b.solid == solid && !b.gone })
+    s.solids[solid] = Solid { center: math.Vec3.ZERO, radius: 0.0, center_of_mass: math.Vec3.ZERO }
+    s.free_solids.push(solid)
 }
 
 /// Gives the body's number.
@@ -90,8 +106,8 @@ pub fn Space.place(mut s: Space, body: u32, position: math.Vec3, rotation: math.
 priv fn Space.note(mut s: Space, body: u32) {
     let b = s.bodies[body]
     let solid = s.solids[b.solid]
-    let center = b.pose().point(solid.center)
-    s.spheres.set(body.to_u64(), center, solid.radius)
+    let center = b.pose().point(solid.center.scale(b.scale))
+    s.spheres.set(body.to_u64(), center, solid.radius * b.scale)
 }
 
 /// What a ray met.
@@ -118,7 +134,9 @@ pub fn Space.ray(s: Space, from: math.Vec3, to: math.Vec3, ignored: Option<u32>,
             if ignored == .Some(i.to_u32()) { continue }
             let body = s.bodies[i]
             let pose = body.pose()
-            if s.solids[body.solid].cut(pose.local_point(from), pose.local_direction(way), inside) is .Some(cut) {
+            let size = 1.0 / body.scale
+            let start = pose.local_point(from).scale(size)
+            if s.solids[body.solid].cut(start, pose.local_direction(way).scale(size), inside) is .Some(cut) {
                 if cut.share < nearest {
                     nearest = cut.share
                     let point = from.add(way.scale(cut.share))

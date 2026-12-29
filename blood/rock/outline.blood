@@ -63,7 +63,7 @@ pub fn Outline.height(o: Outline, n: math.Vec3) -> f64 {
 pub fn brightness(height: f64) -> f64 { (0.8 + height * 1.3).clamp(0.35, 1.1) }
 
 /// Direction number `i` of `n` that cover a ball evenly.
-priv fn spread(i: u64, n: u64) -> math.Vec3 {
+pub fn spread(i: u64, n: u64) -> math.Vec3 {
     let y = 1.0 - 2.0 * (i.to_f64() + 0.5) / n.to_f64()
     let a = i.to_f64() * 2.39996323
     let r = (1.0 - y * y).sqrt()

@@ -50,6 +50,22 @@ pub fn Volume.cubic(v: Volume, scale: f64) -> f64 { v.solid * v.cell * v.cell * 
 /// The radius of a ball with as much rock in it, in the rock's own space.
 pub fn Volume.radius(v: Volume) -> f64 { (v.cubic(1.0) * 0.2387).pow(1.0 / 3.0) }
 
+/// The largest distance of anything solid from `center`.
+pub fn Volume.reach(v: Volume, center: math.Vec3) -> f64 {
+    let most: f32 = 0.0
+    let i: u64 = 0
+    for z in 0..v.size.z {
+        for y in 0..v.size.y {
+            for x in 0..v.size.x {
+                if v.field[i] < 0.0 && v.field[i] > -2.0 { most = most.max(v.place(x, y, z).distance_sq(center)) }
+                i += 1
+            }
+        }
+    }
+    // The surface is within a cell of the last point inside.
+    most.sqrt().to_f64() + v.cell
+}
+
 // --- Building ---------------------------------------------------------------------------------------------
 
 /// Distances further away than this are not kept.
@@ -188,7 +204,17 @@ fn share(distance: f64) -> f64 { (0.5 - distance).clamp(0.0, 1.0) }
 /// The distance to the surface at a place in the rock, in cells.
 pub fn Volume.sample(v: Volume, p: math.Vec3) -> f64 { v.read(v.field, p) ?? 3.0 }
 
-/// The same for the skin before anything was taken away.
+/// How far a place is from the rock at least, in the rock's own space.
+pub fn Volume.free_space(v: Volume, p: math.Vec3) -> f64 {
+    // Next to steep walls the grid gives more than the distance.
+    if v.read(v.field, p) is .Some(distance) { return distance * 0.6 * v.cell }
+    core.length(p.sub(p.clamp(v.origin, v.end()))).to_f64()
+}
+
+/// Where the last point of the grid is.
+priv fn Volume.end(v: Volume) -> math.Vec3 { v.place(v.size.x - 1, v.size.y - 1, v.size.z - 1) }
+
+/// Like `sample`, for the skin before anything was taken away.
 pub fn Volume.sample_skin(v: Volume, p: math.Vec3) -> f64 { v.read(if v.skin.is_empty() { v.field } else { v.skin }, p) ?? 3.0 }
 
 /// Between the eight points around a place; nothing outside of the grid.
@@ -254,11 +280,10 @@ priv fn Volume.close_in(v: Volume, from: math.Vec3, way: math.Vec3, before: f64,
 
 /// Where a line is in the box around the grid.
 priv fn Volume.crossing(v: Volume, from: math.Vec3, way: math.Vec3) -> (f64, f64) {
-    let high = v.origin.add(v.size.sub(Spot.all(1)).to_vec3().scale(v.cell.to_f32()))
     let enter: f64 = 0.0
     let leave = std.f64.INFINITY
     let low = v.origin.sub(from)
-    let high = high.sub(from)
+    let high = v.end().sub(from)
     for (a, b, step) in [(low.x, high.x, way.x), (low.y, high.y, way.y), (low.z, high.z, way.z)] {
         if step == 0.0 {
             if a > 0.0 || b < 0.0 { return (1.0, 0.0) }

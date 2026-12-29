@@ -126,7 +126,7 @@ priv fn dug_volume() -> Volume {
     v
 }
 
-@derive(Eq, Hash)
+@derive(Copy, Eq, Hash)
 priv struct Key { x: u32, y: u32, z: u32 }
 
 /// Whether every edge has a triangle on both sides, over all chunks.
