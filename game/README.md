@@ -1,7 +1,8 @@
-# Space Pirate: flight prototype (Godot 4.6, GDScript)
+# Space Pirate (Godot 4.6, GDScript)
 
 A flyable interceptor (the "Marlin") in first person (cockpit) and third person (chase cam)
-around a station, an asteroid field and a distant planet. Newtonian flight with flight assist.
+in a living galaxy: stations to dock at, jump gates, traders, pirates and patrols flown by computer pilots.
+Newtonian flight with flight assist. `../docs/game-design.md` describes how the layers fit together.
 
 ## Run
 
@@ -32,6 +33,10 @@ godot-standard-4.6.2 --path game -- --vsync=on           # on | off | adaptive |
 | **Shift** | Boost (2.2× main thrust, set speed 400 m/s). Uses energy that regenerates 1.5 s after you stop boosting. If the tank runs dry, boost re-arms at 15 %. |
 | **X** | Full stop: kills all velocity (also works with FA off). Any translation input cancels it. |
 | **Z** | Toggle flight assist (key labelled Z, also on QWERTZ) |
+| **J** | Travel drive: 1.8 s to charge, then up to 3 km/s along the nose. Brakes by itself for stations, gates and rocks; a hit or **S** ends it. |
+| **F** | Request docking (5 km), again for automatic docking, launch when docked |
+| **P** | Autopilot to the waypoint, the station or gate ahead, or the current mission. Steering takes over again. |
+| **M / K / L** | Map / company / missions (station pages open when you dock) |
 | **V** | Toggle cockpit / chase camera (0.5 s blend) |
 | **C** (hold) | Free look (mouse / right stick) |
 | **Mouse wheel** | Chase camera zoom |
@@ -42,7 +47,7 @@ godot-standard-4.6.2 --path game -- --vsync=on           # on | off | adaptive |
 
 Gamepad: left stick = throttle + strafe, right stick = pitch/yaw, LB/RB = roll, RT = wing guns, LT = plasma cannon, Start = next target,
 D-pad up/down = thrust up/down, A = boost, B = full stop, Y = flight assist, X = camera, R3 = free look, D-pad left/right = zoom,
-Back = help. All bindings are defined in `scripts/core/game_input.gd`.
+Back = help, Share or touchpad = map. All bindings are defined in `scripts/core/game_input.gd`.
 
 **Flight assist ON** (default): thrusters hold the set forward speed and cancel any sideways drift
 and spin; strafe/vertical keys command a lateral velocity. **FA OFF**: pure inertia, nothing is
@@ -54,6 +59,9 @@ damped. Switching FA back on keeps your current forward speed (the throttle pick
 # Flight and combat tests (pure math + the real ship, cannon and drones in Jolt physics), exit code 0 = pass
 godot-standard-4.6.2 --headless --path game --fixed-fps 60 -s res://tests/run_tests.gd
 godot-standard-4.6.2 --headless --path game --fixed-fps 60 -s res://tests/test_aim_assist.gd
+godot-standard-4.6.2 --headless --path game --fixed-fps 60 -s res://tests/test_sim.gd
+# The loaded sector: pilots, docking, gates, fights, death (3 minutes; test names after -- run only those)
+godot-standard-4.6.2 --headless --path game --fixed-fps 60 -s res://tests/test_world.gd -- stations dock
 
 # Scripted autopilot run on the real display; saves 21 PNGs (environment, ship close-ups,
 # chase cam cruise/turn/boost, cockpit cruise/turn/boost, FA-off drift, full stop, combat, F1 overlay),
@@ -71,10 +79,17 @@ throttle an unfocused or covered window to a few FPS).
 
 ```
 project.godot                 Forward+, Jolt physics, physics interpolation on, zero gravity
-scenes/main.tscn              Main scene: environment, station, asteroids, ship, input, camera, dust, HUD
+scenes/main.tscn              The flight scene: environment, sector, player's ship, session, camera, HUD, screens
 scenes/ship/player_ship.tscn  RigidBody3D (ShipController) + Model (ShipModel)
 resources/ships/marlin_stats.tres   ShipStats for the Marlin (mass, thrust per axis, speeds, rates, boost)
-scripts/main.gd               Entry point: input registration, settings, warmup, capture mode
+scripts/main.gd               Wires the flight scene, drives Game.sim, settings, warmup, capture mode
+scripts/world/
+  sector_view.gd              Bodies for the nearest 40 ships, stations, gates and rocks of the player's sector; reports to the simulation
+  player_session.gd           The player's ship between simulation and scene: docking, autopilot, travel safety, jumps, death, respawn
+  world_station.gd            Station model, collision, turning parts, docking bays; stand-ins for types without a model
+  jump_gate.gd, engine_glows.gd     Gate; all NPC engines, far ships and signal lamps in two draw calls
+  travel_effect.gd, transition.gd, sector_look.gd   Speed streaks, jump cover, sky per sector
+scripts/ai/ai_pilot.gd        Computer pilot: turns ShipState.task into ShipCommand; reflexes, dogfighting, avoidance
 scripts/core/
   game_input.gd               All InputMap actions + default keyboard/mouse/gamepad bindings
   graphics_settings.gd        Low/Medium/High quality presets (F3 / --quality=) and VSync CLI flag
@@ -85,6 +100,10 @@ scripts/ship/
   flight_model.gd             Pure flight-assist math (unit tested)
   ship_controller.gd          RigidBody3D flight model: FA on/off, throttle, boost, full stop, collisions
   player_flight_input.gd      Keyboard/mouse virtual joystick/gamepad -> ShipCommand (+ scripted mode)
+  ship_hull.gd                One merged mesh with LODs, collision and markers per class, shared by all NPC ships
+  ship_factory.gd             Builds a player or NPC ship of any class in GameData.SHIP_CLASSES
+  model_parts.gd              Col_* meshes to convex shapes, glTF extras
+  ship_turrets.gd             Aims Turret_* / Barrel_* nodes
   ship_model.gd               Loads the contract glb (or GLTFDocument at runtime), else the placeholder; finds markers
   placeholder_ship_builder.gd Primitive-mesh Marlin with the same node and material names
   engine_exhaust.gd           Plume, glow, light at each Thruster_* marker, scaled by thrust; boost ignition flare
@@ -98,6 +117,7 @@ scripts/combat/
   combat_audio.gd             Weapon, impact and explosion sounds, SFX bus, limiter
   projectile_system.gd        All rounds in flight: ray sweep per physics tick, one MultiMesh, `hit` signal
   health.gd                   Add as child "Health" to make any physics body damageable
+  ship_health.gd              Health with a recharging shield
   ballistics.gd               Pure lead/intercept math (unit tested)
   target_tracker.gd           Tracks the target nearest the nose, solves the lead marker
   target_drone.gd, drone_range.gd   Patrolling practice targets that explode and respawn
@@ -112,7 +132,7 @@ scripts/environment/
   space_station.gd            Primitive station: hub, spindle, rotating ring (AnimatableBody3D), beacons
   space_dust.gd               Camera-wrapped dust streaks that show speed (invisible at rest)
   procedural_textures.gd      Runtime hull-panel and noise textures
-scripts/ui/                   HUD (hud.gd, hud_overlay.gd), F1 help (help_overlay.gd), F2 perf (perf_overlay.gd)
+scripts/ui/                   HUD (hud.gd, hud_overlay.gd gauges, hud_contacts.gd markers, hud_panels.gd status and log), F1 help (help_overlay.gd), F2 perf (perf_overlay.gd)
 scripts/debug/capture_director.gd   --capture autopilot + screenshots
 shaders/                      Sky, sky bake (galactic band, nebulae), stars, planet, atmosphere, dust, ray-marched exhaust plume, exhaust trail, RCS jets, glow sprite (+ shared noise include)
 tests/                        run_tests.gd (flight and combat tests), inspect_glb.gd (asset dump)
@@ -123,8 +143,8 @@ tests/                        run_tests.gd (flight and combat tests), inspect_gl
 See `../docs/asset-contract.md`. The game loads `assets/ships/marlin/marlin.glb` if present and
 looks up `Cockpit_Eye`, `Thruster_Main`, `Thruster_L/R` (optional), `Gun_Muzzle` and `Canopy` by
 name. Only marker *positions* are used; orientation always comes from the ship body (-Z forward).
-Missing markers are estimated from the model bounds with a warning. Collision shapes are sized
-from the model's bounding box. Transparent (glass) materials are replaced at runtime by a plain
+Missing markers are estimated from the model bounds with a warning. Collision comes from the `Col_*`
+meshes; the Marlin has none and gets a capsule and a box sized from its bounds. Transparent (glass) materials are replaced at runtime by a plain
 alpha-blended glass with the authored tint (the importer's depth pre-pass mode dithers the view
 from inside the cockpit).
 
@@ -152,9 +172,11 @@ from inside the cockpit).
 - **Quality presets (`F3` / `--quality=`):** `High` (default: MSAA 4×, 4096 4-split soft shadows, 6-level
   bicubic glow, 12 km asteroid belt), `Medium` (MSAA 2× + FXAA, 2048 shadows, 4-level linear glow, 10 km),
   `Low` (FXAA, 1024 2-split shadows, 3-level linear glow, 7.5 km).
-- **Ship collision proxy:** `ShipController` builds a lightweight `CapsuleShape3D` + `BoxShape3D` proxy
-  from the model's AABB and `ShipModel` strips any imported colliders so high-poly hull glbs never create
-  trimesh collision shapes.
+- **Many ships:** NPC ships share one merged mesh per class (5 to 8 draw calls, a corvette with live turrets
+  19 within 900 m) and have no lights, particles or `_process`. Pilots steer 30 times per second, think 3 to 10
+  times, and ships beyond 1.5 km run their flight control every 2nd or 4th tick. Ships without a body are a light.
+- **Ship collision:** a few convex shapes from the model's `Col_*` meshes, shared by all ships of the class;
+  never trimeshes. `physics/jolt_physics_3d/limits/max_linear_velocity` is raised for the travel drive.
 
 ## Combat notes
 
@@ -169,5 +191,7 @@ from inside the cockpit).
 
 ## Adding a ship
 
-Create a new `ShipStats` .tres, duplicate `scenes/ship/player_ship.tscn`, point `stats` at the
-new resource and `Model.model_path` at the new glb (same marker names).
+Add the class to `GameData.SHIP_CLASSES`, put the glb at `assets/ships/<id>/<id>.glb` and a `ShipStats` at
+`resources/ships/<id>_stats.tres`. Everything else (NPCs, player, warmup) picks it up. Without a glb, `ShipHull.STAND_INS`
+borrows another model at a different size; without stats, `ShipFactory` derives them from the role.
+Stations work the same way with `assets/stations/<type>.glb` and `WorldStation.STAND_INS`.
