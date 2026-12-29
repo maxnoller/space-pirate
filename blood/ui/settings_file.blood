@@ -11,17 +11,6 @@ namespace ui
 priv const VERSION: u64 = 1
 priv const FILE: str = "settings.toml"
 
-/// Where the game keeps its files: settings here, saved games in `saves`.
-pub fn data_folder() -> Option<str> needs { std.sys.Env } {
-    if std.sys.host_is_windows() {
-        let .Some(base) = std.sys.Env.var_non_empty("APPDATA") else { return .None }
-        return .Some(std.path.join(base, "Space Pirate"))
-    }
-    if std.sys.Env.var_non_empty("XDG_DATA_HOME") is .Some(base) && base.starts_with("/") { return .Some(std.path.join(base, "space-pirate")) }
-    let .Some(home) = std.sys.home_dir() else { return .None }
-    .Some(std.path.join(home, ".local/share/space-pirate"))
-}
-
 fn Setting.written(k: Setting, value: f64) -> str {
     let d = DEFS[k.tag()]
     match d.kind {
@@ -70,8 +59,9 @@ pub fn Settings.to_text(s: Settings, a: engine.Actions) -> str {
         let lines = ""
         for d in DEFS {
             if d.page != page { continue }
-            // While a risky change waits for its confirmation, the file keeps the old value.
+            // While a risky change waits for its confirmation, the file keeps the old value; that of the command line is not for it.
             let v = s.get(d.setting)
+            for (k, old) in s.lent { if k == d.setting { v = old } }
             for (k, old) in s.trial { if k == d.setting { v = old } }
             if v != d.usual { lines.push("${d.code} = ${d.setting.written(v)}\n") }
         }

@@ -117,6 +117,8 @@ the flight, `Settings.quality` for the renderer. Options without one are `hidden
 A change of window mode, monitor or window size asks "Keep this display setting?" and returns by itself after ten seconds; until then the file
 has the old value.
 
+`--set display/fov_chase=80` changes a setting for one run: `Settings.lend` remembers what the file has, and `to_text` writes that.
+
 Left out from the Godot version, because the engine has nothing like it: upscaler, sharpness, smoothing after the picture, sky
 reflections, adaptive vsync, output device.
 
