@@ -1,0 +1,161 @@
+/// The pack format. Everything is little endian; `engine.pack` reads it.
+///
+/// Words: magic, vertices, indices, textures, materials, parts, markers, vertex offset, index offset;
+/// then the tables, then the data blocks at the offsets the tables name.
+namespace bake
+
+pub const MAGIC: u32 = 0x314B5053
+pub const LODS: u64 = 4
+pub const NONE: u32 = 0xFFFFFFFF
+
+pub struct Texture {
+    /// The format's number in `SDL_gpu.h`.
+    pub format: u32
+    pub width: u32
+    pub height: u32
+    pub levels: u32
+    pub data: Vec<u8>
+}
+
+@derive(Copy) pub struct Material {
+    pub base: [f32; 4] = [1.0, 1.0, 1.0, 1.0]
+    pub emissive: [f32; 3] = [0.0, 0.0, 0.0]
+    pub metallic: f32 = 1.0
+    pub roughness: f32 = 1.0
+    pub clearcoat: f32 = 0.0
+    pub normal_scale: f32 = 1.0
+    /// 1 = blended, 2 = double sided.
+    pub flags: u32 = 0
+    /// base colour, occlusion/roughness/metal, normal, emissive
+    pub textures: [u32; 4] = [NONE, NONE, NONE, NONE]
+}
+
+@derive(Copy) pub struct Part {
+    pub first: [u32; 4]
+    pub count: [u32; 4]
+    /// How far the surface may be off, in metres.
+    pub error: [f32; 4]
+    pub material: u32
+    pub center: [f32; 3]
+    pub radius: f32
+    pub name: u32
+}
+
+@derive(Copy) pub struct Marker {
+    pub name: u32
+    pub position: math.Vec3
+    pub rotation: math.Quat
+}
+
+pub struct Pack {
+    /// 8 words each: position, normal, tangent (octahedral), uv, colour.
+    pub vertices: Vec<u32> = []
+    pub indices: Vec<u32> = []
+    pub textures: Vec<Texture> = []
+    pub materials: Vec<Material> = []
+    pub parts: Vec<Part> = []
+    pub markers: Vec<Marker> = []
+}
+
+/// FNV-1a, the names' form in a pack.
+pub fn name_hash(name: str) -> u32 {
+    let hash: u32 = 2166136261
+    for i in 0..name.len() {
+        hash = (hash ^ name.byte(i).to_u32()).wrapping_mul(16777619)
+    }
+    hash
+}
+
+priv fn put_f32(mut out: Vec<u8>, x: f32) { out.push_u32_le(x.to_bits()) }
+
+priv fn align(mut out: Vec<u8>) {
+    while out.len() % 16 != 0 { out.push(0) }
+}
+
+/// A unit vector as two signed 16 bit numbers. `flip` keeps a tangent's handedness in the lowest bit.
+pub fn octahedral(v: math.Vec3, flip: bool) -> u32 {
+    let sum = std.f32.abs(v.x) + std.f32.abs(v.y) + std.f32.abs(v.z)
+    let n = if sum > 0.0 { v.scale(1.0 / sum) } else { math.Vec3.new(0.0, 0.0, 1.0) }
+    let (x, y) = if n.z >= 0.0 { (n.x, n.y) } else {
+        ((1.0 - std.f32.abs(n.y)) * (if n.x >= 0.0 { 1.0 } else { -1.0 }),
+         (1.0 - std.f32.abs(n.x)) * (if n.y >= 0.0 { 1.0 } else { -1.0 }))
+    }
+    let a = (std.f32.round(x * 32767.0) + 32768.0).to_u32() & 0xFFFF
+    let b = (std.f32.round(y * 32767.0) + 32768.0).to_u32() & 0xFFFE
+    a | (b << 16) | (if flip { 0x10000u32 } else { 0u32 })
+}
+
+pub fn Pack.push_vertex(mut p: Pack, position: math.Vec3, normal: math.Vec3, tangent: math.Vec4, u: f32, v: f32, color: u32) {
+    p.vertices.push(position.x.to_bits())
+    p.vertices.push(position.y.to_bits())
+    p.vertices.push(position.z.to_bits())
+    p.vertices.push(octahedral(normal, false))
+    p.vertices.push(octahedral(tangent.truncate(), tangent.w < 0.0))
+    p.vertices.push(u.to_bits())
+    p.vertices.push(v.to_bits())
+    p.vertices.push(color)
+}
+
+pub fn Pack.position(p: Pack, vertex: u32) -> math.Vec3 {
+    let at = vertex.to_u64() * 8
+    math.Vec3.new(std.f32.from_bits(p.vertices[at]), std.f32.from_bits(p.vertices[at + 1]), std.f32.from_bits(p.vertices[at + 2]))
+}
+
+pub fn Pack.to_bytes(p: Pack) -> Vec<u8> {
+    let tables = 9 + p.textures.len() * 6 + p.materials.len() * 16 + p.parts.len() * 18 + p.markers.len() * 8
+    let vertex_at = (tables * 4 + 15) / 16 * 16
+    let index_at = (vertex_at + p.vertices.len() * 4 + 15) / 16 * 16
+    let texture_at = (index_at + p.indices.len() * 4 + 15) / 16 * 16
+    let out: Vec<u8> = []
+    out.push_u32_le(MAGIC)
+    out.push_u32_le((p.vertices.len() / 8).to_u32())
+    out.push_u32_le(p.indices.len().to_u32())
+    out.push_u32_le(p.textures.len().to_u32())
+    out.push_u32_le(p.materials.len().to_u32())
+    out.push_u32_le(p.parts.len().to_u32())
+    out.push_u32_le(p.markers.len().to_u32())
+    out.push_u32_le(vertex_at.to_u32())
+    out.push_u32_le(index_at.to_u32())
+    for t in p.textures {
+        out.push_u32_le(t.format)
+        out.push_u32_le(t.width)
+        out.push_u32_le(t.height)
+        out.push_u32_le(t.levels)
+        out.push_u32_le(texture_at.to_u32())
+        out.push_u32_le(t.data.len().to_u32())
+        texture_at = (texture_at + t.data.len() + 15) / 16 * 16
+    }
+    for m in p.materials {
+        for x in m.base { put_f32(mut out, x) }
+        for x in m.emissive { put_f32(mut out, x) }
+        put_f32(mut out, m.metallic)
+        put_f32(mut out, m.roughness)
+        put_f32(mut out, m.clearcoat)
+        put_f32(mut out, m.normal_scale)
+        out.push_u32_le(m.flags)
+        for t in m.textures { out.push_u32_le(t) }
+    }
+    for part in p.parts {
+        for x in part.first { out.push_u32_le(x) }
+        for x in part.count { out.push_u32_le(x) }
+        for x in part.error { put_f32(mut out, x) }
+        out.push_u32_le(part.material)
+        for x in part.center { put_f32(mut out, x) }
+        put_f32(mut out, part.radius)
+        out.push_u32_le(part.name)
+    }
+    for m in p.markers {
+        out.push_u32_le(m.name)
+        for x in [m.position.x, m.position.y, m.position.z, m.rotation.x, m.rotation.y, m.rotation.z, m.rotation.w] { put_f32(mut out, x) }
+    }
+    align(mut out)
+    for word in p.vertices { out.push_u32_le(word) }
+    align(mut out)
+    for word in p.indices { out.push_u32_le(word) }
+    align(mut out)
+    for t in p.textures {
+        out.push_bytes(t.data)
+        align(mut out)
+    }
+    out
+}

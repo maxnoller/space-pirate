@@ -1,0 +1,21 @@
+/// bake <assets folder> <font.ttf> <output folder>
+namespace bake
+
+priv fn run(assets: str, font: str, out: str) needs { std.sys.Fs } fails { std.json.Bad, std.Malformed, image.Error, std.sys.IoError, GlbError, text.font.Error } {
+    std.sys.Fs.make_dir_all(out)?
+    let marlin = read_glb("$assets/ships/marlin/marlin.glb", GlbOptions {})?
+    std.sys.Fs.write("$out/marlin.pack", marlin.to_bytes())?
+    let hub = read_glb("$assets/stations/trade_hub.glb", GlbOptions { merge: true })?
+    std.sys.Fs.write("$out/trade_hub.pack", hub.to_bytes())?
+    std.sys.Fs.write("$out/rocks.pack", make_rocks(8).to_bytes())?
+    std.sys.Fs.write("$out/font.sdf", make_font(std.sys.Fs.read(font)?)?)?
+}
+
+pub fn main() -> u8 fails { std.json.Bad, std.Malformed, image.Error, std.sys.IoError, GlbError, text.font.Error } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 3 { std.sys.Stdio.eprintln("bake <assets folder> <font.ttf> <output folder>"); return 2 }
+        run(args[0], args[1], args[2])?
+        0
+    }
+}

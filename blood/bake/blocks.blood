@@ -1,0 +1,152 @@
+/// Block compression: BC7 (mode 6 only: one line through colour space per block, 16 steps) and BC5.
+namespace bake
+
+priv const WEIGHTS: [u32; 16] = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64]
+
+priv struct Bits { low: u64, high: u64, at: u32 }
+
+priv fn put(mut b: Bits, value: u64, count: u32) {
+    if b.at < 64 {
+        b.low = b.low | (value << b.at)
+        if b.at + count > 64 { b.high = b.high | (value >> (64 - b.at)) }
+    } else {
+        b.high = b.high | (value << (b.at - 64))
+    }
+    b.at = b.at + count
+}
+
+/// An end point as 7 bits per channel and the shared lowest bit that fit it best.
+priv fn quantize(c: [f32; 4]) -> ([u32; 4], u32) {
+    let best: ([u32; 4], u32) = ([0, 0, 0, 0], 0)
+    let best_error: f32 = std.f32.INFINITY
+    for p in 0u32..2u32 {
+        let q: [u32; 4] = [0, 0, 0, 0]
+        let error: f32 = 0.0
+        for k in 0..4 {
+            let v = std.f32.clamp(std.f32.round((c[k] - p.to_f32()) * 0.5), 0.0, 127.0)
+            q[k] = v.to_u32()
+            let d = v * 2.0 + p.to_f32() - c[k]
+            error = error + d * d
+        }
+        if error < best_error { best_error = error; best = (q, p) }
+    }
+    best
+}
+
+/// `texels`: 16 RGBA colours, 0..255.
+pub fn bc7_block(texels: [f32], mut out: Vec<u8>) {
+    let mean: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for i in 0..16 { for k in 0..4 { mean[k] = mean[k] + texels[i * 4 + k] * 0.0625 } }
+    let cov: [f32; 16] = [0.0; 16]
+    for i in 0..16 {
+        for a in 0..4 { for b in 0..4 {
+            cov[a * 4 + b] = cov[a * 4 + b] + (texels[i * 4 + a] - mean[a]) * (texels[i * 4 + b] - mean[b])
+        } }
+    }
+    let axis: [f32; 4] = [1.0, 1.1, 0.9, 0.7]
+    for _ in 0..6 {
+        let next: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        for a in 0..4 { for b in 0..4 { next[a] = next[a] + cov[a * 4 + b] * axis[b] } }
+        let size = std.f32.sqrt(next[0] * next[0] + next[1] * next[1] + next[2] * next[2] + next[3] * next[3])
+        if size > 0.0001 { for a in 0..4 { axis[a] = next[a] / size } }
+    }
+    let size = std.f32.sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2] + axis[3] * axis[3])
+    let lo: f32 = 0.0
+    let hi: f32 = 0.0
+    for i in 0..16 {
+        let t: f32 = 0.0
+        for k in 0..4 { t = t + (texels[i * 4 + k] - mean[k]) * axis[k] / size }
+        lo = std.f32.min(lo, t)
+        hi = std.f32.max(hi, t)
+    }
+    let from: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let to: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for k in 0..4 {
+        from[k] = std.f32.clamp(mean[k] + axis[k] / size * lo, 0.0, 255.0)
+        to[k] = std.f32.clamp(mean[k] + axis[k] / size * hi, 0.0, 255.0)
+    }
+    let steps: [u32; 16] = [0; 16]
+    let ends = (quantize(from), quantize(to))
+    // Second round: the best end points for the steps chosen in the first (least squares).
+    for turn in 0..2 {
+        let a: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        let d: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        let dd: f32 = 0.0
+        for k in 0..4 {
+            a[k] = (ends.0.0[k] * 2 + ends.0.1).to_f32()
+            d[k] = (ends.1.0[k] * 2 + ends.1.1).to_f32() - a[k]
+            dd = dd + d[k] * d[k]
+        }
+        for i in 0..16 {
+            let t: f32 = 0.0
+            for k in 0..4 { t = t + (texels[i * 4 + k] - a[k]) * d[k] }
+            let w = if dd > 0.0 { std.f32.clamp(t / dd, 0.0, 1.0) * 64.0 } else { 0.0 }
+            let step = std.num.min((w * 0.234375 + 0.5).to_u32(), 15)
+            steps[i] = step
+        }
+        if turn == 0 {
+            let aa: f32 = 0.0
+            let ab: f32 = 0.0
+            let bb: f32 = 0.0
+            let ax: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+            let bx: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+            for i in 0..16 {
+                let w = WEIGHTS[steps[i].to_u64()].to_f32() / 64.0
+                aa = aa + (1.0 - w) * (1.0 - w)
+                ab = ab + (1.0 - w) * w
+                bb = bb + w * w
+                for k in 0..4 {
+                    ax[k] = ax[k] + (1.0 - w) * texels[i * 4 + k]
+                    bx[k] = bx[k] + w * texels[i * 4 + k]
+                }
+            }
+            let det = aa * bb - ab * ab
+            if det > 0.01 {
+                for k in 0..4 {
+                    from[k] = std.f32.clamp((ax[k] * bb - bx[k] * ab) / det, 0.0, 255.0)
+                    to[k] = std.f32.clamp((bx[k] * aa - ax[k] * ab) / det, 0.0, 255.0)
+                }
+                ends = (quantize(from), quantize(to))
+            }
+        }
+    }
+    // The first step is stored without its highest bit.
+    if steps[0] >= 8 {
+        ends = (ends.1, ends.0)
+        for i in 0..16 { steps[i] = 15 - steps[i] }
+    }
+    let bits = Bits { low: 0, high: 0, at: 0 }
+    put(mut bits, 64, 7)
+    for k in 0..4 {
+        put(mut bits, ends.0.0[k].to_u64(), 7)
+        put(mut bits, ends.1.0[k].to_u64(), 7)
+    }
+    put(mut bits, ends.0.1.to_u64(), 1)
+    put(mut bits, ends.1.1.to_u64(), 1)
+    put(mut bits, steps[0].to_u64(), 3)
+    for i in 1..16 { put(mut bits, steps[i].to_u64(), 4) }
+    out.push_u64_le(bits.low)
+    out.push_u64_le(bits.high)
+}
+
+/// One channel of a BC5 block.
+pub fn bc4_block(texels: [f32], channel: u64, mut out: Vec<u8>) {
+    let lo: f32 = 255.0
+    let hi: f32 = 0.0
+    for i in 0..16 {
+        lo = std.f32.min(lo, texels[i * 4 + channel])
+        hi = std.f32.max(hi, texels[i * 4 + channel])
+    }
+    let top = std.f32.round(hi).to_u32()
+    let bottom = std.f32.round(lo).to_u32()
+    let word: u64 = top.to_u64() | (bottom.to_u64() << 8)
+    if top > bottom {
+        for i in 0..16 {
+            let t = (hi - texels[i * 4 + channel]) / (top - bottom).to_f32()
+            let step = (std.f32.clamp(t, 0.0, 1.0) * 7.0 + 0.5).to_u64()
+            let code: u64 = if step == 0 { 0 } else if step >= 7 { 1 } else { step + 1 }
+            word = word | (code << (16 + i * 3))
+        }
+    }
+    out.push_u64_le(word)
+}

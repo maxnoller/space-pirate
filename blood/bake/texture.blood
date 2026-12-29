@@ -1,0 +1,79 @@
+namespace bake
+
+@derive(Copy, Eq) pub enum TextureUse { Color, Data, Normal }
+
+priv fn to_linear(c: f32) -> f32 {
+    let x = c / 255.0
+    if x <= 0.04045 { x / 12.92 } else { std.f32.pow((x + 0.055) / 1.055, 2.4) }
+}
+
+priv fn to_srgb(x: f32) -> f32 {
+    255.0 * (if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f32.pow(x, 1.0 / 2.4) - 0.055 })
+}
+
+/// Half the size, averaged in linear light; normals stay unit vectors.
+priv fn halve(from: [f32], w: u64, h: u64, use_: TextureUse) -> Vec<f32> {
+    let nw = std.num.max(w / 2, 1)
+    let nh = std.num.max(h / 2, 1)
+    let out: Vec<f32> = Vec.with_capacity(nw * nh * 4)
+    for y in 0..nh {
+        for x in 0..nw {
+            let c: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+            for (dx, dy) in [(0u64, 0u64), (1u64, 0u64), (0u64, 1u64), (1u64, 1u64)] {
+                let at = (std.num.min(y * 2 + dy, h - 1) * w + std.num.min(x * 2 + dx, w - 1)) * 4
+                for k in 0..4 { c[k] = c[k] + from[at + k] * 0.25 }
+            }
+            if use_ == .Normal {
+                let n = math.Vec3.new(c[0] - 127.5, c[1] - 127.5, c[2] - 127.5).normalize_or_zero()
+                c = [n.x * 127.5 + 127.5, n.y * 127.5 + 127.5, n.z * 127.5 + 127.5, 255.0]
+            }
+            for v in c { out.push(v) }
+        }
+    }
+    out
+}
+
+/// Compresses an image with all its mipmaps.
+pub fn compress(img: image.Image, use_: TextureUse) -> Texture {
+    let w = img.w.to_u64()
+    let h = img.h.to_u64()
+    let linear: Vec<f32> = [to_linear(i.to_f32()) for i in 0u32..256u32]
+    let level: Vec<f32> = Vec.with_capacity(w * h * 4)
+    for i in 0..(w * h) {
+        for k in 0..4 {
+            let v = img.pixels[i * 4 + k]
+            level.push(if use_ == .Color && k < 3 { linear[v.to_u64()] } else { v.to_f32() })
+        }
+    }
+    let data: Vec<u8> = Vec.with_capacity(w * h * 4 / 3)
+    let levels: u32 = 0
+    let lw = w
+    let lh = h
+    while true {
+        for by in 0..((lh + 3) / 4) {
+            for bx in 0..((lw + 3) / 4) {
+                let texels: [f32; 64] = [0.0; 64]
+                for y in 0..4 { for x in 0..4 {
+                    let at = (std.num.min(by * 4 + y, lh - 1) * lw + std.num.min(bx * 4 + x, lw - 1)) * 4
+                    for k in 0..4 {
+                        let v = level[at + k]
+                        texels[(y * 4 + x) * 4 + k] = if use_ == .Color && k < 3 { to_srgb(v) } else { v }
+                    }
+                } }
+                if use_ == .Normal {
+                    bc4_block(texels, 0, mut data)
+                    bc4_block(texels, 1, mut data)
+                } else {
+                    bc7_block(texels, mut data)
+                }
+            }
+        }
+        levels = levels + 1
+        if lw == 1 && lh == 1 { break }
+        level = halve(level, lw, lh, use_)
+        lw = std.num.max(lw / 2, 1)
+        lh = std.num.max(lh / 2, 1)
+    }
+    let format: u32 = match use_ { .Color => 57, .Data => 18, .Normal => 17 }
+    Texture { format, width: img.w, height: img.h, levels, data }
+}

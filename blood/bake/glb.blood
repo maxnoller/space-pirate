@@ -1,0 +1,228 @@
+/// Reads the part of glTF our Blender exports use: static triangle meshes with metal/rough materials.
+/// Meshes named `Col_*` are collision shapes and left out.
+namespace bake
+
+pub enum GlbError { Unsupported { what: str } }
+
+pub struct GlbOptions {
+    /// Join all meshes with the same material (stations). Otherwise every mesh keeps its own parts.
+    pub merge: bool = false
+}
+
+priv struct Accessor { at: u64, count: u64, kind: u64 }
+
+priv struct Group { material: u64, name: str, indices: Vec<u32> }
+
+priv fn u32_at(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+priv fn f32_at(b: [u8], at: u64) -> f32 { std.f32.from_bits(u32_at(b, at)) }
+
+priv fn elements(c: std.json.Cursor, key: str) -> Vec<std.json.Cursor> fails { std.json.Bad } {
+    let out: Vec<std.json.Cursor> = []
+    if c.opt_field(key)? is .Some(list) {
+        let count: u64 = 0
+        let at = list
+        while at.next_elem()? is .Some(_) { count = count + 1 }
+        for i in 0..count { out.push(list.index(i)?) }
+    }
+    out
+}
+
+/// A list of numbers, or `fallback` if it is missing.
+priv fn floats(c: std.json.Cursor, key: str, fallback: [f32]) -> Vec<f32> fails { std.json.Bad } {
+    let list = elements(c, key)?
+    if list.len() < fallback.len() { return fallback.to_vec() }
+    let out: Vec<f32> = []
+    for e in list { out.push(e.as_f64()?.to_f32()) }
+    out
+}
+
+priv fn accessor(json: std.json.Cursor, index: u64, binary: u64) -> Accessor fails { std.json.Bad } {
+    let a = json.field("accessors")?.index(index)?
+    let v = json.field("bufferViews")?.index(a.u64_or("bufferView", 0)?)?
+    Accessor {
+        at: binary + v.u64_or("byteOffset", 0)? + a.u64_or("byteOffset", 0)?,
+        count: a.field("count")?.as_u64()?, kind: a.field("componentType")?.as_u64()?,
+    }
+}
+
+priv fn local_matrix(node: std.json.Cursor) -> math.Mat4 fails { std.json.Bad } {
+    let t = floats(node, "translation", [0.0, 0.0, 0.0])?
+    let r = floats(node, "rotation", [0.0, 0.0, 0.0, 1.0])?
+    let s = floats(node, "scale", [1.0, 1.0, 1.0])?
+    math.Mat4.from_scale_rotation_translation(
+        math.Vec3.new(s[0], s[1], s[2]), math.Quat.from_xyzw(r[0], r[1], r[2], r[3]), math.Vec3.new(t[0], t[1], t[2]))
+}
+
+/// The texture an image index stands for, compressed once per use.
+priv fn texture_of(
+    mut p: Pack, mut done: Map<u64, u32>, json: std.json.Cursor, bytes: [u8], binary: u64, folder: str, slot: Option<std.json.Cursor>, use_: TextureUse,
+) -> u32 needs { std.sys.Fs } fails { std.json.Bad, image.Error, std.sys.IoError } {
+    let .Some(info) = slot else { return NONE }
+    let source = json.field("textures")?.index(info.field("index")?.as_u64()?)?.field("source")?.as_u64()?
+    if done.lookup(source) is .Some(id) { return id }
+    let img = json.field("images")?.index(source)?
+    let decoded = if img.opt_u64("bufferView")? is .Some(view_index) {
+        let v = json.field("bufferViews")?.index(view_index)?
+        let at = binary + v.u64_or("byteOffset", 0)?
+        image.decode(bytes[at..at + v.field("byteLength")?.as_u64()?], image.Caps.default())?
+    } else {
+        let file = std.sys.Fs.read(std.path.join(folder, img.field("uri")?.as_str()?))?
+        image.decode(file, image.Caps.default())?
+    }
+    let id = p.textures.len().to_u32()
+    p.textures.push(compress(decoded, use_))
+    done.insert(source, id)
+    id
+}
+
+priv fn read_materials(mut p: Pack, json: std.json.Cursor, bytes: [u8], binary: u64, folder: str) needs { std.sys.Fs } fails { std.json.Bad, image.Error, std.sys.IoError } {
+    let done: Map<u64, u32> = Map.new()
+    let empty = std.json.Cursor.new("{}")
+    for m in elements(json, "materials")? {
+        let out = Material {}
+        if m.str_or("name", "")? == "Collision" { p.materials.push(out); continue }
+        let pbr = m.opt_field("pbrMetallicRoughness")? ?? empty
+        let ext = m.opt_field("extensions")? ?? empty
+        let strength = (ext.opt_field("KHR_materials_emissive_strength")? ?? empty).f64_or("emissiveStrength", 1.0)?.to_f32()
+        let base = floats(pbr, "baseColorFactor", [1.0, 1.0, 1.0, 1.0])?
+        out.base = [base[0], base[1], base[2], base[3]]
+        let emissive = floats(m, "emissiveFactor", [0.0, 0.0, 0.0])?
+        out.emissive = [emissive[0] * strength, emissive[1] * strength, emissive[2] * strength]
+        out.metallic = pbr.f64_or("metallicFactor", 1.0)?.to_f32()
+        out.roughness = pbr.f64_or("roughnessFactor", 1.0)?.to_f32()
+        out.clearcoat = (ext.opt_field("KHR_materials_clearcoat")? ?? empty).f64_or("clearcoatFactor", 0.0)?.to_f32()
+        if m.str_or("alphaMode", "OPAQUE")? == "BLEND" { out.flags = out.flags | 1 }
+        if m.bool_or("doubleSided", false)? { out.flags = out.flags | 2 }
+        out.textures = [
+            texture_of(mut p, mut done, json, bytes, binary, folder, pbr.opt_field("baseColorTexture")?, .Color)?,
+            texture_of(mut p, mut done, json, bytes, binary, folder, pbr.opt_field("metallicRoughnessTexture")?, .Data)?,
+            texture_of(mut p, mut done, json, bytes, binary, folder, m.opt_field("normalTexture")?, .Normal)?,
+            texture_of(mut p, mut done, json, bytes, binary, folder, m.opt_field("emissiveTexture")?, .Color)?,
+        ]
+        p.materials.push(out)
+    }
+}
+
+/// Tangents for a mesh that has none, from its texture coordinates.
+priv fn make_tangents(positions: [math.Vec3], normals: [math.Vec3], uvs: [(f32, f32)], indices: [u32]) -> Vec<math.Vec4> {
+    let along: Vec<math.Vec3> = Vec.filled(positions.len(), math.Vec3.ZERO)
+    let across: Vec<math.Vec3> = Vec.filled(positions.len(), math.Vec3.ZERO)
+    for t in 0..(indices.len() / 3) {
+        let a = indices[t * 3].to_u64()
+        let b = indices[t * 3 + 1].to_u64()
+        let c = indices[t * 3 + 2].to_u64()
+        let e1 = positions[b].sub(positions[a])
+        let e2 = positions[c].sub(positions[a])
+        let (u1, v1) = (uvs[b].0 - uvs[a].0, uvs[b].1 - uvs[a].1)
+        let (u2, v2) = (uvs[c].0 - uvs[a].0, uvs[c].1 - uvs[a].1)
+        let det = u1 * v2 - u2 * v1
+        if std.f32.abs(det) < 0.0000000001 { continue }
+        let s = if det > 0.0 { 1.0f32 } else { -1.0f32 }
+        let tangent = e1.scale(v2).sub(e2.scale(v1)).scale(s)
+        let bitangent = e2.scale(u1).sub(e1.scale(u2)).scale(s)
+        for i in [a, b, c] {
+            along[i] = along[i].add(tangent)
+            across[i] = across[i].add(bitangent)
+        }
+    }
+    let out: Vec<math.Vec4> = []
+    for i in 0..positions.len() {
+        let n = normals[i]
+        let t = along[i].sub(n.scale(n.dot(along[i]))).normalize_or_zero()
+        let t = if t.length_sq() > 0.5 { t } else { n.cross(if std.f32.abs(n.y) < 0.9 { math.Vec3.Y } else { math.Vec3.X }).normalize_or_zero() }
+        out.push(t.extend(if n.cross(t).dot(across[i]) < 0.0 { -1.0 } else { 1.0 }))
+    }
+    out
+}
+
+priv fn read_primitive(mut p: Pack, json: std.json.Cursor, bytes: [u8], binary: u64, prim: std.json.Cursor, world: math.Mat4) -> Vec<u32> fails { std.json.Bad, GlbError } {
+    let attributes = prim.field("attributes")?
+    let at = accessor(json, attributes.field("POSITION")?.as_u64()?, binary)?
+    let normal_at = accessor(json, attributes.field("NORMAL")?.as_u64()?, binary)?
+    let positions: Vec<math.Vec3> = []
+    let normals: Vec<math.Vec3> = []
+    for i in 0..at.count {
+        let q = at.at + i * 12
+        positions.push(world.transform_point3(math.Vec3.new(f32_at(bytes, q), f32_at(bytes, q + 4), f32_at(bytes, q + 8))))
+        let r = normal_at.at + i * 12
+        normals.push(world.transform_vector3(math.Vec3.new(f32_at(bytes, r), f32_at(bytes, r + 4), f32_at(bytes, r + 8))).normalize_or_zero())
+    }
+    let uvs: Vec<(f32, f32)> = []
+    if attributes.opt_u64("TEXCOORD_0")? is .Some(id) {
+        let uv = accessor(json, id, binary)?
+        for i in 0..at.count { uvs.push((f32_at(bytes, uv.at + i * 8), f32_at(bytes, uv.at + i * 8 + 4))) }
+    } else {
+        for _ in 0..at.count { uvs.push((0.0, 0.0)) }
+    }
+    let index_at = accessor(json, prim.field("indices")?.as_u64()?, binary)?
+    let local: Vec<u32> = []
+    for i in 0..index_at.count {
+        local.push(match index_at.kind {
+            5123 => bytes[index_at.at + i * 2].to_u32() | (bytes[index_at.at + i * 2 + 1].to_u32() << 8),
+            5125 => u32_at(bytes, index_at.at + i * 4),
+            _ => fail .Unsupported { what: "index type" },
+        })
+    }
+    let tangents: Vec<math.Vec4> = if attributes.opt_u64("TANGENT")? is .Some(id) {
+        let t = accessor(json, id, binary)?
+        [world.transform_vector3(math.Vec3.new(f32_at(bytes, t.at + i * 16), f32_at(bytes, t.at + i * 16 + 4), f32_at(bytes, t.at + i * 16 + 8)))
+            .normalize_or_zero().extend(f32_at(bytes, t.at + i * 16 + 12)) for i in 0..at.count]
+    } else {
+        make_tangents(positions, normals, uvs, local)
+    }
+    let colors: Option<Accessor> = if attributes.opt_u64("COLOR_0")? is .Some(id) {
+        let c = accessor(json, id, binary)?
+        if c.kind == 5121 { .Some(c) } else { .None }
+    } else { .None }
+    let base = (p.vertices.len() / 8).to_u32()
+    for i in 0..at.count {
+        let color = if colors is .Some(c) { u32_at(bytes, c.at + i * 4) } else { NONE }
+        p.push_vertex(positions[i], normals[i], tangents[i], uvs[i].0, uvs[i].1, color)
+    }
+    [base + i for i in local]
+}
+
+pub fn read_glb(path: str, options: GlbOptions) -> Pack needs { std.sys.Fs } fails { std.json.Bad, std.Malformed, image.Error, std.sys.IoError, GlbError } {
+    let bytes = std.sys.Fs.read(path)?
+    let json_size = u32_at(bytes, 12).to_u64()
+    let json = std.json.Cursor.new(bytes[20..20 + json_size])
+    let binary = 20 + json_size + 8
+    let p = Pack {}
+    read_materials(mut p, json, bytes, binary, std.path.parent(path) catch { std.NotFound { .. } => "." })?
+
+    let nodes = elements(json, "nodes")?
+    let parents: Vec<u64> = Vec.filled(nodes.len(), std.u64.MAX)
+    for i in 0..nodes.len() {
+        for child in elements(nodes[i], "children")? { parents[child.as_u64()?] = i }
+    }
+    let groups: Vec<Group> = []
+    for i in 0..nodes.len() {
+        let world = local_matrix(nodes[i])?
+        let up = parents[i]
+        while up != std.u64.MAX {
+            world = local_matrix(nodes[up])?.mul(world)
+            up = parents[up]
+        }
+        let name = nodes[i].str_or("name", "")?
+        let .Some(mesh) = nodes[i].opt_u64("mesh")? else {
+            p.markers.push(Marker { name: name_hash(name), position: world.transform_point3(math.Vec3.ZERO), rotation: math.DQuat.from_mat3(math.DMat3.from_mat4(math.DMat4.from_f32(world))).to_f32() })
+            continue
+        }
+        if name.starts_with("Col_") { continue }
+        for prim in elements(json.field("meshes")?.index(mesh)?, "primitives")? {
+            let material = prim.u64_or("material", 0)?
+            let indices = read_primitive(mut p, json, bytes, binary, prim, world)?
+            let found = groups.find_index { g => g.material == material && (options.merge || g.name == name) }
+            if found is .Some(g) {
+                groups[g].indices.append_copy(indices)
+            } else {
+                groups.push(Group { material, name: if options.merge { "" } else { name.clone() }, indices: move indices })
+            }
+        }
+    }
+    for g in groups { p.push_part(g.indices, g.material.to_u32(), g.name) }
+    p
+}
