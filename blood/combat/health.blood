@@ -1,0 +1,53 @@
+namespace combat
+
+/// Seconds without a hit until the shield recharges, and from empty to full.
+priv const SHIELD_DELAY: f64 = 6.0
+priv const SHIELD_TIME: f64 = 20.0
+
+/// A hull behind a shield. The shield takes damage first and recharges; the hull heals only at a station.
+pub struct Health {
+    pub hull: f64
+    pub max_hull: f64
+    pub shield: f64 = 0.0
+    pub max_shield: f64 = 0.0
+    /// While docked, jumping, or just back in space.
+    pub invulnerable: bool = false
+    /// Seconds.
+    pub since_hit: f64 = LONG
+    /// The ship that last hit it, if it was a ship.
+    pub attacker: Option<u32> = .None
+}
+
+priv const LONG: f64 = 1000.0
+
+/// `hull` and `shield` are the shares, 0..=1, that the simulation keeps.
+pub fn Health.of(class: data.ShipClass, hull: f64, shield: f64) -> Health {
+    let info = data.CLASSES[class.tag()]
+    // Whoever is still there has something left.
+    Health { hull: (info.hull * hull).max(1.0), max_hull: info.hull, shield: info.shield * shield, max_shield: info.shield }
+}
+
+pub fn Health.is_alive(h: Health) -> bool { h.hull > 0.0 }
+pub fn Health.hull_share(h: Health) -> f64 { h.hull / h.max_hull }
+pub fn Health.shield_share(h: Health) -> f64 { if h.max_shield > 0.0 { h.shield / h.max_shield } else { 0.0 } }
+
+/// What a hit did.
+@derive(Copy, Eq, Show)
+pub enum Harm { None, Hurt, Killed }
+
+pub fn Health.damage(mut h: Health, amount: f64) -> Harm {
+    if h.invulnerable || !h.is_alive() || amount <= 0.0 { return .None }
+    h.since_hit = 0.0
+    let absorbed = h.shield.min(amount)
+    h.shield -= absorbed
+    if absorbed < amount { h.hull = (h.hull - (amount - absorbed)).max(0.0) }
+    if h.is_alive() { .Hurt } else { .Killed }
+}
+
+/// `seconds` since the last call.
+pub fn Health.recharge(mut h: Health, seconds: f64) {
+    h.since_hit += seconds
+    if h.since_hit >= SHIELD_DELAY && h.shield < h.max_shield && h.is_alive() {
+        h.shield = (h.shield + h.max_shield / SHIELD_TIME * seconds).min(h.max_shield)
+    }
+}

@@ -11,6 +11,7 @@ priv fn compare_tables() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails 
     assert factions().compare("faction", mut r, is_full) == 0
     assert stations().compare("station type", mut r, is_full) == 0
     assert classes().compare("ship class", mut r, is_full) == 0
+    assert weapons().compare("weapon", mut r, is_full) == 0
     assert r.at_end()
 }
 
@@ -96,6 +97,37 @@ priv fn classes() -> parity.Dump {
             d.i("materials", need.ware.tag().to_i64())
             d.i("materials", need.units)
         }
+    }
+    d
+}
+
+priv fn weapons() -> parity.Dump {
+    let d = parity.Dump.new()
+    for weapon in WEAPON_TYPES {
+        let info = WEAPONS[weapon.tag()]
+        d.thing()
+        d.s("name", info.name)
+        d.f("charge", if info.charge is .Some(c) { c.time } else { 0.0 })
+        d.f("least charge", if info.charge is .Some(c) { c.least } else { 0.0 })
+        d.f("rounds_per_second", info.rounds_per_second)
+        d.f("muzzle_speed", info.muzzle_speed)
+        d.f("lifetime", info.lifetime)
+        d.f("damage", info.damage)
+        d.f("spread", info.spread_deg)
+        d.f("impact", info.impact)
+        d.f("radius", if info.blast is .Some(b) { b.radius } else { 0.0 })
+        d.f("fuse", if info.blast is .Some(b) { b.fuse } else { 0.0 })
+        d.f("recoil", info.recoil)
+        d.f("heat capacity", 100.0)
+        d.f("heat_per_shot", info.heat_per_shot)
+        d.f("cooling_per_second", info.cooling_per_second)
+        d.f("cooling delay", 0.35)
+        d.f("reset", 0.3)
+        d.f("tracer_length", info.tracer_length)
+        d.f("tracer_width", info.tracer_width)
+        d.f("glow", info.glow)
+        d.f("flash", info.flash)
+        d.v("color", info.color)
     }
     d
 }

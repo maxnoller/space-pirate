@@ -1,0 +1,63 @@
+namespace combat
+
+test "aiming is that of the game" {
+    provide { std.sys.Host } {
+        let r = parity.Reader.open("combat.bin")?
+        compare_leads(mut r)
+        compare_assist(mut r)
+        compare_health(mut r)
+        assert r.at_end()
+    }
+}
+
+priv fn compare_leads(mut r: parity.Reader) needs { std.sys.Stdio } {
+    let t = parity.Tally.new("meeting times and points")
+    for i in 0..r.cases {
+        let offset = r.vec3()
+        let velocity = r.vec3()
+        let weapon = data.WEAPONS[i % 4]
+        t.f64(meeting_time(offset, velocity, weapon.muzzle_speed) ?? -1.0, r.f64())
+        let point = lead(offset, velocity, weapon)
+        t.bool(point is .Some(_), r.bool())
+        if point is .Some(p) { t.vec3(p, r.vec3()) }
+    }
+    t.check_exact()
+}
+
+priv fn compare_assist(mut r: parity.Reader) needs { std.sys.Stdio } {
+    // Turning a direction takes a sine, whose last bit depends on the C library in Godot.
+    let bent = parity.Tally.new("aim assist: directions")
+    let holds = parity.Tally.new("aim assist: whether it holds the target")
+    for i in 0..r.cases {
+        let assist = [Assist.Off, .Low, .High][i % 3]
+        let target = r.vec3()
+        let velocity = r.vec3()
+        let ahead = r.vec3()
+        let origin = r.vec3()
+        let own = r.vec3()
+        let point = lead(target.sub(origin), velocity.sub(own), data.WEAPONS[0])
+        bent.vec3(assist.direction(ahead, point), r.vec3())
+        holds.bool(assist.holds(ahead, point), r.bool())
+    }
+    bent.check_within(2.0e-7)
+    holds.check_exact()
+}
+
+priv fn compare_health(mut r: parity.Reader) needs { std.sys.Stdio } {
+    let t = parity.Tally.new("hulls and shields")
+    for class in data.SHIP_CLASSES {
+        let health = Health.of(class, r.f64(), r.f64())
+        for i in 0..100 {
+            let amount = r.f64()
+            let elapsed = r.f64()
+            health.invulnerable = i % 25 == 3
+            let harm = if elapsed < 0.1 { health.damage(amount) } else { Harm.None }
+            t.bool(harm == .Killed, r.bool())
+            t.bool(harm != .None, r.bool())
+            health.recharge(elapsed)
+            t.f64(health.hull, r.f64())
+            t.f64(health.shield, r.f64())
+        }
+    }
+    t.check_exact()
+}

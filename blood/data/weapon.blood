@@ -1,0 +1,142 @@
+namespace data
+
+@derive(Copy, Eq, Show, std.EnumTag, core.Saved)
+pub enum Weapon { WingGuns, PlasmaCannon, PulseGuns, Autocannons }
+
+/// In the order of the enum.
+pub const WEAPON_TYPES: [Weapon; 4] = [.WingGuns, .PlasmaCannon, .PulseGuns, .Autocannons]
+
+pub struct WeaponInfo {
+    pub name: str
+    /// Without it the weapon fires as long as the trigger is held; with it, when the trigger is released.
+    pub charge: Option<Charge> = .None
+
+    /// Of a charged weapon the pause between two shots.
+    pub rounds_per_second: f64
+    /// m/s, on top of the ship's velocity.
+    pub muzzle_speed: f64
+    /// Seconds a round flies.
+    pub lifetime: f64
+    pub damage: f64
+    /// Degrees a round may stray from where the gun points.
+    pub spread_deg: f64 = 0.0
+    /// N s given to what is hit.
+    pub impact: f64
+    pub blast: Option<Blast> = .None
+    /// N s given to the ship that fires, backwards.
+    pub recoil: f64 = 0.0
+
+    /// The gun stops at 100 and is ready again at 30.
+    pub heat_per_shot: f64
+    pub cooling_per_second: f64 = 35.0
+
+    pub color: math.Vec3
+    /// Metres.
+    pub tracer_length: f64
+    pub tracer_width: f64
+    /// The diameter of the glowing ball at the head of a round.
+    pub glow: f64 = 0.0
+    /// The diameter of the flash at the muzzle.
+    pub flash: f64
+}
+
+pub struct Charge {
+    /// Seconds to full strength.
+    pub time: f64
+    /// Released below this share there is no shot.
+    pub least: f64
+}
+
+pub struct Blast {
+    /// Metres; the damage fades to nothing at the edge.
+    pub radius: f64
+    /// A round that would miss goes off this close to a target.
+    pub fuse: f64
+}
+
+/// `WEAPONS[weapon.tag()]`.
+pub const WEAPONS: [WeaponInfo; 4] = [
+    WeaponInfo {
+        name: "Twin wing guns"
+        rounds_per_second: 14.0
+        muzzle_speed: 1500.0
+        lifetime: 1.2
+        damage: 7.0
+        spread_deg: 0.12
+        impact: 250.0
+        heat_per_shot: 1.8
+        color: math.Vec3 { x: 1.0, y: 0.66, z: 0.26 }
+        tracer_length: 14.0
+        tracer_width: 0.14
+        flash: 0.45
+    }
+    WeaponInfo {
+        name: "Plasma cannon"
+        charge: .Some(Charge { time: 0.9, least: 0.3 })
+        rounds_per_second: 0.55
+        muzzle_speed: 650.0
+        lifetime: 2.6
+        damage: 170.0
+        impact: 9000.0
+        blast: .Some(Blast { radius: 14.0, fuse: 7.0 })
+        recoil: 35000.0
+        heat_per_shot: 0.0
+        color: math.Vec3 { x: 0.3, y: 1.0, z: 0.72 }
+        tracer_length: 9.0
+        tracer_width: 0.9
+        glow: 5.0
+        flash: 3.2
+    }
+    WeaponInfo {
+        name: "Light pulse guns"
+        rounds_per_second: 7.0
+        muzzle_speed: 1150.0
+        lifetime: 1.1
+        damage: 6.0
+        spread_deg: 0.25
+        impact: 200.0
+        heat_per_shot: 2.6
+        cooling_per_second: 30.0
+        color: math.Vec3 { x: 1.0, y: 0.3, z: 0.16 }
+        tracer_length: 11.0
+        tracer_width: 0.16
+        flash: 0.45
+    }
+    WeaponInfo {
+        name: "Escort autocannons"
+        rounds_per_second: 5.0
+        muzzle_speed: 1250.0
+        lifetime: 1.2
+        damage: 15.0
+        spread_deg: 0.2
+        impact: 600.0
+        heat_per_shot: 2.6
+        cooling_per_second: 30.0
+        color: math.Vec3 { x: 0.45, y: 0.75, z: 1.0 }
+        tracer_length: 14.0
+        tracer_width: 0.22
+        flash: 0.7
+    }
+]
+
+/// How far a round flies from a ship that stands still.
+pub fn WeaponInfo.reach(w: WeaponInfo) -> f64 { w.muzzle_speed * w.lifetime }
+
+/// The guns of a ship that a computer pilot flies; only warships have any.
+pub fn ShipClass.pilot_gun(class: ShipClass) -> Option<Weapon> {
+    match CLASSES[class.tag()].role {
+        .Fighter => .Some(.PulseGuns)
+        .Escort => .Some(.Autocannons)
+        .Freighter | .Miner => .None
+    }
+}
+
+/// The guns of the player's ship.
+pub fn ShipClass.player_gun(class: ShipClass) -> Weapon {
+    if CLASSES[class.tag()].role == .Escort { .Autocannons } else { .WingGuns }
+}
+
+/// The second weapon of the player's ship.
+pub fn ShipClass.player_cannon(class: ShipClass) -> Option<Weapon> {
+    if class.is_warship() { .Some(.PlasmaCannon) } else { .None }
+}

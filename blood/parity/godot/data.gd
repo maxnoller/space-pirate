@@ -57,6 +57,18 @@ func _initialize() -> void:
 			row.put_64(materials[ware])
 		_end_row()
 	_table()
+	for weapon: WeaponStats in [ShipFactory.WING_GUNS, ShipFactory.PLASMA, ShipFactory.LIGHT_GUNS, ShipFactory.ESCORT_GUNS]:
+		_text(weapon.display_name)
+		for value: float in [weapon.charge_time, weapon.min_charge if weapon.is_charged() else 0.0, weapon.rounds_per_second,
+				weapon.muzzle_speed, weapon.lifetime, weapon.damage, weapon.spread_deg, weapon.impact_impulse, weapon.splash_radius,
+				weapon.proximity_fuse, weapon.recoil_impulse, weapon.heat_capacity, weapon.heat_per_shot,
+				weapon.cooling_per_second, weapon.cooling_delay, weapon.overheat_reset_fraction, weapon.tracer_length,
+				weapon.tracer_width, weapon.bolt_glow_size, weapon.flash_size]:
+			row.put_double(value)
+		for value: float in [weapon.tracer_color.r, weapon.tracer_color.g, weapon.tracer_color.b]:
+			row.put_float(value)
+		_end_row()
+	_table()
 	close()
 
 
