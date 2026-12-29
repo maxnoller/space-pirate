@@ -47,6 +47,10 @@ test "what cannot be loaded says why" {
     assert problem_with("{\"galaxy\": 1}") == "This is not a saved game"
     assert problem_with("{\"version\": 2, \"galaxy\": \"in some other way\"}") == "This game was saved by a newer version"
     assert problem_with("{\"version\": 1, \"galaxy\": {\"seed\": \"x\"}}") == "This saved game is damaged"
+    for part in [12u64, 13, 200, text.len() / 2, text.len() - 1] {
+        assert problem_with(text[0..part].clone()) == "This saved game is incomplete: the end of the file is missing"
+    }
+    assert problem_with("${text[0..text.len() / 2]}}}") == "This saved game is damaged"
 }
 
 priv fn problem_with(text: str) -> str {

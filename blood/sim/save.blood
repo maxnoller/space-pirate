@@ -19,7 +19,7 @@ pub struct Unreadable { pub why: str }
 pub fn Galaxy.save(g: Galaxy) -> Vec<u8> { core.save(Save { version: SAVE_VERSION, galaxy: g.clone() }) }
 
 pub fn load_game(bytes: [u8]) -> Galaxy fails { Unreadable } {
-    let header = core.load<Header>(bytes) catch { std.json.Bad { .. } => { fail Unreadable { why: "This is not a saved game" } } }
+    let header = core.load<Header>(bytes) catch { std.json.Bad { .. } => { fail Unreadable { why: problem_of(bytes) } } }
     if header.version > SAVE_VERSION { fail Unreadable { why: "This game was saved by a newer version" } }
     if header.version < 1 { fail Unreadable { why: "This is not a saved game" } }
     let save = core.load<Save>(bytes) catch { std.json.Bad { .. } => { fail Unreadable { why: "This saved game is damaged" } } }
@@ -32,4 +32,13 @@ pub fn load_game(bytes: [u8]) -> Galaxy fails { Unreadable } {
         g.ships[slot].in_world = false
     }
     g
+}
+
+/// Why nothing at all can be read. A copy that was broken off has the right beginning, but not the end.
+priv fn problem_of(bytes: [u8]) -> str {
+    if !bytes.starts_with(std.bytes.of_str("{\"version\":")) { return "This is not a saved game" }
+    let last = bytes.len()
+    while last > 0 && bytes[last - 1] <= 32 { last -= 1 }
+    if bytes[0..last].ends_with(std.bytes.of_str("}}")) { return "This saved game is damaged" }
+    "This saved game is incomplete: the end of the file is missing"
 }
