@@ -1,0 +1,64 @@
+/// The sentences that read better here than in the Godot game, as they were there: for the comparison with it.
+namespace sim
+
+priv const BETTER: [(str, str); 14] = [
+    ("1 unit of ", "1 "),
+    ("Deliver 1 unit.", "Deliver 1 units."),
+    ("Haulers refuse docking", "Haulers refuses docking"),
+    ("Haulers do not", "Haulers does not"),
+    ("Haulers now treat ", "Haulers now treats "),
+    ("Haulers no longer treat ", "Haulers no longer treats "),
+    ("Haulers count you among their", "Haulers counts you among its"),
+    ("Haulers have taken", "Haulers has taken"),
+    ("Haulers are building", "Haulers is building"),
+    ("is building an A", "is building a A"),
+    (" flies the Stray Jackal ", " flies the Jackal Stray Jackal "),
+    (" flies the Jackal ", " flies the Jackal Jackal "),
+    (" flies the Reaver ", " flies the Reaver Reaver "),
+    (" flies the Kestrel ", " flies the Kestrel Kestrel "),
+]
+
+priv fn as_in_godot(text: str) -> str {
+    let out = ungrouped(text)
+    for (now, before) in BETTER {
+        if now == " flies the Jackal " && out.contains("Stray Jackal") { continue }
+        out = out.replace(now, before)
+    }
+    if out.contains(": there is a shortage of ") { "${out.replace(": there is a shortage of ", ": ")} is scarce" } else { out }
+}
+
+/// "1,250 Cr" as "1250 Cr".
+priv fn ungrouped(text: str) -> str {
+    let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+    let parts = text.split(",")
+    let out = parts[0].clone()
+    for part in parts[1..] {
+        let is_inside = digits.any({ d => out.ends_with(d) }) && digits.any({ d => part.starts_with(d) })
+        out = if is_inside { "$out$part" } else { "$out,$part" }
+    }
+    out
+}
+
+priv fn order_in_godot(g: Galaxy, order: Order) -> str {
+    match order {
+        .Move { sector, .. } => "Fly to in ${g.sectors[sector].name}"
+        .Dock { station } => "Dock to ${g.stations[station].name}"
+        .Trade { ware, to, .. } => "Trade run: ${ware.name()}${at_station(g, " to", to)}"
+        .Supply { station, .. } => "Supply station to ${g.stations[station].name}"
+        .Mine { sector, ware, station, .. } => {
+            let what = if ware is .Some(w) { ": ${w.name()}" } else { "" }
+            "Mine$what${at_station(g, " to", station)} in ${g.sectors[sector].name}"
+        }
+        .Escort { ship, .. } => if slot_of(g, ship) is .Some(_) { g.order_text(order) } else { "Escort" }
+        .Attack { ship } => if g.slot(ship) is .Some(_) { g.order_text(order) } else { "Attack" }
+        .WaitFor { ship, .. } => if g.slot(ship) is .Some(i) { "Wait for escort ${g.ships[i].name}" } else { "Wait for escort" }
+        _ => g.order_text(order)
+    }
+}
+
+/// It did not count what a station is made of.
+priv fn company_value_in_godot(g: Galaxy) -> i64 {
+    let value = g.company_value()
+    for s in g.stations { if s.owner == .Player { value -= s.material_value() } }
+    value
+}

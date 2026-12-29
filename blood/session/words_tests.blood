@@ -1,0 +1,114 @@
+/// Every line that the session has for the HUD, once.
+namespace session
+
+/// The lines since the last time.
+priv fn said(mut s: Session) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in s.news { if n is .Notice(text) { out.push(text.clone()) } }
+    s.news = []
+    for text in out { assert core.fault_in(text) == "" }
+    out
+}
+
+test "docking in words" {
+    provide { std.sys.Host } {
+        let s = open(1500.0, 0.0, 2500.0)?
+        s.press_dock()
+        assert said(mut s) == ["DOCKING GRANTED: PORT ${s.world.stations[0].ports[port_of(s)].sign}"]
+        s.press_dock()
+        assert said(mut s) == ["AUTOPILOT: HUB", "AUTO DOCK"]
+        s.press_dock()
+        assert said(mut s) == ["DOCKING CANCELLED"]
+        s.press_dock()
+        s.press_dock()
+        let _ = said(mut s)
+        assert run_until(mut s, 120.0, { now => now.player.docking is .Docked { .. } }) is .Some(_)
+        assert said(mut s).is_empty()
+        s.undock()
+        run_for(mut s, 12.0)
+        assert said(mut s) == ["LAUNCHED"]
+        s.press_dock()
+        s.world.place(own(s), core.vec3(0.0, 9000.0, 9500.0), math.Quat.IDENTITY, math.Vec3.ZERO)
+        let _ = said(mut s)
+        idle(mut s)
+        assert said(mut s) == ["DOCKING CANCELLED: OUT OF RANGE"]
+        // The number is for the game, which knows the player's units.
+        s.press_dock()
+        assert s.news.any({ n => if n is .NoStation { within } { within == 5000.0 } else { false } })
+        s.news = []
+
+        // Everybody else has come first. Guests that are not there would lose their port.
+        s.world.place(own(s), core.vec3(-3000.0, 1500.0, -2500.0), math.Quat.IDENTITY, math.Vec3.ZERO)
+        let guests = [add_ship(mut s, .Skiff, at(-3000.0 + i.to_f64() * 60.0, 2500.0, -2500.0), .FreeHaulers, .Hold) for i in 0..s.world.stations[GREENS].ports.len()]
+        run_for(mut s, 0.5)
+        for i in 0..guests.len() { s.world.stations[GREENS].ports[i].guest = .Some(guests[i]) }
+        s.press_dock()
+        assert said(mut s) == ["ALL PORTS TAKEN"]
+        s.galaxy.change_reputation(.FreeHaulers, -1.0)
+        s.player.docking = .None
+        s.press_dock()
+        assert said(mut s) == ["DOCKING DENIED: FREE HAULERS ARE HOSTILE"]
+    }
+}
+
+priv fn port_of(s: Session) -> u64 { if s.player.docking is .Granted { port, .. } { port } else { 0 } }
+
+test "the autopilot and the travel drive in words" {
+    provide { std.sys.Host } {
+        let s = open(1500.0, 0.0, 2500.0)?
+        s.world.place(own(s), core.vec3(0.0, 9000.0, 0.0), core.look_rotation(math.Vec3.Y, math.Vec3.X), math.Vec3.ZERO)
+        s.toggle_autopilot()
+        assert said(mut s) == ["NO DESTINATION: POINT AT A STATION OR GATE"]
+        for (label, text) in [("Waypoint", "AUTOPILOT: WAYPOINT"), ("", "AUTOPILOT ON")] {
+            s.set_destination(.Some(Destination { place: at(0.0, 12_000.0, 0.0), label: label.clone() }))
+            s.toggle_autopilot()
+            assert said(mut s) == [text.clone()]
+            s.toggle_autopilot()
+            assert said(mut s) == ["AUTOPILOT OFF"]
+        }
+        s.toggle_autopilot()
+        s.step(.Some(Hands { command: flight.Command { translation: math.Vec3.Z } }), DT)
+        assert said(mut s) == ["AUTOPILOT ON", "MANUAL CONTROL"]
+        s.galaxy.set_orders(s.player.ship, [.Dock { station: WORKS }])?
+        idle(mut s)
+        assert said(mut s) == ["AUTOPILOT ON"]
+        s.toggle_autopilot()
+        s.set_destination(.Some(Destination { place: at(0.0, 9400.0, 0.0), label: "Waypoint" }))
+        s.toggle_autopilot()
+        assert run_until(mut s, 60.0, { now => says(now, "ARRIVED") }) is .Some(_)
+        assert said(mut s) == ["AUTOPILOT OFF", "AUTOPILOT: WAYPOINT", "ARRIVED"]
+        assert core.distance(s.player.position, core.vec3(0.0, 9400.0, 0.0)) < 200.0
+        s.galaxy.set_orders(s.player.ship, [.Move { sector: 0, position: core.vec3(0.0, 9900.0, 0.0) }])?
+        idle(mut s)
+        s.galaxy.set_orders(s.player.ship, [])?
+        idle(mut s)
+        assert said(mut s) == ["AUTOPILOT ON", "AUTOPILOT OFF"]
+
+        // In front of a station, and into it.
+        s.world.place(own(s), core.vec3(0.0, 0.0, 1300.0), math.Quat.IDENTITY, math.Vec3.ZERO)
+        let _ = said(mut s)
+        s.toggle_travel()
+        assert said(mut s) == ["TRAVEL DRIVE BLOCKED: HUB"]
+        assert obstacle_name(s, .Gate(1)) == "jump gate" && obstacle_name(s, .Something) == "obstacle ahead"
+        s.world.place(own(s), core.vec3(0.0, 0.0, 9000.0), math.Quat.IDENTITY, math.Vec3.ZERO)
+        s.toggle_travel()
+        assert run_until(mut s, 60.0, { now => says(now, "TRAVEL DRIVE OFF") }) is .Some(_)
+        assert said(mut s) == ["TRAVEL DRIVE OFF: HUB"]
+    }
+}
+
+test "ore and losses in words" {
+    provide { std.sys.Host } {
+        let s = open(1500.0, 0.0, 2500.0)?
+        stow_ore(mut s, s.player.ship, .Silicates, 1)
+        stow_ore(mut s, s.player.ship, .Ore, 3)
+        stow_ore(mut s, s.player.ship, .Ore, 100_000)
+        stow_ore(mut s, s.player.ship, .Ore, 1)
+        let texts = said(mut s)
+        assert texts[0] == "Picked up 1 unit of Silicates" && texts[1] == "Picked up 3 Ore"
+        assert texts[2].starts_with("Picked up ") && texts[3] == "Cargo hold full, Ore lost"
+        let pirate = add_ship(mut s, .Jackal, at(5000.0, 0.0, 5000.0), .RedWake, .Hold)
+        assert name_of(s, .Some(pirate)) == "Jackal $pirate (Red Wake)"
+        assert name_of(s, .None) == "" && name_of(s, .Some(999_999)) == ""
+    }
+}

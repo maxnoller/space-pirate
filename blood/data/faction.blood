@@ -27,6 +27,9 @@ pub fn Faction.name(f: Faction) -> str {
     }
 }
 
+/// Begins a sentence about it: "Red Wake refuses", "Free Haulers refuse".
+pub fn Faction.does(f: Faction, one: str, many: str) -> str { "${f.name()} ${if f == .FreeHaulers { many } else { one }}" }
+
 /// A line or two for the encyclopedia.
 pub fn Faction.text(f: Faction) -> str {
     match f {

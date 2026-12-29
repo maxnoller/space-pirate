@@ -38,7 +38,7 @@ priv fn dump_answers(g: Galaxy) -> parity.Dump {
         d.i("repair_cost", ship.repair_cost())
         d.n("nearest_station", g.nearest_station(slot))
         d.i("orders", ship.orders.len().to_i64())
-        for order in ship.orders { d.s("order_text", g.order_text(order)) }
+        for order in ship.orders { d.s("order_text", order_in_godot(g, order)) }
     }
     for i in 0..g.stations.len() { dump_market(mut d, g, i) }
     for kind in data.STATION_TYPES {
@@ -51,7 +51,7 @@ priv fn dump_answers(g: Galaxy) -> parity.Dump {
             d.i("cost.ware", need.ware.tag().to_i64())
             d.i("cost.units", need.units)
         }
-        d.s("site", site_problem(g, kind, Place { sector: g.ships[player].sector, position: math.Vec3 { x: 0.0, y: 9000.0, z: 0.0 } }))
+        d.s("site", as_in_godot(site_problem(g, kind, Place { sector: g.ships[player].sector, position: math.Vec3 { x: 0.0, y: 9000.0, z: 0.0 } })))
     }
     dump_ways(mut d, g, Place { sector: g.ships[player].sector, position: g.ships[player].position })
     d
@@ -59,7 +59,7 @@ priv fn dump_answers(g: Galaxy) -> parity.Dump {
 
 priv fn dump_accounts(mut d: parity.Dump, g: Galaxy) {
     d.thing()
-    d.i("company_value", g.company_value())
+    d.i("company_value", company_value_in_godot(g))
     for seconds in [600.0f64, 3600.0, 86400.0] {
         let totals = g.ledger_totals(seconds)
         d.i("income", totals.income)
@@ -105,7 +105,7 @@ priv fn dump_runs(mut d: parity.Dump, runs: Vec<Run>) {
 
 priv fn dump_market(mut d: parity.Dump, g: Galaxy, i: u64) {
     d.thing()
-    d.s("dock", dock_problem(g, i))
+    d.s("dock", as_in_godot(dock_problem(g, i)))
     let offers = g.ships_for_sale(i)
     d.i("offers", offers.len().to_i64())
     for offer in offers {
@@ -132,7 +132,7 @@ priv fn dump_ways(mut d: parity.Dump, g: Galaxy, from: Place) {
         let edge = (g.sectors[to].radius * 0.9).to_f32()
         for position in [math.Vec3.ZERO, math.Vec3 { x: 9000.0, y: 0.0, z: 0.0 }, math.Vec3 { x: 0.0, y: 4000.0, z: -12000.0 },
             math.Vec3 { x: 0.0, y: 0.0, z: edge }] {
-            d.s("site", site_problem(g, .Refinery, Place { sector: to, position }))
+            d.s("site", as_in_godot(site_problem(g, .Refinery, Place { sector: to, position })))
         }
     }
 }

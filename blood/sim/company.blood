@@ -106,8 +106,19 @@ pub fn Galaxy.ledger_series(g: Galaxy, count: u64) -> Vec<i64> {
 pub fn Galaxy.company_value(g: Galaxy) -> i64 {
     let total = g.credits
     for slot in g.fleet { if g.ships[slot].owner == .Player { total += g.ships[slot].resale_value() } }
-    for station in g.stations { if station.owner == .Player { total += station.credits + station_cost(station.kind).fee } }
+    for station in g.stations { if station.owner == .Player { total += station.credits + station_cost(station.kind).fee + station.material_value() } }
     total
+}
+
+/// What the material is worth that a station is made of, or as much of it as its site has got.
+fn Station.material_value(s: Station) -> i64 {
+    let sum: i64 = 0
+    if s.phase == .Gathering {
+        for shelf in s.shelves { sum += shelf.units() * shelf.ware.average() }
+    } else {
+        for need in station_cost(s.kind).materials { sum += need.units * need.ware.average() }
+    }
+    sum
 }
 
 /// Books a trade that has just been made.
@@ -129,8 +140,8 @@ priv fn record_trade(mut g: Galaxy, ship: u64, station: u64, side: Side, ware: d
         g.ships[ship].trips += 1
         if !is_player(g, ship) {
             g.ships[ship].skill = (g.ships[ship].skill + 0.01).min(5.0)
-            let what = "$amount ${ware.name()} at ${g.stations[station].name}"
-            tell(mut g, .Trade, "${g.ships[ship].name} sold $what for $value Cr")
+            let what = "${ware.units(amount)} at ${g.stations[station].name}"
+            tell(mut g, .Trade, "${g.ships[ship].name} sold $what for ${money(value)}")
         }
     }
     let partner = g.stations[station].owner
@@ -217,7 +228,7 @@ pub fn Galaxy.buy_ship(mut g: Galaxy, station: u64, class: data.ShipClass) -> u3
     let offers = g.ships_for_sale(station)
     let .Some(i) = offers.find_index({ offer => offer.class == class }) else { fail Refused { why: "Not sold here" } }
     let owner = g.stations[station].owner
-    if g.is_hostile(.Player, owner) { fail Refused { why: "${owner.name()} does not deal with you" } }
+    if g.is_hostile(.Player, owner) { fail Refused { why: "${owner.does("does", "do")} not deal with you" } }
     if offers[i].problem is .Some(why) { fail Refused { why: why.clone() } }
     let price = offers[i].price
     if price > g.credits { fail Refused { why: "Not enough credits" } }
@@ -297,12 +308,13 @@ pub fn Galaxy.rename_ship(mut g: Galaxy, id: u32, name: str) fails { Refused } {
 /// Gives the player a name, for lists and saved games.
 pub fn Galaxy.rename_player(mut g: Galaxy, name: str) { g.name = shortened(name) }
 
-/// Without spaces around it, 40 letters at most.
+/// Without spaces around it and line ends in it, 40 letters at most.
 priv fn shortened(name: str) -> str {
     let short = ""
     let left: i64 = 40
     for c in name.trim().chars() {
         if left == 0 { break }
+        if c < ' ' { continue }
         left -= 1
         std.text.push_char(mut short, c)
     }
@@ -369,7 +381,7 @@ priv fn customs(mut g: Galaxy, ship: u64, station: u64) {
     for load in g.ships[ship].cargo.clone() {
         if load.ware.is_legal() || g.rng.randf() > zeal { continue }
         let fine = std.num.min(load.units * load.ware.average() / 2, std.num.max(g.credits, 0))
-        tell(mut g, .Info, "Customs seized ${load.units} ${load.ware.name()} aboard ${g.ships[ship].name}")
+        tell(mut g, .Info, "Customs seized ${load.ware.units(load.units)} aboard ${g.ships[ship].name}")
         unstow(mut g.ships[ship], load.ware, load.units)
         book(mut g, -fine, "Fine for smuggling", .Fines, .Some(.Ship(g.ships[ship].id)))
         g.change_reputation(host, -0.05)
@@ -392,7 +404,7 @@ priv fn insure(mut g: Galaxy, lost: Ship) {
     if is_insured {
         g.ships[ship].name = lost.name.clone()
         book(mut g, -deductible, "Insurance deductible for ${lost.name}", .Ships, .Some(.Ship(id)))
-        tell(mut g, .Company, "The insurance replaced ${lost.name} for $deductible Cr. You are at $name")
+        tell(mut g, .Company, "The insurance replaced ${lost.name} for ${money(deductible)}. You are at $name")
     } else {
         book(mut g, std.num.max(RELIEF - g.credits, 0), "Pilots' relief fund", .Other, .None)
         tell(mut g, .Company, "The insurance could only offer a Skiff. You are at $name")
@@ -451,7 +463,7 @@ pub fn Galaxy.check_site(g: Galaxy, kind: data.StationType, place: Place) fails 
     if data.STATIONS[kind.tag()].licence is .None { fail Refused { why: "No licence is sold for this type of station" } }
     if place.sector >= g.sectors.len() || !g.sectors[place.sector].known { fail Refused { why: "Unknown sector" } }
     let sector = g.sectors[place.sector]
-    if g.is_hostile(.Player, sector.owner) { fail Refused { why: "${sector.owner.name()} does not let you build here" } }
+    if g.is_hostile(.Player, sector.owner) { fail Refused { why: "${sector.owner.does("does", "do")} not let you build here" } }
     if core.length(place.position).to_f64() > sector.radius * 0.85 {
         fail Refused { why: "Too far from the centre of the sector" }
     }

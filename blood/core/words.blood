@@ -1,0 +1,42 @@
+/// Numbers and names in sentences.
+namespace core
+
+/// 1234567 as "1,234,567".
+pub fn grouped(n: i64) -> str {
+    let digits = "${n.unsigned_abs()}"
+    let out = if n < 0 { "-" } else { "" }
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+/// "a Refinery", "an Arsenal".
+pub fn with_article(name: str) -> str {
+    let is_vowel = ["A", "E", "I", "O", "U"].any({ letter => name.upper().starts_with(letter) })
+    if is_vowel { "an $name" } else { "a $name" }
+}
+
+/// Words that need another one after them, and no second one of their kind.
+priv const JOINTS: [str; 12] = ["to", "in", "at", "for", "of", "from", "by", "with", "and", "the", "a", "an"]
+
+/// What looks wrong in a sentence that was put together from parts, or nothing. For tests and `soak`: it knows no
+/// grammar, but a missing name, a word that is there twice, and "1 units".
+pub fn fault_in(text: str) -> str {
+    if text.trim() == "" { return "empty" }
+    if text != text.trim() || text.contains("  ") || text.contains("\n") { return "a space too many" }
+    let before = ""
+    for word in text.split(" ") {
+        if is_among(word, [",", ".", ":", ")", "()", "("]) { return "nothing before \"$word\"" }
+        if word == before && word.len() > 1 { return "\"$word\" twice" }
+        if is_among(word, JOINTS) && is_among(before, JOINTS) && !is_among(word, ["the", "a", "an"]) { return "\"$before $word\"" }
+        if before == "1" && is_among(word.replace(".", "").replace(",", ""), ["units", "jumps", "minutes", "hours", "missions"]) { return "\"1 $word\"" }
+        if before == "a" && with_article(word).starts_with("an ") || before == "an" && with_article(word).starts_with("a ") { return "\"$before $word\"" }
+        before = word.clone()
+    }
+    if is_among(before, JOINTS) || before.ends_with(":") || before.ends_with(",") { return "nothing after \"$before\"" }
+    ""
+}
+
+priv fn is_among(word: str, list: [str]) -> bool { list.any({ other => other == word }) }

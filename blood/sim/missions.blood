@@ -107,7 +107,7 @@ priv fn complete(mut g: Galaxy, i: u64) {
     g.stats.missions_done += 1
     book(mut g, reward, "Mission: $title", .Missions, .None)
     if g.missions[i].client is .Some(client) { g.change_reputation(client, g.missions[i].standing) }
-    tell(mut g, .Mission, "Mission complete: $title (+$reward Cr)")
+    tell(mut g, .Mission, "Mission complete: $title (+${money(reward)})")
     if g.missions[i].kind is .Story(step) && story(step).next is .Some(next) { begin_step(mut g, next) }
     end_mission(mut g, i, .Done)
 }
@@ -265,7 +265,7 @@ priv fn offer_delivery(mut g: Galaxy, here: u64, hold: f64) {
     if amount <= 0 { return }
     let jumps = hops(g, here, s.sector)
     let bonus = ((amount * ware.average()).to_f64() * 0.2).min(40_000.0)
-    let need = "${s.name} is running out of ${ware.name()}. Deliver $amount units."
+    let need = "${s.name} is running out of ${ware.name()}. Deliver ${if amount == 1 { "1 unit" } else { "${core.grouped(amount)} units" }}."
     let text = "$need The station also pays the market price."
     let title = "${ware.name()} for ${s.name}"
     let i = post(mut g, .Deliver, title, text, round_reward(2500.0 + 1000.0 * jumps.to_f64() + bonus))
@@ -309,15 +309,22 @@ priv fn offer_bounty(mut g: Galaxy, here: u64) {
     let .Some(slot) = prey else { return }
     let .Some(station) = issuer else { return }
     let ship = g.ships[slot]
-    let title = "Wanted: ${ship.pilot}"
-    let what = "${ship.pilot} flies the ${ship.class.name()} ${ship.name} for the Red Wake"
-    let text = "$what and was last seen in ${g.sectors[ship.sector].name}. Destroy the ship."
+    let name = named(ship)
+    let title = "Wanted: ${if ship.pilot == "" { name } else { ship.pilot }}"
+    let who = if ship.pilot == "" { "The $name flies" } else { "${ship.pilot} flies the $name" }
+    let text = "$who for the Red Wake and was last seen in ${g.sectors[ship.sector].name}. Destroy the ship."
     let i = post(mut g, .Bounty, title, text, round_reward(4000.0 + data.CLASSES[ship.class.tag()].price.to_f64() * 0.05))
     g.missions[i].ship = .Some(g.ships[slot].id)
     g.missions[i].sector = .Some(g.ships[slot].sector)
     g.missions[i].client = .Some(g.stations[station].owner)
     g.missions[i].time_limit = 2700.0
     g.missions[i].standing = 0.04
+}
+
+/// A ship's class and name. Most names begin with the class.
+priv fn named(ship: Ship) -> str {
+    let class = ship.class.name()
+    if ship.name.contains(class) { ship.name.clone() } else { "$class ${ship.name}" }
 }
 
 /// A freighter of somebody else that is about to set out with its load.
@@ -364,7 +371,7 @@ priv fn offer_supply(mut g: Galaxy, here: u64, hold: f64) {
             let load = (hold.max(50.0) * g.rng.randf_range(1.0, 2.0) / ware.volume()).to_i64()
             let amount = std.num.min(load, shelf.room() / 2)
             if amount <= 0 { continue }
-            let need = "${s.name} in ${g.sectors[s.sector].name} needs $amount ${ware.name()} to go on building."
+            let need = "${s.name} in ${g.sectors[s.sector].name} needs ${ware.units(amount)} to go on building."
             let text = "$need Several trips are fine, any of your ships counts."
             let title = "Building material for ${s.name}"
             let bonus = ((amount * ware.average()).to_f64() * 0.25).min(60_000.0)

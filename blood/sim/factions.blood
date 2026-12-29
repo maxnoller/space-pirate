@@ -92,13 +92,12 @@ pub fn Galaxy.change_reputation(mut g: Galaxy, faction: data.Faction, by: f64) {
     let now = (before + by).clamp(-1.0, 1.0)
     g.factions[faction.tag()].reputation = now
     refresh_hostility(mut g)
-    let name = faction.name()
     if before > HOSTILE && now <= HOSTILE {
-        tell(mut g, .Info, "$name now treats you as an enemy")
+        tell(mut g, .Info, "${faction.does("now treats", "now treat")} you as an enemy")
     } else if before <= HOSTILE && now > HOSTILE {
-        tell(mut g, .Info, "$name no longer treats you as an enemy")
+        tell(mut g, .Info, "${faction.does("no longer treats", "no longer treat")} you as an enemy")
     } else if before < -HOSTILE && now >= -HOSTILE {
-        tell(mut g, .Info, "$name counts you among its friends")
+        tell(mut g, .Info, "${faction.does("counts you among its", "count you among their")} friends")
     }
 }
 
@@ -350,7 +349,7 @@ priv fn capture(mut g: Galaxy, sector: u64, winner: data.Faction) {
     for station in g.sectors[sector].stations { if g.stations[station].owner == loser { g.stations[station].owner = winner } }
     set_relation(mut g, winner, loser, g.relation(winner, loser) + 0.1)
     g.stats.sectors_captured += 1
-    tell(mut g, .Info, "${winner.name()} has taken ${g.sectors[sector].name} from ${loser.name()}")
+    tell(mut g, .Info, "${winner.does("has", "have")} taken ${g.sectors[sector].name} from ${loser.name()}")
 }
 
 /// Fleet ships guard their home sector in peace and go to the contested sector in war: most of them on the
@@ -409,7 +408,7 @@ priv fn expand(mut g: Galaxy) {
     start_construction(mut g, station)
     if data.STATIONS[kind.tag()].licence is .Some(licence) { g.factions[owner.tag()].treasury -= licence.fee }
     g.stats.stations_founded += 1
-    tell(mut g, .Info, "${owner.name()} is building a ${kind.name()} in ${g.sectors[site].name}: ${ware.name()} is scarce")
+    tell(mut g, .Info, "${owner.does("is", "are")} building ${core.with_article(kind.name())} in ${g.sectors[site].name}: there is a shortage of ${ware.name()}")
 }
 
 /// The ware whose lawful buyers have the emptiest shelves, and the kind of station that makes it.
