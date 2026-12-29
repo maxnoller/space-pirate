@@ -307,6 +307,7 @@ pub shareable extern service Sdl {
     fn pixel_density(window: u64) -> f32 = "SDL_GetWindowPixelDensity"
     /// An array of `count` ids, to be freed.
     fn displays(mut count: i32) -> u64 = "SDL_GetDisplays"
+    fn display_bounds(display: u32, mut area: Rect) -> bool = "SDL_GetDisplayBounds"
     fn display_name(display: u32) -> Option<std.ffi.CStr> = "SDL_GetDisplayName"
     fn capture_mouse(window: u64, on: bool) -> bool = "SDL_SetWindowRelativeMouseMode"
     fn start_text(window: u64) -> bool = "SDL_StartTextInput"

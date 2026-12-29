@@ -33,12 +33,16 @@ pub fn Window.open(title: std.ffi.CStr, settings: WindowSettings) -> Window need
 /// No window, for drawing without one.
 pub fn Window.none() -> Window { Window { handle: 0, settings: WindowSettings {} } }
 
-/// Names of the monitors in the order of `WindowSettings.monitor`.
-pub fn monitors() -> Vec<str> needs { sdl.Sdl } {
-    let out: Vec<str> = []
+pub struct Monitor { pub name: str, pub width: u32, pub height: u32 }
+
+/// The monitors in the order of `WindowSettings.monitor`.
+pub fn monitors() -> Vec<Monitor> needs { sdl.Sdl } {
+    let out: Vec<Monitor> = []
     for id in monitor_ids() {
         let name = if sdl.Sdl.display_name(id) is .Some(n) { n.to_str() ?? "?" } else { "?" }
-        out.push(name)
+        let area = sdl.Rect { x: 0, y: 0, w: 0, h: 0 }
+        let _ = sdl.Sdl.display_bounds(id, mut area)
+        out.push(Monitor { name, width: std.num.max(area.w, 0).to_u32(), height: std.num.max(area.h, 0).to_u32() })
     }
     out
 }
