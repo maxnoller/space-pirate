@@ -116,7 +116,7 @@ const STATION_TYPES := {
 	&"pirate_den": {name = "Den", produces = {}, consumes = {&"food": 900.0, &"veil": 60.0, &"energy_cells": 1500.0}, trader = true},
 }
 
-## Wares that a drug-friendly habitat (security below 0.5) also buys.
+## Wares that a drug-friendly habitat (security 0.5 or less) also buys.
 const BLACK_MARKET := {&"veil": 240.0}
 
 const FACTIONS := {

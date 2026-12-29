@@ -55,6 +55,13 @@ damped. Switching FA back on keeps your current forward speed (the throttle pick
 godot-standard-4.6.2 --headless --path game --fixed-fps 60 -s res://tests/run_tests.gd
 godot-standard-4.6.2 --headless --path game --fixed-fps 60 -s res://tests/test_aim_assist.gd
 
+# Galaxy simulation (no 3D): rules and saving, orders and company, missions, tick cost, income of a new player
+for t in "" _orders _missions _world _perf _first_hour; do
+  godot-standard-4.6.2 --headless --path game -s res://tests/test_sim$t.gd
+done
+# 50 simulated hours of economy with statistics, takes minutes; `-- 10` for 10 hours
+godot-standard-4.6.2 --headless --path game -s res://tests/test_sim_economy.gd
+
 # Scripted autopilot run on the real display; saves 21 PNGs (environment, ship close-ups,
 # chase cam cruise/turn/boost, cockpit cruise/turn/boost, FA-off drift, full stop, combat, F1 overlay),
 # prints frame-time stats, quits. Add --placeholder-ship to check the fallback ship.

@@ -30,7 +30,7 @@ static func set_up_market(sim: GalaxySim, s: StationState) -> void:
 	for ware: StringName in storage:
 		s.capacity[ware] = storage[ware]
 		fill[ware] = 0.75
-	if s.type == &"habitat" and sim.sectors[s.sector_id].security < 0.5:
+	if s.type == &"habitat" and sim.sectors[s.sector_id].security <= 0.5:
 		s.capacity.merge(GameData.BLACK_MARKET)
 	for ware: StringName in s.capacity:
 		s.stock[ware] = floorf(s.capacity[ware] * float(fill.get(ware, 0.5)) * sim.rng.randf_range(0.7, 1.2))

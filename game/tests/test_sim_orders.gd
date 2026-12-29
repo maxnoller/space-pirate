@@ -3,9 +3,6 @@ extends "res://tests/test_sim_base.gd"
 
 
 func run() -> void:
-	if "station" in OS.get_cmdline_user_args():
-		_check_building()
-		return
 	_check_flying()
 	_check_trading()
 	_check_mining()
@@ -291,7 +288,6 @@ func _check_building() -> void:
 	for entry in sim.ledger:
 		if entry.category == &"stations" and entry.delta > 0 and entry.source == site.id:
 			income += entry.delta
-	print("  refinery: ", site.stock, site.reserved_in, " ", site.credits, " earned ", site.earned, " spent ", site.spent, " price ", site.price(&"ore"))
 	check(site.efficiency > 0.2, "it runs at %d %%" % (site.efficiency * 100.0))
 	check(income > 0, "and sends money home (%d Cr in 3 h)" % income)
 

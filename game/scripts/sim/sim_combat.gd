@@ -89,7 +89,7 @@ static func fight(sim: GalaxySim, ship: ShipState, left: float) -> bool:
 	var way := target.pos - ship.pos
 	var distance := way.length()
 	if distance > WEAPON_RANGE:
-		if target.task.kind == &"flee" and ship.orders[0].type != &"attack" and GameData.is_combat_ship(target.ship_class):
+		if target.task.kind == &"flee" and (ship.orders.is_empty() or ship.orders[0].type != &"attack") and GameData.is_combat_ship(target.ship_class):
 			ship.next_scan = ship.clock + 20.0  # driven off, that will do
 			return false
 		var hit_lately := ship.clock - ship.attacked_at < SimShips.HIT_SLOWS_FOR
