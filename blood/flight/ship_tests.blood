@@ -105,8 +105,10 @@ priv fn act(mut ship: Ship, action: u8, value: f64, mut events: Vec<Event>) {
         1 => ship.set_throttle(value)
         2 => ship.request_full_stop(mut events)
         3 => ship.engage_travel(mut events)
-        4 => ship.stop_travel(false, mut events)
-        _ => ship.stop_travel(true, mut events)
+        4 => ship.stop_travel(Brake {}, mut events)
+        5 => ship.stop_travel(Brake { hard: true }, mut events)
+        6 => ship.stop_travel(Brake { hard: value > 0.0, to_speed: value.abs() * 100.0 }, mut events)
+        _ => ship.cancel_full_stop(mut events)
     }
 }
 

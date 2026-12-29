@@ -52,7 +52,7 @@ class Pilot:
 	extends ShipController
 
 	enum { COMMAND = 1, ACT = 2, PLACE = 4, RESULT = 8 }
-	enum { ASSIST, THROTTLE, STOP, TRAVEL, STOP_TRAVEL, STOP_TRAVEL_HARD }
+	enum { ASSIST, THROTTLE, STOP, TRAVEL, STOP_TRAVEL, STOP_TRAVEL_HARD, STOP_TRAVEL_SLOW, CANCEL_STOP }
 
 	var file := StreamPeerBuffer.new()
 	var rng := RandomNumberGenerator.new()
@@ -109,7 +109,7 @@ class Pilot:
 			_put_vec3(command.rotation)
 			file.put_u8(int(command.boost))
 		if what & ACT:
-			var action := rng.randi_range(0, 5)
+			var action := rng.randi_range(0, 7)
 			var value := rng.randf_range(-1.2, 1.2)
 			file.put_u8(action)
 			file.put_double(value)
@@ -126,6 +126,10 @@ class Pilot:
 					stop_travel("")
 				STOP_TRAVEL_HARD:
 					stop_travel("", true)
+				STOP_TRAVEL_SLOW:
+					stop_travel("", value > 0.0, absf(value) * 100.0)
+				CANCEL_STOP:
+					cancel_full_stop()
 		super(state)
 		if _record:
 			_put_vec3(state.linear_velocity)

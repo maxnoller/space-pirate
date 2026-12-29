@@ -21,7 +21,7 @@ test "travel charges, races, brakes and hands back to flight" {
     ship.engage_travel(mut events)
     for _ in 0..400 { ship.step(Command {}, DT, mut events) }
     assert ship.speed() == 3000.0
-    ship.stop_travel(false, mut events)
+    ship.stop_travel(Brake {}, mut events)
     for _ in 0..200 { ship.step(Command {}, DT, mut events) }
     assert events == [
         Event { ship: 1, what: .Travel(.Charging) },

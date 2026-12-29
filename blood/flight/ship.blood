@@ -91,7 +91,7 @@ pub struct Ship {
     priv boost_regen_timer: f64 = 0.0
     /// The throttle stopped at zero; crossing it needs a new key press.
     priv throttle_detent: bool = false
-    priv hard_brake: bool = false
+    priv brake: Brake = Brake {}
     /// The velocity at the last `control`, from which the felt acceleration comes.
     priv felt_velocity: math.Vec3 = math.Vec3.ZERO
     /// The state before the last step, for `view`.
@@ -178,21 +178,35 @@ pub fn Ship.request_full_stop(mut ship: Ship, mut events: Vec<Event>) {
     ship.set_full_stop(true, mut events)
 }
 
+/// Gives the controls back after a full stop, for an autopilot taking over.
+pub fn Ship.cancel_full_stop(mut ship: Ship, mut events: Vec<Event>) { ship.set_full_stop(false, mut events) }
+
 /// Starts charging the travel drive.
 pub fn Ship.engage_travel(mut ship: Ship, mut events: Vec<Event>) {
     if ship.travel == .Off || ship.travel == .Braking { ship.set_travel(.Charging, mut events) }
 }
 
-/// Ends or cancels travel. `hard` brakes as quickly as the frame can take.
-pub fn Ship.stop_travel(mut ship: Ship, hard: bool, mut events: Vec<Event>) {
+/// How to end a travel.
+@derive(Copy)
+pub struct Brake {
+    /// As quickly as the frame can take.
+    pub hard: bool = false
+    /// Below flight speed, for something solid ahead.
+    pub to_speed: f64 = std.f64.INFINITY
+}
+
+/// Ends or cancels travel.
+pub fn Ship.stop_travel(mut ship: Ship, brake: Brake, mut events: Vec<Event>) {
     match ship.travel {
         .Off => {}
         .Charging => ship.set_travel(.Off, mut events)
         .Active => {
-            ship.hard_brake = hard
+            ship.brake = brake
             ship.set_travel(.Braking, mut events)
         }
-        .Braking => { ship.hard_brake = ship.hard_brake || hard }
+        .Braking => {
+            ship.brake = Brake { hard: ship.brake.hard || brake.hard, to_speed: ship.brake.to_speed.min(brake.to_speed) }
+        }
     }
 }
 
@@ -255,7 +269,6 @@ priv fn Ship.tell(ship: Ship, what: What, mut events: Vec<Event>) { events.push(
 priv fn Ship.set_travel(mut ship: Ship, travel: Travel, mut events: Vec<Event>) {
     ship.travel = travel
     ship.travel_charge = 0.0
-    if travel == .Charging { ship.hard_brake = false }
     ship.tell(.Travel(travel), mut events)
 }
 
@@ -343,9 +356,10 @@ priv fn Ship.race(mut ship: Ship, nose: math.Vec3, dt: f64) -> bool {
         speed = core.move_toward(speed, ship.stats.travel_speed, TRAVEL_ACCEL * dt)
     } else {
         ship.engine_output = 0.2
-        let goal = ship.stats.max_speed_forward * ship.throttle.clamp(0.0, 1.0)
-        speed = core.move_toward(speed, goal, (if ship.hard_brake { TRAVEL_HARD_BRAKE } else { TRAVEL_BRAKE }) * dt)
-        arrived = speed <= ship.stats.max_speed_forward
+        let top = ship.stats.max_speed_forward.min(ship.brake.to_speed)
+        let goal = (ship.stats.max_speed_forward * ship.throttle.clamp(0.0, 1.0)).min(top)
+        speed = core.move_toward(speed, goal, (if ship.brake.hard { TRAVEL_HARD_BRAKE } else { TRAVEL_BRAKE }) * dt)
+        arrived = speed <= top
     }
     ship.velocity = heading.scale(speed.to_f32())
     arrived
