@@ -14,8 +14,13 @@ func run() -> void:
 	var best := PackedInt64Array()
 	best.resize(TICKS)
 	best.fill(1 << 40)
+	var copy: GalaxySim
 	for replay in REPLAYS:
-		var copy := GalaxySim.from_dict(save)
+		# Freeing a whole galaxy leaves the allocator about 3 ms of merging, paid by the next larger allocation.
+		# That is the price of replacing a galaxy, not of a tick, so it is paid here before the clock starts.
+		copy = null
+		copy = GalaxySim.from_dict(save)
+		PackedByteArray().resize(4096)
 		for i in TICKS:
 			var start := Time.get_ticks_usec()
 			copy.advance(1.0 / 60.0)
