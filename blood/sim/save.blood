@@ -1,0 +1,35 @@
+/// Saved games: JSON, so that anybody can look into one. Fields that a save lacks get their defaults and
+/// unknown ones are skipped, so most changes need nothing here. Where that is not enough, raise `SAVE_VERSION`
+/// and teach `load_game` to bring the older one up to date.
+namespace sim
+
+/// The format this program writes, and the oldest one it reads.
+pub const SAVE_VERSION: i64 = 1
+
+@derive(core.Saved)
+priv struct Save { version: i64, galaxy: Galaxy }
+
+/// All that is read before it is clear that the rest is understood.
+@derive(Copy, core.Saved)
+priv struct Header { version: i64 = 0 }
+
+/// Why a saved game cannot be loaded, for the player to read.
+pub struct Unreadable { pub why: str }
+
+pub fn Galaxy.save(g: Galaxy) -> Vec<u8> { core.save(Save { version: SAVE_VERSION, galaxy: g.clone() }) }
+
+pub fn load_game(bytes: [u8]) -> Galaxy fails { Unreadable } {
+    let header = core.load<Header>(bytes) catch { std.json.Bad { .. } => { fail Unreadable { why: "This is not a saved game" } } }
+    if header.version > SAVE_VERSION { fail Unreadable { why: "This game was saved by a newer version" } }
+    if header.version < 1 { fail Unreadable { why: "This is not a saved game" } }
+    let save = core.load<Save>(bytes) catch { std.json.Bad { .. } => { fail Unreadable { why: "This saved game is damaged" } } }
+    let g = save.galaxy
+    g.update_routes()
+    update_markets(mut g)
+    g.events = []
+    for slot in g.fleet {
+        list_slot(mut g.tables, g.ships[slot].id, slot)
+        g.ships[slot].in_world = false
+    }
+    g
+}

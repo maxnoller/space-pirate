@@ -1,0 +1,489 @@
+/// The player's company: books, wages, ships, pilots, its own stations, customs and insurance.
+namespace sim
+
+/// Why a command was not carried out, for the player to read. Nothing has changed then.
+pub struct Refused { pub why: str }
+
+/// What the ledger sorts its bookings by.
+@derive(Copy, Eq, Show, std.EnumTag, core.Saved)
+pub enum Category { Trade, Ships, Pilots, Stations, Missions, Bounties, Repairs, Fines, Other }
+
+pub const CATEGORIES: [Category; 9] = [
+    .Trade, .Ships, .Pilots, .Stations, .Missions, .Bounties, .Repairs, .Fines, .Other,
+]
+
+@derive(Copy, Eq, Show, core.Saved)
+pub enum Source { Ship(u32), Station(u64) }
+
+@derive(Eq, core.Saved)
+pub struct Booking {
+    pub time: f64
+    /// Credits: positive is income.
+    pub delta: i64
+    pub reason: str
+    pub category: Category
+    /// What earned or cost it.
+    pub source: Option<Source>
+}
+
+/// Income and expense of five minutes, by `Category.tag()`.
+@derive(Eq, core.Saved)
+priv struct Bucket { slot: i64, income: Vec<i64>, expense: Vec<i64> }
+
+/// Seconds of a bucket, and how many are kept: 24 hours.
+priv const BUCKET: f64 = 300.0
+priv const BUCKETS_KEPT: u64 = 288
+priv const LEDGER_KEPT: u64 = 300
+priv const HISTORY_KEPT: u64 = 30
+priv const WAGE_INTERVAL: f64 = 600.0
+/// Shares of the price: what a yard pays for a used ship, and what the insurance keeps.
+priv const RESALE: f64 = 0.6
+priv const INSURANCE_SHARE: f64 = 0.1
+/// Nobody starts again with less than this.
+priv const RELIEF: i64 = 2000
+/// Metres between a new station and its neighbours.
+priv const MIN_DISTANCE: f64 = 3000.0
+
+// --- Books ------------------------------------------------------------------------------------------------
+
+/// Pays in or, if negative, out, and writes it down.
+priv fn book(mut g: Galaxy, delta: i64, move reason: str, category: Category, source: Option<Source>) {
+    if delta == 0 { return }
+    g.credits += delta
+    g.ledger.push(Booking { time: g.time, delta, reason: reason.clone(), category, source })
+    if g.ledger.len() > LEDGER_KEPT { g.ledger.drop_front(1) }
+    let slot = (g.time / BUCKET).to_i64()
+    if g.buckets.is_empty() || g.buckets[g.buckets.len() - 1].slot != slot {
+        let none: Vec<i64> = Vec.filled(CATEGORIES.len(), 0)
+        g.buckets.push(Bucket { slot, income: none.clone(), expense: none })
+        if g.buckets.len() > BUCKETS_KEPT { g.buckets.drop_front(1) }
+    }
+    let last = g.buckets.len() - 1
+    if delta > 0 {
+        g.buckets[last].income[category.tag()] += delta
+    } else {
+        g.buckets[last].expense[category.tag()] -= delta
+    }
+    g.events.push(.CreditsChanged { by: delta, reason })
+}
+
+pub struct Totals {
+    pub income: i64 = 0
+    pub expense: i64 = 0
+    /// Income minus expense by `Category.tag()`.
+    pub net: Vec<i64>
+}
+
+/// Sums of the last `seconds`, to five minutes; at most 24 hours.
+pub fn Galaxy.ledger_totals(g: Galaxy, seconds: f64) -> Totals {
+    let out = Totals { net: Vec.filled(CATEGORIES.len(), 0) }
+    let first = ((g.time - seconds) / BUCKET).to_i64()
+    for bucket in g.buckets {
+        if bucket.slot < first { continue }
+        for i in 0..CATEGORIES.len() {
+            out.income += bucket.income[i]
+            out.expense += bucket.expense[i]
+            out.net[i] += bucket.income[i] - bucket.expense[i]
+        }
+    }
+    out
+}
+
+/// The result of each five minutes, oldest first, `count` of them.
+pub fn Galaxy.ledger_series(g: Galaxy, count: u64) -> Vec<i64> {
+    let out: Vec<i64> = Vec.filled(count, 0)
+    let last = (g.time / BUCKET).to_i64()
+    for bucket in g.buckets {
+        let age = last - bucket.slot
+        if age >= count.to_i64() { continue }
+        let i = count - 1 - age.to_u64()
+        for k in 0..CATEGORIES.len() { out[i] += bucket.income[k] - bucket.expense[k] }
+    }
+    out
+}
+
+/// Cash plus what ships and stations are worth.
+pub fn Galaxy.company_value(g: Galaxy) -> i64 {
+    let total = g.credits
+    for slot in g.fleet { if g.ships[slot].owner == .Player { total += g.ships[slot].resale_value() } }
+    for station in g.stations { if station.owner == .Player { total += station.credits + station_cost(station.kind).fee } }
+    total
+}
+
+/// Books a trade that has just been made.
+priv fn record_trade(mut g: Galaxy, ship: u64, station: u64, side: Side, ware: data.Ware, amount: i64, price: i64) {
+    let value = amount * price
+    let gain = if side == .Sell { value } else { -value }
+    if side == .Sell { g.stats.trade_volume += value }
+    let owner = g.ships[ship].owner
+    if owner != .Player {
+        // What a faction's freighters earn or spend is the faction's money.
+        g.factions[owner.tag()].treasury += gain
+        return
+    }
+    if side == .Sell { missions_after_sale(mut g, ship, station, ware, amount) }
+    g.ships[ship].history.push(Trade { time: g.time, side, ware, amount, price, station })
+    if g.ships[ship].history.len() > HISTORY_KEPT { g.ships[ship].history.drop_front(1) }
+    g.ships[ship].profit += gain
+    if side == .Sell {
+        g.ships[ship].trips += 1
+        if !is_player(g, ship) {
+            g.ships[ship].skill = (g.ships[ship].skill + 0.01).min(5.0)
+            let what = "$amount ${ware.name()} at ${g.stations[station].name}"
+            tell(mut g, .Trade, "${g.ships[ship].name} sold $what for $value Cr")
+        }
+    }
+    let partner = g.stations[station].owner
+    g.change_reputation(partner, (value.to_f64() * 1.0e-7).min(0.005))
+}
+
+/// Once a minute: the surplus of company stations, and wages.
+priv fn update_company(mut g: Galaxy) {
+    for i in 0..g.stations.len() {
+        let station = g.stations[i]
+        if station.owner != .Player || !station.is_built() || station.credits <= station.budget + 5000 { continue }
+        let surplus = station.credits - station.budget
+        let reason = "Income of ${station.name}"
+        g.stations[i].credits -= surplus
+        book(mut g, surplus, reason, .Stations, .Some(.Station(i)))
+    }
+    if due(mut g, .Wages, WAGE_INTERVAL) { pay_wages(mut g) }
+}
+
+priv fn pay_wages(mut g: Galaxy) {
+    let sum: i64 = 0
+    let dearest: Option<u64> = .None
+    for slot in g.fleet {
+        let wage = g.ships[slot].wage
+        if g.ships[slot].owner != .Player || wage <= 0 { continue }
+        sum += wage
+        if dearest is .Some(d) && wage <= g.ships[d].wage { continue }
+        dearest = .Some(slot)
+    }
+    let total = core.roundi(sum.to_f64() * WAGE_INTERVAL / 3600.0)
+    if total <= 0 { return }
+    if total <= g.credits {
+        g.stats.unpaid = 0
+        book(mut g, -total, "Pilot wages", .Pilots, .None)
+        return
+    }
+    g.stats.unpaid += 1
+    tell(mut g, .Company, "You cannot pay your pilots")
+    if g.stats.unpaid >= 3 && dearest is .Some(ship) {
+        tell(mut g, .Company, "${g.ships[ship].pilot} has quit")
+        remove_pilot(mut g, ship)
+    }
+}
+
+// --- Ships ------------------------------------------------------------------------------------------------
+
+/// The slot of a ship of the player's company.
+priv fn own_ship(g: Galaxy, id: u32) -> u64 fails { Refused } {
+    if g.slot(id) is .Some(ship) && g.ships[ship].owner == .Player { return ship }
+    fail Refused { why: "Not your ship" }
+}
+
+/// What a yard charges for a new ship now. Friends pay a little less.
+pub fn Galaxy.ship_price(g: Galaxy, station: u64, class: data.ShipClass) -> i64 {
+    let standing = g.factions[g.stations[station].owner.tag()].reputation
+    core.roundi(data.CLASSES[class.tag()].price.to_f64() * (1.0 - 0.1 * standing.clamp(-1.0, 1.0)) / 100.0) * 100
+}
+
+/// `problem` says why it cannot be bought at the moment.
+@derive(Eq, Show)
+pub struct ShipOffer { pub class: data.ShipClass, pub price: i64, pub problem: Option<str> }
+
+/// What a shipyard builds for the player.
+pub fn Galaxy.ships_for_sale(g: Galaxy, station: u64) -> Vec<ShipOffer> {
+    let yard = g.stations[station]
+    if !data.STATIONS[yard.kind.tag()].yard || !yard.is_built() { return [] }
+    let out: Vec<ShipOffer> = []
+    for class in data.SHIP_CLASSES {
+        let is_pirate = class is .Jackal | .Reaver
+        if is_pirate != (yard.kind == .BreakerYard) { continue }
+        let problem: Option<str> = .None
+        if class == .Bastion && g.factions[yard.owner.tag()].reputation < 0.5 {
+            problem = .Some("Only for friends of ${yard.owner.name()}")
+        } else if missing_material(yard, class) is .Some(ware) {
+            problem = .Some("The yard is short of ${ware.name()}")
+        }
+        out.push(ShipOffer { class, price: g.ship_price(station, class), problem })
+    }
+    out
+}
+
+/// Buys a ship. It is delivered at once, docked at the yard, without a pilot. Returns its id.
+pub fn Galaxy.buy_ship(mut g: Galaxy, station: u64, class: data.ShipClass) -> u32 fails { Refused } {
+    let offers = g.ships_for_sale(station)
+    let .Some(i) = offers.find_index({ offer => offer.class == class }) else { fail Refused { why: "Not sold here" } }
+    let owner = g.stations[station].owner
+    if g.is_hostile(.Player, owner) { fail Refused { why: "${owner.name()} does not deal with you" } }
+    if offers[i].problem is .Some(why) { fail Refused { why: why.clone() } }
+    let price = offers[i].price
+    if price > g.credits { fail Refused { why: "Not enough credits" } }
+    take_materials(mut g.stations[station], class)
+    g.stations[station].credits += price
+    let ship = place_ship(mut g, class, place_of(g, station), .Player)
+    g.ships[ship].docked = .Some(station)
+    let id = g.ships[ship].id
+    let name = g.ships[ship].name.clone()
+    book(mut g, -price, "Bought $name", .Ships, .Some(.Ship(id)))
+    tell(mut g, .Company, "$name is ready at ${g.stations[station].name}")
+    id
+}
+
+/// What a yard pays for it.
+pub fn Ship.resale_value(s: Ship) -> i64 {
+    core.roundi(data.CLASSES[s.class.tag()].price.to_f64() * RESALE * (0.4 + 0.6 * s.hull))
+}
+
+/// Sells a company ship to the yard it is docked at.
+pub fn Galaxy.sell_ship(mut g: Galaxy, id: u32) fails { Refused } {
+    let ship = own_ship(g, id)?
+    if id == g.player { fail Refused { why: "You are flying this ship" } }
+    let .Some(station) = g.ships[ship].docked else { fail Refused { why: "Only shipyards buy ships" } }
+    if !data.STATIONS[g.stations[station].kind.tag()].yard { fail Refused { why: "Only shipyards buy ships" } }
+    let value = g.ships[ship].resale_value()
+    let sold = take_ship(mut g, ship)
+    g.stations[station].credits -= value
+    book(mut g, value, "Sold ${sold.name}", .Ships, .Some(.Ship(id)))
+}
+
+pub fn Ship.repair_cost(s: Ship) -> i64 { (data.CLASSES[s.class.tag()].price.to_f64() * 0.08 * (1.0 - s.hull)).ceil().to_i64() }
+
+/// Repairs a docked company ship.
+pub fn Galaxy.repair_ship(mut g: Galaxy, id: u32) fails { Refused } {
+    let .Some(ship) = g.slot(id) else { fail Refused { why: "Not docked" } }
+    if g.ships[ship].owner != .Player || g.ships[ship].docked is .None { fail Refused { why: "Not docked" } }
+    if !repair(mut g, ship) { fail Refused { why: "Not enough credits" } }
+}
+
+/// False without the money for it.
+priv fn repair(mut g: Galaxy, ship: u64) -> bool {
+    let cost = g.ships[ship].repair_cost()
+    if cost > g.credits { return false }
+    g.ships[ship].hull = 1.0
+    book(mut g, -cost, "Repaired ${g.ships[ship].name}", .Repairs, .Some(.Ship(g.ships[ship].id)))
+    true
+}
+
+/// The player takes over another company ship docked at the same station. The old ship stays there.
+pub fn Galaxy.switch_ship(mut g: Galaxy, id: u32) fails { Refused } {
+    let ship = own_ship(g, id)?
+    if id == g.player { fail Refused { why: "You are flying this ship" } }
+    let .Some(current) = g.player_slot() else { fail Refused { why: "Not your ship" } }
+    if g.ships[ship].docked is .None || g.ships[ship].docked != g.ships[current].docked {
+        fail Refused { why: "Both ships must be docked at the same station" }
+    }
+    replace_orders(mut g, ship, [])
+    replace_orders(mut g, current, [])
+    if g.ships[current].pilot.is_empty() {
+        // The pilot, if there is one, moves to the ship the player leaves.
+        g.ships[current].pilot = g.ships[ship].pilot.clone()
+        g.ships[current].skill = g.ships[ship].skill
+        g.ships[current].wage = g.ships[ship].wage
+        remove_pilot(mut g, ship)
+    }
+    g.player = id
+}
+
+pub fn Galaxy.rename_ship(mut g: Galaxy, id: u32, name: str) fails { Refused } {
+    let ship = own_ship(g, id)?
+    let tidy = name.trim()
+    if tidy.is_empty() { fail Refused { why: "A ship needs a name" } }
+    let short = ""
+    let left: i64 = 40
+    for c in tidy.chars() {
+        if left == 0 { break }
+        left -= 1
+        std.text.push_char(mut short, c)
+    }
+    g.ships[ship].name = short
+}
+
+/// Puts a pilot on a company ship; without `pilot` the cheapest one.
+pub fn Galaxy.hire_pilot(mut g: Galaxy, id: u32, pilot: Option<u32>) fails { Refused } {
+    let ship = own_ship(g, id)?
+    if !g.ships[ship].pilot.is_empty() { fail Refused { why: "This ship already has a pilot" } }
+    let choice: Option<u64> = .None
+    for i in 0..g.recruits.len() {
+        let is_better = match pilot {
+            .Some(p) => g.recruits[i].id == p
+            .None => if choice is .Some(c) { g.recruits[i].wage < g.recruits[c].wage } else { true }
+        }
+        if is_better { choice = .Some(i) }
+    }
+    let .Some(i) = choice else { fail Refused { why: "This pilot is no longer available" } }
+    if g.recruits[i].fee > g.credits { fail Refused { why: "Not enough credits" } }
+    let .Some(recruit) = g.recruits.try_remove(i) else { return }
+    g.ships[ship].pilot = recruit.name.clone()
+    g.ships[ship].skill = recruit.skill
+    g.ships[ship].wage = recruit.wage
+    book(mut g, -recruit.fee, "Hired ${recruit.name}", .Pilots, .Some(.Ship(id)))
+}
+
+pub fn Galaxy.dismiss_pilot(mut g: Galaxy, id: u32) fails { Refused } {
+    let .Some(ship) = g.slot(id) else { fail Refused { why: "No pilot aboard" } }
+    if g.ships[ship].owner != .Player || g.ships[ship].pilot.is_empty() { fail Refused { why: "No pilot aboard" } }
+    remove_pilot(mut g, ship)
+}
+
+priv fn remove_pilot(mut g: Galaxy, ship: u64) {
+    g.ships[ship].pilot = ""
+    g.ships[ship].wage = 0
+    g.ships[ship].skill = UNTRAINED
+    replace_orders(mut g, ship, [])
+}
+
+/// Moves cargo between two company ships docked at the same station.
+pub fn Galaxy.transfer_cargo(mut g: Galaxy, from: u32, to: u32, ware: data.Ware, amount: i64) fails { Refused } {
+    let source = own_ship(g, from)?
+    let target = own_ship(g, to)?
+    if source == target { fail Refused { why: "Not your ship" } }
+    if g.ships[source].docked is .None || g.ships[source].docked != g.ships[target].docked {
+        fail Refused { why: "Both ships must be docked at the same station" }
+    }
+    if amount <= 0 || g.ships[source].units(ware) < amount { fail Refused { why: "Not enough cargo" } }
+    if ware.volume() * amount.to_f64() > g.ships[target].cargo_free() + 0.001 {
+        fail Refused { why: "Not enough cargo space" }
+    }
+    unstow(mut g.ships[source], ware, amount)
+    stow(mut g.ships[target], ware, amount)
+}
+
+// --- Customs and insurance --------------------------------------------------------------------------------
+
+/// Lawful stations search company ships now and then.
+priv fn customs(mut g: Galaxy, ship: u64, station: u64) {
+    let host = g.stations[station].owner
+    if g.ships[ship].owner != .Player || host == .Player || host.is_pirate() { return }
+    let zeal = g.sectors[g.stations[station].sector].security * 0.7
+    for load in g.ships[ship].cargo.clone() {
+        if load.ware.is_legal() || g.rng.randf() > zeal { continue }
+        let fine = std.num.min(load.units * load.ware.average() / 2, std.num.max(g.credits, 0))
+        tell(mut g, .Info, "Customs seized ${load.units} ${load.ware.name()} aboard ${g.ships[ship].name}")
+        unstow(mut g.ships[ship], load.ware, load.units)
+        book(mut g, -fine, "Fine for smuggling", .Fines, .Some(.Ship(g.ships[ship].id)))
+        g.change_reputation(host, -0.05)
+    }
+}
+
+/// The player's ship is gone. The insurance puts them back at their last station: in the same class for a
+/// deductible, or in a free Skiff with a little relief money, so that nobody is ever stuck for good.
+priv fn insure(mut g: Galaxy, lost: Ship) {
+    g.stats.player_deaths += 1
+    let station = refuge(g, lost.sector)
+    let name = g.stations[station].name.clone()
+    let deductible = core.roundi(data.CLASSES[lost.class.tag()].price.to_f64() * INSURANCE_SHARE)
+    let is_insured = deductible <= g.credits
+    let ship = place_ship(mut g, if is_insured { lost.class } else { .Skiff }, place_of(g, station), .Player)
+    let id = g.ships[ship].id
+    g.ships[ship].docked = .Some(station)
+    g.player = id
+    g.last_station = .Some(station)
+    if is_insured {
+        g.ships[ship].name = lost.name.clone()
+        book(mut g, -deductible, "Insurance deductible for ${lost.name}", .Ships, .Some(.Ship(id)))
+        tell(mut g, .Company, "The insurance replaced ${lost.name} for $deductible Cr. You are at $name")
+    } else {
+        book(mut g, std.num.max(RELIEF - g.credits, 0), "Pilots' relief fund", .Other, .None)
+        tell(mut g, .Company, "The insurance could only offer a Skiff. You are at $name")
+    }
+}
+
+/// The station where the player starts again: the last one, or else the nearest that lets them in.
+priv fn refuge(g: Galaxy, sector: u64) -> u64 {
+    if g.last_station is .Some(last) && takes_in(g, last) { return last }
+    // Hated by everyone: the first station of the home sector takes pity.
+    let best: u64 = 0
+    let fewest = std.i64.MAX
+    for i in 0..g.stations.len() {
+        let jumps = hops(g, sector, g.stations[i].sector)
+        if takes_in(g, i) && jumps < fewest {
+            best = i
+            fewest = jumps
+        }
+    }
+    best
+}
+
+priv fn takes_in(g: Galaxy, station: u64) -> bool {
+    g.stations[station].is_built() && !g.is_hostile(.Player, g.stations[station].owner)
+}
+
+// --- Stations ---------------------------------------------------------------------------------------------
+
+/// What the company pays for a station. The `deposit` goes into its till to buy the `materials`; `capital` is
+/// what it should have once it runs.
+@derive(Eq)
+pub struct StationCost {
+    pub fee: i64
+    pub materials: Vec<data.Amount>
+    pub deposit: i64
+    pub capital: i64
+}
+
+pub fn StationCost.total(c: StationCost) -> i64 { c.fee + c.deposit }
+
+/// All 0 without materials for a kind that is not for sale, except the capital.
+pub fn station_cost(kind: data.StationType) -> StationCost {
+    let out = StationCost { fee: 0, materials: [], deposit: 0, capital: working_capital(kind) }
+    if data.STATIONS[kind.tag()].licence is .Some(licence) {
+        out.fee = licence.fee
+        for need in licence.materials {
+            out.materials.push(need)
+            out.deposit += need.units * need.ware.high()
+        }
+    }
+    out
+}
+
+/// Refuses if the company may not build there.
+pub fn Galaxy.check_site(g: Galaxy, kind: data.StationType, place: Place) fails { Refused } {
+    if data.STATIONS[kind.tag()].licence is .None { fail Refused { why: "No licence is sold for this type of station" } }
+    if place.sector >= g.sectors.len() || !g.sectors[place.sector].known { fail Refused { why: "Unknown sector" } }
+    let sector = g.sectors[place.sector]
+    if g.is_hostile(.Player, sector.owner) { fail Refused { why: "${sector.owner.name()} does not let you build here" } }
+    if core.length(place.position).to_f64() > sector.radius * 0.85 {
+        fail Refused { why: "Too far from the centre of the sector" }
+    }
+    for i in sector.stations {
+        let station = g.stations[i]
+        if core.distance(station.position, place.position).to_f64() < MIN_DISTANCE {
+            fail Refused { why: "Too close to ${station.name}" }
+        }
+    }
+    for gate in sector.gates {
+        if core.distance(place.position, gate.position).to_f64() < MIN_DISTANCE { fail Refused { why: "Too close to a gate" } }
+    }
+}
+
+/// Founds a construction site for the price of `station_cost`. It buys its materials from freighters and is
+/// finished some minutes after the last delivery (`Event.StationBuilt`). Returns its number.
+pub fn Galaxy.build_station(mut g: Galaxy, kind: data.StationType, place: Place) -> u64 fails { Refused } {
+    g.check_site(kind, place)?
+    let cost = station_cost(kind)
+    if cost.total() > g.credits { fail Refused { why: "Not enough credits" } }
+    let name = station_name(mut g, kind)
+    let station = g.add_station(kind, name.clone(), place, .Player)
+    g.stations[station].credits = cost.deposit
+    start_construction(mut g, station)
+    book(mut g, -cost.total(), "Founded $name", .Stations, .Some(.Station(station)))
+    tell(mut g, .Company, "Construction of $name has begun in ${g.sectors[place.sector].name}")
+    station
+}
+
+/// Moves credits from the company to one of its stations, or back if negative.
+pub fn Galaxy.transfer_station_credits(mut g: Galaxy, station: u64, amount: i64) fails { Refused } {
+    if station >= g.stations.len() || g.stations[station].owner != .Player { fail Refused { why: "Not your station" } }
+    if amount > g.credits || -amount > g.stations[station].credits { fail Refused { why: "Not enough credits" } }
+    g.stations[station].credits += amount
+    let way = if amount > 0 { "to" } else { "from" }
+    book(mut g, -amount, "Transfer $way ${g.stations[station].name}", .Stations, .Some(.Station(station)))
+}
+
+/// The credits a company station keeps; what it earns above that goes to the company every minute.
+pub fn Galaxy.set_station_budget(mut g: Galaxy, station: u64, budget: i64) fails { Refused } {
+    if station >= g.stations.len() || g.stations[station].owner != .Player { fail Refused { why: "Not your station" } }
+    g.stations[station].budget = std.num.max(budget, 0)
+}

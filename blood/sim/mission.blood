@@ -1,0 +1,43 @@
+namespace sim
+
+@derive(Eq, core.Saved)
+pub struct Mission {
+    pub id: u32
+    pub kind: Kind
+    pub title: str
+    pub text: str
+    pub state: State = .Offered
+    /// Credits.
+    pub reward: i64
+    /// Who asks for it, and how much the standing with them changes.
+    pub client: Option<data.Faction> = .None
+    pub standing: f64 = 0.03
+    /// Where it leads, as far as it applies.
+    pub station: Option<u64> = .None
+    pub sector: Option<u64> = .None
+    pub ship: Option<u32> = .None
+    pub ware: Option<data.Ware> = .None
+    /// Units, or seconds.
+    pub progress: f64 = 0.0
+    pub goal: f64 = 1.0
+    /// An offer ends then.
+    pub expires: f64
+    /// Seconds to do it in once accepted, and until when that is.
+    pub time_limit: f64 = 1800.0
+    pub deadline: Option<f64> = .None
+    /// Escorts: seconds the ship was under way.
+    pub under_way: f64 = 0.0
+    /// When it was looked at last, and when it ended.
+    pub checked: Option<f64> = .None
+    pub finished: f64 = 0.0
+}
+
+@derive(Copy, Eq, Show, std.EnumTag, core.Saved)
+pub enum Kind { Deliver, Courier, Bounty, Escort, Supply, Patrol, Story(Step) }
+
+/// The opening for a new player, one after the other.
+@derive(Copy, Eq, Show, std.EnumTag, core.Saved)
+pub enum Step { Dock, Trade, Fight, Freighter, Automate }
+
+@derive(Copy, Eq, Show, std.EnumTag, core.Saved)
+pub enum State { Offered, Active, Done, Failed }

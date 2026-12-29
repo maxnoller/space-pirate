@@ -1,0 +1,107 @@
+namespace sim
+
+/// A ship as the simulation knows it. In the loaded sector the world flies it (`in_world`) and reports back;
+/// everywhere else the simulation moves it.
+@derive(Eq, core.Saved)
+pub struct Ship {
+    /// Never used twice. A ship's slot, its place in `Galaxy.ships`, is taken by another one after its end.
+    pub id: u32
+    pub name: str
+    pub class: data.ShipClass
+    pub owner: data.Faction
+    /// Empty without a pilot.
+    pub pilot: str = ""
+    /// 0 is a rookie, 5 an ace. Speeds up loading and mining, helps in fights, grows with experience.
+    pub skill: f64 = UNTRAINED
+    /// Credits per hour, paid by the player's company.
+    pub wage: i64 = 0
+
+    pub sector: u64
+    pub position: math.Vec3
+    pub velocity: math.Vec3 = math.Vec3.ZERO
+    pub rotation: math.Quat = math.Quat.IDENTITY
+    /// The station it is docked at.
+    pub docked: Option<u64> = .None
+    /// Shares, 0..=1.
+    pub hull: f64 = 1.0
+    pub shield: f64 = 1.0
+    /// In the order it was loaded, never 0 units.
+    pub cargo: Vec<data.Amount> = []
+
+    /// The first one is the current one.
+    pub orders: Vec<Order> = []
+    pub task: Task = .Idle
+    pub plan: Plan = Plan {}
+    pub deal: Option<Deal> = .None
+    /// The job a faction's ship returns to when its orders run out, and which its replacement inherits.
+    pub duty: Option<Order> = .None
+    /// Flown by the world.
+    pub in_world: bool = false
+
+    /// The last trades of a company ship, newest last.
+    pub history: Vec<Trade> = []
+    /// Sales minus purchases, and the number of sales.
+    pub profit: i64 = 0
+    pub trips: i64 = 0
+    pub kills: i64 = 0
+    /// Who shot at it last, and when.
+    pub attacker: Option<u32> = .None
+    pub attacked_at: f64 = LONG_AGO
+
+    /// The time this ship has been worked out to, the time it waits for, and when it looks for enemies again.
+    pub clock: f64
+    pub wake: f64 = 0.0
+    pub next_scan: f64 = 0.0
+}
+
+/// The skill of a ship without a pilot.
+priv const UNTRAINED: f64 = 2.0
+
+@derive(Copy, Eq, core.Saved)
+pub struct Trade {
+    pub time: f64
+    pub side: Side
+    pub ware: data.Ware
+    pub amount: i64
+    /// Credits per unit.
+    pub price: i64
+    pub station: u64
+}
+
+/// Seen from the ship.
+@derive(Copy, Eq, Show, std.EnumTag, core.Saved)
+pub enum Side { Buy, Sell }
+
+/// Units of a ware aboard.
+pub fn Ship.units(s: Ship, ware: data.Ware) -> i64 {
+    for load in s.cargo { if load.ware == ware { return load.units } }
+    0
+}
+
+/// m³
+pub fn Ship.cargo_volume(s: Ship) -> f64 {
+    let total = 0.0f64
+    for load in s.cargo { total += load.ware.volume() * load.units.to_f64() }
+    total
+}
+
+pub fn Ship.cargo_free(s: Ship) -> f64 { data.CLASSES[s.class.tag()].cargo - s.cargo_volume() }
+
+/// How many more units of a ware fit in.
+pub fn Ship.fits(s: Ship, ware: data.Ware) -> i64 { ((s.cargo_free() + 0.001) / ware.volume()).to_i64() }
+
+priv fn stow(mut s: Ship, ware: data.Ware, units: i64) {
+    for load in mut s.cargo {
+        if load.ware == ware {
+            load.units += units
+            return
+        }
+    }
+    s.cargo.push(data.Amount { ware, units })
+}
+
+/// `units` is not more than there is.
+priv fn unstow(mut s: Ship, ware: data.Ware, units: i64) {
+    for load in mut s.cargo { if load.ware == ware { load.units -= units } }
+    s.cargo.retain { load => load.units > 0 }
+}

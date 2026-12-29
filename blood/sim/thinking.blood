@@ -1,0 +1,414 @@
+/// Turns orders into tasks. A ship thinks when a task has ended, never while one is under way.
+namespace sim
+
+/// Chooses the next task from the first order.
+priv fn think(mut g: Galaxy, ship: u64) {
+    if g.ships[ship].orders.is_empty() {
+        let .Some(duty) = g.ships[ship].duty else { return }
+        if is_player(g, ship) { return }
+        g.ships[ship].orders = [duty]
+    }
+    let order = g.ships[ship].orders[0]
+    match order {
+        .Hold => { if g.ships[ship].docked is .None { let _ = look_around(mut g, ship) } }
+        .Move { sector, position } => { if go_to(mut g, ship, sector, position) { finish_order(mut g, ship) } }
+        .Dock { station } => { if go_dock(mut g, ship, station) { finish_order(mut g, ship) } }
+        .Trade { ware, amount, from, to } => {
+            if g.ships[ship].deal is .None && !g.ships[ship].plan.begun {
+                g.ships[ship].plan.begun = true
+                make_deal(mut g, ship, Deal { ware, amount, from, to, delivering: from is .None })
+            }
+            if !run_deal(mut g, ship) { finish_order(mut g, ship) }
+        }
+        .AutoTrade(route) | .Supply { route, .. } => auto_trade(mut g, ship, order, route)
+        .Mine { sector, ware, station, max_jumps } => mine(mut g, ship, order, sector, ware, station, max_jumps)
+        .Patrol { sector, .. } => patrol(mut g, ship, sector)
+        .Escort { ship: ward, any } => escort(mut g, ship, ward, any)
+        .Attack { ship: target } => hunt(mut g, ship, target)
+        .Raid { home, wing } => raid(mut g, ship, home, wing)
+        .WaitFor { ship: other, until } => wait_for(mut g, ship, other, until)
+    }
+}
+
+priv fn replace_orders(mut g: Galaxy, ship: u64, move orders: Vec<Order>) {
+    drop_deal(mut g, ship)
+    g.ships[ship].orders = orders
+    g.ships[ship].plan = Plan {}
+    g.ships[ship].clock = g.ships[ship].clock.max(g.time)
+    set_idle(mut g, ship, 0.0)
+    g.events.push(.OrdersChanged { ship: g.ships[ship].id })
+}
+
+/// On to the next order, or back to its duty.
+priv fn finish_order(mut g: Galaxy, ship: u64) {
+    drop_deal(mut g, ship)
+    g.ships[ship].plan = Plan {}
+    if !g.ships[ship].orders.is_empty() { g.ships[ship].orders.drop_front(1) }
+    if g.ships[ship].orders.is_empty() && g.ships[ship].duty is .Some(duty) { g.ships[ship].orders = [duty] }
+    set_idle(mut g, ship, 0.0)
+    g.events.push(.OrdersChanged { ship: g.ships[ship].id })
+}
+
+/// True once the ship is near that place; otherwise it is on its way.
+priv fn go_to(mut g: Galaxy, ship: u64, sector: u64, position: math.Vec3) -> bool {
+    if !go_to_sector(mut g, ship, sector) { return false }
+    // Real pilots do not stop on a point.
+    let near = if g.ships[ship].in_world { 1500.0 } else { NEAR }
+    let distance = g.ships[ship].position.distance_sq(position).to_f64()
+    if g.ships[ship].docked is .None && distance < near * near { return true }
+    set_task(mut g, ship, .Goto { position, follow: .None })
+    false
+}
+
+priv fn go_to_sector(mut g: Galaxy, ship: u64, sector: u64) -> bool {
+    let here = g.ships[ship].sector
+    if here == sector { return true }
+    let way = way_to(g, here, sector)
+    if way.jumps == UNREACHABLE {
+        finish_order(mut g, ship)
+        return false
+    }
+    set_task(mut g, ship, .Gate { to: way.next, position: gate_between(g.sectors, here, way.next) })
+    false
+}
+
+priv fn go_dock(mut g: Galaxy, ship: u64, station: u64) -> bool {
+    if g.ships[ship].docked == .Some(station) { return true }
+    if go_to_sector(mut g, ship, g.stations[station].sector) {
+        set_task(mut g, ship, .Dock { station, position: g.stations[station].position, landing: false })
+    }
+    false
+}
+
+/// To the nearest friendly station, where ships are mended. False if there is none or it is docked already.
+priv fn go_repair(mut g: Galaxy, ship: u64) -> bool {
+    let .Some(station) = nearest_station(g, ship) else { return false }
+    if g.ships[ship].docked is .Some(_) { return false }
+    let _ = go_dock(mut g, ship, station)
+    true
+}
+
+// --- Trading ----------------------------------------------------------------------------------------------
+
+/// Carries the ship's deal one step further. False when it is over, done or not.
+priv fn run_deal(mut g: Galaxy, ship: u64) -> bool {
+    let .Some(deal) = g.ships[ship].deal else { return false }
+    let ware = deal.ware
+    if !deal.delivering && deal.from is .Some(from) {
+        if !go_dock(mut g, ship, from) { return g.ships[ship].deal is .Some(_) }
+        let price = g.stations[from].price(ware)
+        let amount = std.num.min(deal.amount, std.num.min(g.stations[from].units(ware), g.ships[ship].fits(ware)))
+        let is_ours = g.ships[ship].owner == .Player
+        if is_ours { amount = std.num.min(amount, g.credits / price) }
+        let is_bought = amount > 0 && {
+            buy(mut g, ship, ware, amount) catch { Refused { .. } => { amount = 0 } }
+            amount > 0
+        }
+        if !is_bought {
+            if is_ours { tell(mut g, .Trade, "${g.ships[ship].name} could not buy ${ware.name()} at ${g.stations[from].name}") }
+            drop_deal(mut g, ship)
+            return false
+        }
+        // The goods are aboard, or fewer than planned: only the buyer's shelf space stays reserved.
+        make_deal(mut g, ship, Deal { ware, amount, from: deal.from, to: deal.to, delivering: true, cost: price * amount })
+    }
+    let .Some(to) = deal.to else {
+        drop_deal(mut g, ship)
+        return false
+    }
+    if !go_dock(mut g, ship, to) { return g.ships[ship].deal is .Some(_) }
+    let _ = sell_all(mut g, ship, ware)
+    drop_deal(mut g, ship)
+    false
+}
+
+/// Sells as much of a ware as the station takes and can pay. Returns the number of units.
+priv fn sell_all(mut g: Galaxy, ship: u64, ware: data.Ware) -> i64 {
+    let .Some(station) = g.ships[ship].docked else { return 0 }
+    let s = g.stations[station]
+    if !s.buys(ware) { return 0 }
+    let .Some(i) = s.shelf(ware) else { return 0 }
+    let shelf = s.shelves[i]
+    let amount = std.num.min(g.ships[ship].units(ware), std.num.min(shelf.room(), funds_for(s, shelf) / shelf.price()))
+    if amount <= 0 { return 0 }
+    sell(mut g, ship, ware, amount) catch { Refused { .. } => { return 0 } }
+    amount
+}
+
+/// Whether the ship ended up with another order or task than it began to think about.
+priv fn is_distracted(g: Galaxy, ship: u64, order: Order) -> bool {
+    let s = g.ships[ship]
+    s.orders.is_empty() || s.orders[0] != order || s.task != .Idle
+}
+
+/// `AutoTrade` and `Supply`: which stations come into question is decided by `search_ware`.
+priv fn auto_trade(mut g: Galaxy, ship: u64, order: Order, route: Route) {
+    if g.ships[ship].plan.searching {
+        g.ships[ship].wake = g.ships[ship].clock + 5.0
+        return
+    }
+    if g.ships[ship].deal is .Some(_) && (run_deal(mut g, ship) || is_distracted(g, ship, order)) { return }
+    if !g.ships[ship].cargo.is_empty() {
+        let reach = if g.ships[ship].owner == .Player { route.max_jumps + 1 } else { 6 }
+        if get_rid_of_cargo(mut g, ship, reach) { return }
+    }
+    queue_search(mut g, ship)
+    g.ships[ship].wake = g.ships[ship].clock + 5.0
+}
+
+/// Takes what is left in the hold wherever it pays best. False if nobody wants it.
+priv fn get_rid_of_cargo(mut g: Galaxy, ship: u64, max_jumps: i64) -> bool {
+    for load in g.ships[ship].cargo.clone() {
+        let ware = load.ware
+        if sell_all(mut g, ship, ware) > 0 && g.ships[ship].units(ware) == 0 { continue }
+        let buyer = find_buyer(g, ship, ware, max_jumps, 1.0)
+        if buyer is .Some(_) && buyer != g.ships[ship].docked {
+            bring(mut g, ship, ware, buyer)
+            return true
+        }
+        // Dumped: a hold full of goods nobody buys helps no faction.
+        let units = g.ships[ship].units(ware)
+        if g.ships[ship].owner != .Player { unstow(mut g.ships[ship], ware, units) }
+    }
+    false
+}
+
+/// Sets out to sell all there is of a ware at a station.
+priv fn bring(mut g: Galaxy, ship: u64, ware: data.Ware, station: Option<u64>) {
+    let amount = g.ships[ship].units(ware)
+    make_deal(mut g, ship, Deal { ware, amount, from: .None, to: station, delivering: true })
+    let _ = run_deal(mut g, ship)
+}
+
+/// The answer to `queue_search`. No deal means the market has nothing worth flying for.
+priv fn trade_found(mut g: Galaxy, ship: u64, deal: Option<Deal>) {
+    let now = g.ships[ship].clock.max(g.time)
+    if deal is .Some(d) {
+        make_deal(mut g, ship, d)
+        g.ships[ship].wake = g.ships[ship].wake.min(now)
+        return
+    }
+    if g.ships[ship].docked is .None && g.ships[ship].task == .Idle {
+        if nearest_station(g, ship) is .Some(station) { let _ = go_dock(mut g, ship, station) }
+        return
+    }
+    g.ships[ship].wake = now + g.rng.randf_range(45.0, 90.0)
+}
+
+// --- Mining -----------------------------------------------------------------------------------------------
+
+priv fn mine(
+    mut g: Galaxy, ship: u64, order: Order, sector: u64, wanted: Option<data.Ware>, station: Option<u64>, max_jumps: i64,
+) {
+    if g.ships[ship].deal is .Some(_) && (run_deal(mut g, ship) || is_distracted(g, ship, order)) { return }
+    let .Some(i) = richest_field(g.sectors[sector], wanted) else {
+        finish_order(mut g, ship)
+        return
+    }
+    let field = g.sectors[sector].fields[i]
+    let enough = data.CLASSES[g.ships[ship].class.tag()].cargo * 0.08
+    let is_docked = g.ships[ship].docked is .Some(_)
+    if g.ships[ship].cargo_free() < enough || (is_docked && !g.ships[ship].cargo.is_empty()) {
+        if is_docked { for load in g.ships[ship].cargo.clone() { let _ = sell_all(mut g, ship, load.ware) } }
+        if !g.ships[ship].cargo.is_empty() {
+            let ware = if g.ships[ship].units(field.ware) > 0 { field.ware } else { g.ships[ship].cargo[0].ware }
+            let buyer = station
+            let is_open = if station is .Some(b) { g.stations[b].buys(ware) && g.stations[b].room(ware) > 0 } else { false }
+            if !is_open {
+                // Faction miners wait rather than ruin the price; that leaves the market worth something to the
+                // player.
+                buyer = find_buyer(g, ship, ware, max_jumps, if g.ships[ship].owner == .Player { 1.0 } else { 0.65 })
+            }
+            if buyer is .Some(_) && buyer != g.ships[ship].docked {
+                bring(mut g, ship, ware, buyer)
+                return
+            }
+            if g.ships[ship].cargo_free() < enough {
+                // Every refinery is full: wait.
+                g.ships[ship].wake = g.ships[ship].clock + 45.0
+                return
+            }
+        }
+    }
+    if !go_to_sector(mut g, ship, sector) { return }
+    let spot = match g.ships[ship].plan.spot {
+        .Some(spot) => spot
+        .None => field.position.add(random_offset(mut g.rng, field.radius * 0.6))
+    }
+    g.ships[ship].plan.spot = .Some(spot)
+    set_task(mut g, ship, .Mine { position: spot })
+}
+
+// --- Fighting ---------------------------------------------------------------------------------------------
+
+/// From one place of the sector to the next, with pauses.
+priv fn patrol(mut g: Galaxy, ship: u64, sector: u64) {
+    if wants_out(g.ships[ship]) && go_repair(mut g, ship) { return }
+    if !go_to_sector(mut g, ship, sector) || look_around(mut g, ship) { return }
+    if take_a_break(mut g, ship, 8.0, 25.0) { return }
+    let place = place_of_interest(mut g, sector)
+    let position = place.add(random_offset(mut g.rng, 1800.0))
+    set_task(mut g, ship, .Goto { position, follow: .None })
+}
+
+/// Every other time: a pause of so many seconds before the next place.
+priv fn take_a_break(mut g: Galaxy, ship: u64, shortest: f64, longest: f64) -> bool {
+    if g.ships[ship].plan.arrived && g.ships[ship].docked is .None {
+        g.ships[ship].plan.arrived = false
+        g.ships[ship].wake = g.ships[ship].clock + g.rng.randf_range(shortest, longest)
+        return true
+    }
+    g.ships[ship].plan.arrived = true
+    false
+}
+
+/// A gate, station or field, where there is something to see.
+priv fn place_of_interest(mut g: Galaxy, sector: u64) -> math.Vec3 {
+    let s = g.sectors[sector]
+    let gates = s.gates.len()
+    let stations = s.stations.len()
+    let last = (gates + stations + s.fields.len()).to_i32() - 1
+    let pick = g.rng.randi_range(0, last).to_u64()
+    if pick < gates {
+        s.gates[pick].position
+    } else if pick < gates + stations {
+        g.stations[s.stations[pick - gates]].position
+    } else {
+        s.fields[pick - gates - stations].position
+    }
+}
+
+priv fn escort(mut g: Galaxy, ship: u64, ward_id: Option<u32>, any: bool) {
+    let .Some(ward) = slot_of(g, ward_id) else {
+        if any {
+            let next = find_ward(mut g, ship)
+            g.ships[ship].orders[0] = .Escort { ship: next, any }
+            g.ships[ship].wake = g.ships[ship].clock + 20.0
+        } else {
+            finish_order(mut g, ship)
+        }
+        return
+    }
+    if wants_out(g.ships[ship]) && go_repair(mut g, ship) { return }
+    if !go_to_sector(mut g, ship, g.ships[ward].sector) { return }
+    if g.time - g.ships[ward].attacked_at < 20.0 && slot_of(g, g.ships[ward].attacker) is .Some(attacker) {
+        if attacker != ship && can_attack(g.ships[ship], g.ships[attacker]) {
+            attack(mut g, ship, attacker)
+            return
+        }
+    }
+    if look_around(mut g, ship) { return }
+    let place = g.ships[ward].position
+    let distance = g.ships[ship].position.distance_sq(place).to_f64()
+    if g.ships[ward].docked is .Some(_) {
+        if g.ships[ship].docked is .None && distance > 3000.0 * 3000.0 {
+            let position = place.add(random_offset(mut g.rng, 1500.0))
+            set_task(mut g, ship, .Goto { position, follow: .None })
+        }
+        return
+    }
+    if distance < 6000.0 * 6000.0 && !g.ships[ship].in_world {
+        // In formation; nobody is there to see how.
+        g.ships[ship].position = place.add(core.vec3(200.0, 60.0, 200.0))
+        g.ships[ship].velocity = g.ships[ward].velocity
+        g.ships[ship].wake = g.ships[ship].clock + 3.0
+        return
+    }
+    // Aims ahead of the ward, which moves at travel speed.
+    let ahead = place.add(g.ships[ward].velocity.scale(1.5))
+    let position = ahead.add(random_offset(mut g.rng, 300.0))
+    set_task(mut g, ship, .Goto { position, follow: ward_id })
+    g.ships[ship].wake = g.ships[ship].clock + 1.0
+}
+
+/// A big freighter of the escort's own faction, preferably in its sector.
+priv fn find_ward(mut g: Galaxy, ship: u64) -> Option<u32> {
+    let all: Vec<u32> = []
+    let near: Vec<u32> = []
+    for slot in g.fleet {
+        let other = g.ships[slot]
+        if other.owner != g.ships[ship].owner || !(other.class is .Drover | .Mule | .Quarry) { continue }
+        all.push(other.id)
+        if other.sector == g.ships[ship].sector { near.push(other.id) }
+    }
+    if !near.is_empty() { return .Some(near[g.rng.index(near.len())]) }
+    if all.is_empty() { .None } else { .Some(all[g.rng.index(all.len())]) }
+}
+
+/// Follows one ship wherever it goes.
+priv fn hunt(mut g: Galaxy, ship: u64, target_id: u32) {
+    let target = g.slot(target_id) ?? ship
+    if target == ship {
+        finish_order(mut g, ship)
+        return
+    }
+    if wants_out(g.ships[ship]) && go_repair(mut g, ship) { return }
+    if !go_to_sector(mut g, ship, g.ships[target].sector) { return }
+    let place = g.ships[target].position
+    if g.ships[target].docked is .None {
+        attack(mut g, ship, target)
+    } else if g.ships[ship].position.distance_sq(place).to_f64() > 4000.0 * 4000.0 {
+        let position = place.add(random_offset(mut g.rng, 2000.0))
+        set_task(mut g, ship, .Goto { position, follow: .None })
+    }
+}
+
+/// Pirates: hunt as a pack in a sector for a while, bring loot home, choose the next sector.
+priv fn raid(mut g: Galaxy, ship: u64, home: u64, wing: i64) {
+    if g.ships[ship].docked is .Some(_) {
+        for load in g.ships[ship].cargo.clone() {
+            if sell_all(mut g, ship, load.ware) == 0 { unstow(mut g.ships[ship], load.ware, load.units) }
+        }
+        if g.ships[ship].plan.lie_low {
+            g.ships[ship].plan.lie_low = false
+            g.ships[ship].wake = g.ships[ship].clock + g.rng.randf_range(300.0, 800.0)
+            return
+        }
+    } else {
+        let is_loaded = g.ships[ship].cargo_volume() > data.CLASSES[g.ships[ship].class.tag()].cargo * 0.4
+        if is_loaded || wants_out(g.ships[ship]) || g.ships[ship].plan.lie_low {
+            if home_base(g, ship) is .Some(den) {
+                let _ = go_dock(mut g, ship, den)
+                return
+            }
+        }
+    }
+    let ground = hunting_ground(mut g, ship, home, wing)
+    if !go_to_sector(mut g, ship, ground) || look_around(mut g, ship) { return }
+    if take_a_break(mut g, ship, 15.0, 40.0) { return }
+    // Gates are the best place to wait: everybody passes, and stations are far away.
+    let slot = if g.ships[ship].plan.hunt is .Some(hunt) { hunt.slot } else { 0 }
+    let gates = g.sectors[ground].gates.len()
+    let gate = g.sectors[ground].gates[core.hash_ints([slot, wing]).to_u64() % gates]
+    let position = gate.position.add(random_offset(mut g.rng, 2500.0))
+    set_task(mut g, ship, .Goto { position, follow: .None })
+}
+
+/// The nearest station of its own faction.
+priv fn home_base(g: Galaxy, ship: u64) -> Option<u64> {
+    let here = g.ships[ship].sector
+    let best: Option<u64> = .None
+    let fewest = std.i64.MAX
+    for i in 0..g.stations.len() {
+        let station = g.stations[i]
+        if station.owner != g.ships[ship].owner || !station.is_built() { continue }
+        let jumps = hops(g, here, station.sector)
+        if jumps < fewest {
+            best = .Some(i)
+            fewest = jumps
+        }
+    }
+    best
+}
+
+/// An escorted freighter waits until its escort, the player, is there, but not forever.
+priv fn wait_for(mut g: Galaxy, ship: u64, other_id: u32, until: Option<f64>) {
+    let limit = until ?? g.time + 600.0
+    g.ships[ship].orders[0] = .WaitFor { ship: other_id, until: .Some(limit) }
+    if g.slot(other_id) is .Some(other) && g.time <= limit {
+        let is_here = g.ships[other].sector == g.ships[ship].sector
+        let distance = g.ships[other].position.distance_sq(g.ships[ship].position).to_f64()
+        if !is_here || distance >= 8000.0 * 8000.0 { return }
+    }
+    finish_order(mut g, ship)
+}

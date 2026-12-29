@@ -1,0 +1,451 @@
+/// Factions as actors: standing with each other and the player, replacing lost ships, wars over border
+/// sectors, new stations where a ware is short.
+namespace sim
+
+@derive(Eq, core.Saved)
+pub struct Standing {
+    /// With the player, -1 (hostile) to 1 (allied).
+    pub reputation: f64 = 0.0
+    /// Credits.
+    pub treasury: i64 = TREASURY
+    /// With the others by `Faction.tag()`, -1..=1. The same in both directions.
+    pub relations: Vec<f64>
+}
+
+@derive(Eq, core.Saved)
+pub struct Rebuild {
+    pub class: data.ShipClass
+    pub owner: data.Faction
+    pub duty: Option<Order>
+    pub since: f64
+}
+
+/// A pilot looking for work. `wage` is per hour, `fee` is paid once.
+@derive(Eq, core.Saved)
+pub struct Recruit { pub id: u32, pub name: str, pub skill: f64, pub wage: i64, pub fee: i64 }
+
+priv const TREASURY: i64 = 20_000_000
+/// At this standing and below factions shoot at each other; from its opposite on they are friends.
+priv const HOSTILE: f64 = -0.5
+/// A pirate pack changes its hunting ground this often.
+priv const HUNT_TIME: f64 = 1200.0
+/// Pirates leave a new player alone this long.
+priv const GRACE_PERIOD: f64 = 1200.0
+/// A loss no yard could replace for so long is made good from outside.
+priv const CHARTER_AFTER: f64 = 14_400.0
+/// Control lost per minute against a clearly stronger enemy.
+priv const CAPTURE_RATE: f64 = 0.012
+/// For so long one side of a war presses and the other holds.
+priv const OFFENSIVE_TIME: f64 = 7200.0
+priv const MAX_NEW_STATIONS: i64 = 10
+
+priv fn set_up_factions(mut g: Galaxy) {
+    let n = data.FACTIONS.len()
+    for f in data.FACTIONS {
+        let relations = Vec.filled(n, 0.0f64)
+        for other in data.NEIGHBOURS {
+            if f != .Player && f != other && (f.is_pirate() || other.is_pirate()) { relations[other.tag()] = -1.0 }
+        }
+        g.factions.push(Standing { relations })
+    }
+    for (a, b, value) in data.RELATIONS {
+        g.factions[a.tag()].relations[b.tag()] = value
+        g.factions[b.tag()].relations[a.tag()] = value
+    }
+    g.factions[data.Faction.FreeHaulers.tag()].reputation = 0.1
+    g.factions[data.Faction.RedWake.tag()].reputation = -1.0
+    g.factions[data.Faction.Korrin.tag()].reputation = -0.1
+}
+
+// --- Friend or foe ----------------------------------------------------------------------------------------
+
+/// Standing between two factions, -1..=1. With the player it is the reputation.
+pub fn Galaxy.relation(g: Galaxy, a: data.Faction, b: data.Faction) -> f64 {
+    if a == b { return 1.0 }
+    if a == .Player { return g.factions[b.tag()].reputation }
+    if b == .Player { return g.factions[a.tag()].reputation }
+    g.factions[a.tag()].relations[b.tag()]
+}
+
+pub fn Galaxy.is_hostile(g: Galaxy, a: data.Faction, b: data.Faction) -> bool { a != b && g.relation(a, b) <= HOSTILE }
+
+priv fn refresh_hostility(mut g: Galaxy) {
+    let enemies: Vec<u32> = []
+    for a in data.FACTIONS {
+        let bits: u32 = 0
+        for b in data.FACTIONS { if g.is_hostile(a, b) { bits |= 1 << b.tag().to_u32() } }
+        enemies.push(bits)
+    }
+    g.enemies = enemies
+}
+
+/// The same as `is_hostile`, but up to a second old: for what is asked very often.
+priv fn shoots_at(g: Galaxy, a: data.Faction, b: data.Faction) -> bool {
+    if g.enemies.is_empty() { return g.is_hostile(a, b) }
+    g.enemies[a.tag()] >> b.tag().to_u32() & 1 == 1
+}
+
+/// Changes what a faction thinks of the player.
+pub fn Galaxy.change_reputation(mut g: Galaxy, faction: data.Faction, by: f64) {
+    if faction == .Player || by == 0.0 { return }
+    let before = g.factions[faction.tag()].reputation
+    let now = (before + by).clamp(-1.0, 1.0)
+    g.factions[faction.tag()].reputation = now
+    refresh_hostility(mut g)
+    let name = faction.name()
+    if before > HOSTILE && now <= HOSTILE {
+        tell(mut g, .Info, "$name now treats you as an enemy")
+    } else if before <= HOSTILE && now > HOSTILE {
+        tell(mut g, .Info, "$name no longer treats you as an enemy")
+    } else if before < -HOSTILE && now >= -HOSTILE {
+        tell(mut g, .Info, "$name counts you among its friends")
+    }
+}
+
+/// The player's company destroyed a ship.
+priv fn judge_kill(mut g: Galaxy, victim: Ship) {
+    let host = g.sectors[victim.sector].owner
+    if victim.owner.is_pirate() {
+        g.change_reputation(host, 0.012)
+        g.change_reputation(victim.owner, -0.02)
+        return
+    }
+    let weight = match data.CLASSES[victim.class.tag()].size { .Small => 0.6, .Medium => 1.0, .Large => 2.0 }
+    g.change_reputation(victim.owner, -0.12 * weight)
+    for other in data.NEIGHBOURS {
+        if other != victim.owner && g.relation(other, victim.owner) <= HOSTILE { g.change_reputation(other, 0.02 * weight) }
+    }
+}
+
+/// What it costs to settle the charges a faction has against the player. 0 if there are none, or with pirates.
+pub fn Galaxy.fine_cost(g: Galaxy, faction: data.Faction) -> i64 {
+    let value = g.factions[faction.tag()].reputation
+    if faction == .Player || faction.is_pirate() || value > -0.3 { return 0 }
+    core.roundi((-0.3 - value) * 120.0) * 1000 + 5000
+}
+
+/// Pays off a bad reputation so that the faction lets the player dock again. Pirates do not take fines.
+pub fn Galaxy.settle_fine(mut g: Galaxy, faction: data.Faction) fails { Refused } {
+    let cost = g.fine_cost(faction)
+    if cost == 0 { fail Refused { why: "Nothing to settle" } }
+    if cost > g.credits { fail Refused { why: "Not enough credits" } }
+    book(mut g, -cost, "Settled charges with ${faction.name()}", .Fines, .None)
+    g.change_reputation(faction, -0.25 - g.factions[faction.tag()].reputation)
+}
+
+/// What the company knows about a faction. Its name, text and colour are in `data`, how it stands with the
+/// others says `Galaxy.relation`.
+@derive(Eq)
+pub struct FactionInfo {
+    pub sectors: u64 = 0
+    pub stations: u64 = 0
+    pub ships: u64 = 0
+    pub freighters: u64 = 0
+    pub miners: u64 = 0
+    pub warships: u64 = 0
+    /// Credits.
+    pub treasury: i64
+    pub allies: Vec<data.Faction> = []
+    pub enemies: Vec<data.Faction> = []
+}
+
+pub fn Galaxy.faction_info(g: Galaxy, faction: data.Faction) -> FactionInfo {
+    let out = FactionInfo { treasury: if faction == .Player { g.credits } else { g.factions[faction.tag()].treasury } }
+    for sector in g.sectors { if sector.owner == faction { out.sectors += 1 } }
+    for station in g.stations { if station.owner == faction { out.stations += 1 } }
+    for slot in g.fleet {
+        if g.ships[slot].owner != faction { continue }
+        out.ships += 1
+        match data.CLASSES[g.ships[slot].class.tag()].role {
+            .Freighter => out.freighters += 1
+            .Miner => out.miners += 1
+            .Fighter | .Escort => out.warships += 1
+        }
+    }
+    for other in data.FACTIONS {
+        if other == faction { continue }
+        if g.relation(faction, other) >= -HOSTILE { out.allies.push(other) }
+        if g.is_hostile(faction, other) { out.enemies.push(other) }
+    }
+    out
+}
+
+// --- Ships and pilots -------------------------------------------------------------------------------------
+
+priv fn pilot_name(mut rng: core.Rng) -> str {
+    let first = rng.index(PILOT_FIRST.len())
+    let last = rng.index(PILOT_LAST.len())
+    "${PILOT_FIRST[first]} ${PILOT_LAST[last]}"
+}
+
+/// Gives a faction's ship its pilot.
+priv fn crew(mut g: Galaxy, ship: u64) {
+    g.ships[ship].pilot = pilot_name(mut g.rng)
+    g.ships[ship].skill = core.snapped(g.rng.randf_range(1.0, 4.0), 0.1)
+}
+
+/// Every few seconds: some of the losses, and the pilots looking for work.
+priv fn update_factions(mut g: Galaxy) {
+    for _ in 0..std.num.min(4, g.rebuilds.len()) {
+        let request = g.rebuilds[0]
+        g.rebuilds.drop_front(1)
+        if !replace_ship(mut g, request) { g.rebuilds.push(request) }
+    }
+    if g.recruits.len() < 6 || due(mut g, .Recruits, 900.0) {
+        if g.recruits.len() >= 6 { g.recruits.drop_front(1) }
+        let talent = g.rng.randf_range(0.5, 3.0)
+        let skill = core.snapped((talent + g.rng.randf_range(0.0, 1.5)).clamp(0.5, 4.5), 0.1)
+        let id = take_id(mut g)
+        g.recruits.push(Recruit {
+            id
+            name: pilot_name(mut g.rng)
+            skill
+            wage: 900 + core.roundi(skill * skill * 32.0) * 10
+            fee: 1000 + core.roundi(skill * 80.0) * 10
+        })
+    }
+}
+
+/// Orders a lost ship anew at the best yard. False if it has to wait.
+priv fn replace_ship(mut g: Galaxy, request: Rebuild) -> bool {
+    let best: Option<u64> = .None
+    let best_score: u64 = 10
+    for i in 0..g.stations.len() {
+        let yard = g.stations[i]
+        if !data.STATIONS[yard.kind.tag()].yard || !yard.is_built() || yard.queue.len() >= MAX_QUEUE { continue }
+        if yard.owner == .Player || shoots_at(g, request.owner, yard.owner) { continue }
+        let score = yard.queue.len() + if yard.owner == request.owner { 0 } else { 2 }
+        if score < best_score && missing_material(yard, request.class) is .None {
+            best = .Some(i)
+            best_score = score
+        }
+    }
+    if best is .Some(yard) {
+        let price = (data.CLASSES[request.class.tag()].price.to_f64() * 0.5).to_i64()
+        g.factions[request.owner.tag()].treasury -= price
+        g.stations[yard].credits += price
+        g.stations[yard].queue.push(Build { class: request.class, owner: request.owner, duty: request.duty })
+        return true
+    }
+    if g.time - request.since <= CHARTER_AFTER { return false }
+    let home = g.stations.find_index { station => station.owner == request.owner }
+    if home is .Some(station) {
+        let ship = place_ship(mut g, request.class, place_of(g, station), request.owner)
+        g.ships[ship].docked = .Some(station)
+        crew(mut g, ship)
+        g.ships[ship].duty = request.duty
+        g.stats.ships_chartered += 1
+        return true
+    }
+    false
+}
+
+priv fn place_of(g: Galaxy, station: u64) -> Place {
+    Place { sector: g.stations[station].sector, position: g.stations[station].position }
+}
+
+/// The sector a pack hunts in for now: the same for all its ships, without them having to talk.
+priv fn hunting_ground(mut g: Galaxy, ship: u64, home: u64, wing: i64) -> u64 {
+    let slot = (g.time / HUNT_TIME + wing.to_f64() * 0.37).to_i64()
+    if g.ships[ship].plan.hunt is .Some(hunt) && hunt.slot == slot { return hunt.sector }
+    let total = 0.0f64
+    let weights: Vec<(u64, f64)> = []
+    for id in g.tables.routes.reach[home] {
+        let sector = g.sectors[id]
+        let is_spared = id == 0 && (g.time < GRACE_PERIOD || g.difficulty == .Easy)
+        if hops(g, home, id) > 3 || is_spared { continue }
+        let lawless = 1.05 - sector.security
+        let weight = lawless * lawless * if sector.owner.is_pirate() { 0.15 } else { 1.0 }
+        weights.push((id, weight))
+        total += weight
+    }
+    let pick = (core.hash_ints([g.seed, wing, slot]) % 10_000).to_f64() / 10_000.0 * total
+    let ground = g.ships[ship].sector
+    for (id, weight) in weights {
+        pick -= weight
+        if pick <= 0.0 {
+            ground = id
+            break
+        }
+    }
+    g.ships[ship].plan.hunt = .Some(Hunt { slot, sector: ground })
+    ground
+}
+
+// --- War and peace ----------------------------------------------------------------------------------------
+
+priv fn set_relation(mut g: Galaxy, a: data.Faction, b: data.Faction, value: f64) {
+    let before = g.relation(a, b)
+    let now = value.clamp(-0.9, 0.8)
+    g.factions[a.tag()].relations[b.tag()] = now
+    g.factions[b.tag()].relations[a.tag()] = now
+    refresh_hostility(mut g)
+    if before > HOSTILE && now <= HOSTILE {
+        tell(mut g, .Info, "War: ${a.name()} and ${b.name()} have broken off all contact")
+    } else if before <= HOSTILE && now > HOSTILE {
+        tell(mut g, .Info, "Ceasefire between ${a.name()} and ${b.name()}")
+    }
+}
+
+/// Lawful factions drift apart and together again, around where they started.
+priv fn drift_apart(mut g: Galaxy) {
+    for i in 0..data.LAWFUL.len() {
+        for j in i + 1..data.LAWFUL.len() {
+            let a = data.LAWFUL[i]
+            let b = data.LAWFUL[j]
+            let base = 0.0f64
+            for (x, y, value) in data.RELATIONS { if (x == a && y == b) || (x == b && y == a) { base = value } }
+            let value = g.relation(a, b)
+            let drift = g.rng.randf_range(-0.08, 0.08)
+            set_relation(mut g, a, b, value + (base - value) * 0.1 + drift)
+        }
+    }
+}
+
+/// Every minute: who holds the border sectors, and where the fleets go next.
+priv fn update_wars(mut g: Galaxy) {
+    for sector in 0..g.sectors.len() { if !g.sectors[sector].core { contest(mut g, sector) } }
+    for f in data.NEIGHBOURS {
+        // Taxes and upkeep: a rich faction spends more, a broke one recovers within a day.
+        let treasury = g.factions[f.tag()].treasury
+        g.factions[f.tag()].treasury = treasury + ((TREASURY - treasury).to_f64() * 0.004).to_i64()
+    }
+    if due(mut g, .Fleets, 600.0) { send_fleets(mut g) }
+}
+
+/// One minute of a border sector.
+priv fn contest(mut g: Galaxy, sector: u64) {
+    let owner = g.sectors[sector].owner
+    let strength: Vec<(data.Faction, f64)> = []
+    for slot in g.sectors[sector].ships {
+        let ship = g.ships[slot]
+        if !ship.class.is_warship() || ship.owner.is_pirate() || ship.owner == .Player { continue }
+        let hull = data.CLASSES[ship.class.tag()].hull * ship.hull
+        if strength.find_index({ entry => entry.0 == ship.owner }) is .Some(i) { strength[i].1 += hull } else { strength.push((ship.owner, hull)) }
+    }
+    let own = 0.0f64
+    let enemy: Option<data.Faction> = .None
+    let other = 0.0f64
+    for (f, hull) in strength {
+        if f == owner { own = hull }
+        if g.is_hostile(f, owner) && (enemy is .None || hull > other) {
+            enemy = .Some(f)
+            other = hull
+        }
+    }
+    let control = g.sectors[sector].control
+    let .Some(winner) = enemy else {
+        g.sectors[sector].control = (control + 0.01).min(1.0)
+        return
+    }
+    control = (control + (own - other) / (own + other) * CAPTURE_RATE).clamp(0.0, 1.0)
+    g.sectors[sector].control = control
+    if control <= 0.0 { capture(mut g, sector, winner) }
+}
+
+priv fn capture(mut g: Galaxy, sector: u64, winner: data.Faction) {
+    let loser = g.sectors[sector].owner
+    g.sectors[sector].owner = winner
+    g.sectors[sector].control = 0.5
+    for station in g.sectors[sector].stations { if g.stations[station].owner == loser { g.stations[station].owner = winner } }
+    set_relation(mut g, winner, loser, g.relation(winner, loser) + 0.1)
+    g.stats.sectors_captured += 1
+    tell(mut g, .Info, "${winner.name()} has taken ${g.sectors[sector].name} from ${loser.name()}")
+}
+
+/// Fleet ships guard their home sector in peace and go to the contested sector in war: most of them on the
+/// side whose offensive it is, a few on the other. So a front moves back and forth.
+priv fn send_fleets(mut g: Galaxy) {
+    let offensive = (g.time / OFFENSIVE_TIME).to_i64()
+    let defenders_press = core.hash_ints([g.seed, offensive]) % 2 == 0
+    for slot in g.fleet {
+        let ship = g.ships[slot]
+        let .Some(.Patrol { sector: post, home, fleet: true }) = ship.duty else { continue }
+        let goal = home
+        if front(g, ship.owner) is .Some(sector) {
+            let is_defending = g.sectors[sector].owner == ship.owner
+            let share: u32 = if is_defending == defenders_press { 3 } else { 1 }
+            if ship.id % 4 < share { goal = sector }
+        }
+        if post == goal { continue }
+        g.ships[slot].duty = .Some(.Patrol { sector: goal, home, fleet: true })
+        if !g.ships[slot].orders.is_empty() && g.ships[slot].orders[0] is .Patrol { home: h, fleet: f, .. } {
+            g.ships[slot].orders[0] = .Patrol { sector: goal, home: h, fleet: f }
+        }
+    }
+}
+
+/// The border sector a faction fights for, if it is at war over one.
+priv fn front(g: Galaxy, faction: data.Faction) -> Option<u64> {
+    if faction == .Player || faction.is_pirate() { return .None }
+    for i in 0..g.sectors.len() {
+        let sector = g.sectors[i]
+        if sector.core { continue }
+        for enemy in data.LAWFUL {
+            if g.is_hostile(faction, enemy) && (sector.owner == faction || sector.owner == enemy) { return .Some(i) }
+        }
+    }
+    .None
+}
+
+// --- Growth -----------------------------------------------------------------------------------------------
+
+/// Now and then a faction founds a factory for the ware the galaxy misses most.
+priv fn expand(mut g: Galaxy) {
+    if g.stats.stations_founded >= MAX_NEW_STATIONS || g.time < 3600.0 { return }
+    if g.stations.any({ station => !station.is_built() && station.owner != .Player }) { return }
+    let .Some((ware, kind)) = scarcest_ware(g) else { return }
+    let sites: Vec<u64> = []
+    for i in 0..g.sectors.len() {
+        let sector = g.sectors[i]
+        if !sector.owner.is_pirate() && sector.owner != .Player && sector.stations.len() < 9 { sites.push(i) }
+    }
+    if sites.is_empty() { return }
+    let site = sites[g.rng.index(sites.len())]
+    let owner = g.sectors[site].owner
+    let position = free_spot(mut g, site, STATION_SPACING)
+    let name = station_name(mut g, kind)
+    let station = g.add_station(kind, name, Place { sector: site, position }, owner)
+    start_construction(mut g, station)
+    if data.STATIONS[kind.tag()].licence is .Some(licence) { g.factions[owner.tag()].treasury -= licence.fee }
+    g.stats.stations_founded += 1
+    tell(mut g, .Info, "${owner.name()} is building a ${kind.name()} in ${g.sectors[site].name}: ${ware.name()} is scarce")
+}
+
+/// The ware whose lawful buyers have the emptiest shelves, and the kind of station that makes it.
+priv fn scarcest_ware(g: Galaxy) -> Option<(data.Ware, data.StationType)> {
+    let worst: Option<(data.Ware, data.StationType)> = .None
+    let worst_fill = 0.3f64
+    for ware in data.WARES {
+        if !ware.is_legal() || g.tables.sellers[ware.tag()].is_empty() { continue }
+        let fill = 0.0f64
+        let count = 0.0f64
+        for counter in g.tables.buyers[ware.tag()] {
+            let buyer = g.stations[counter.station]
+            if buyer.owner.is_pirate() || data.STATIONS[buyer.kind.tag()].trader { continue }
+            fill += buyer.shelves[counter.shelf].fill()
+            count += 1.0
+        }
+        if count == 0.0 || fill / count >= worst_fill { continue }
+        if producer_of(ware) is .Some(kind) {
+            worst = .Some((ware, kind))
+            worst_fill = fill / count
+        }
+    }
+    worst
+}
+
+/// The first kind of station that makes a ware and that a company may build.
+priv fn producer_of(ware: data.Ware) -> Option<data.StationType> {
+    for kind in data.STATION_TYPES { if data.STATIONS[kind.tag()].licence is .Some(_) && makes(kind, ware) { return .Some(kind) } }
+    .None
+}
+
+priv const PILOT_FIRST: [str; 25] = [
+    "Ada", "Bram", "Cyra", "Dov", "Esme", "Falk", "Greer", "Hanno", "Ines", "Joss", "Kaya", "Lio", "Mara", "Nils", "Oona",
+    "Pell", "Quin", "Rhea", "Sten", "Tova", "Uri", "Vesna", "Wren", "Yara", "Zeno",
+]
+priv const PILOT_LAST: [str; 24] = [
+    "Abara", "Birk", "Castellan", "Dray", "Ekholm", "Fenn", "Garrow", "Holt", "Ivers", "Juno", "Kestner", "Lark", "Morrow",
+    "Nakai", "Orlov", "Pryce", "Quill", "Rask", "Sorn", "Tamsin", "Ulver", "Voss", "Wick", "Yates",
+]

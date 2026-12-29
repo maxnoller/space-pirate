@@ -1,0 +1,55 @@
+namespace sim
+
+/// A galaxy in which a lot is under way: trades, fights, missions, a company with ships and a building site.
+priv fn busy_galaxy() -> Galaxy fails { Refused } {
+    let g = Galaxy.new(NewGame { seed: 5, credits: 20_000_000 })
+    let yard = g.stations.find_index({ s => s.kind == .Shipyard }) ?? 0
+    for class in [data.ShipClass.Tern, .Mule, .Burrow] {
+        let id = g.buy_ship(yard, class)?
+        g.hire_pilot(id, .None)?
+        g.set_orders(id, [if class == .Burrow { .Mine { sector: 0, ware: .None, station: .None, max_jumps: 3 } } else { .AutoTrade(Route {}) }])?
+    }
+    let _ = g.build_station(.Refinery, Place { sector: 0, position: math.Vec3 { x: -3000.0, y: 100.0, z: -8000.0 } })?
+    for _ in 0..720 { g.advance(10.0) }
+    g
+}
+
+test "a saved game is the same galaxy, and goes on in the same way" {
+    let g = busy_galaxy()?
+    g.events = []
+    let bytes = g.save()
+    let copy = load_game(bytes)?
+    assert copy == g
+    for _ in 0..360 {
+        g.advance(5.0)
+        copy.advance(5.0)
+    }
+    assert copy == g
+}
+
+test "a loaded ship is not in the 3D world any more" {
+    let g = busy_galaxy()?
+    let id = g.ships[g.fleet[7]].id
+    g.set_in_world(id, true)
+    let copy = load_game(g.save())?
+    assert g.ships[g.fleet[7]].in_world
+    assert !copy.ships[copy.fleet[7]].in_world
+    assert copy.events.is_empty()
+}
+
+test "what cannot be loaded says why" {
+    let g = Galaxy.new(NewGame {})
+    let text = std.text.from_utf8_lossy(g.save())
+    assert text.starts_with("{\"version\":1,")
+    assert problem_with(text) == ""
+    assert problem_with("") == "This is not a saved game"
+    assert problem_with("[1, 2]") == "This is not a saved game"
+    assert problem_with("{\"galaxy\": 1}") == "This is not a saved game"
+    assert problem_with("{\"version\": 2, \"galaxy\": \"in some other way\"}") == "This game was saved by a newer version"
+    assert problem_with("{\"version\": 1, \"galaxy\": {\"seed\": \"x\"}}") == "This saved game is damaged"
+}
+
+priv fn problem_with(text: str) -> str {
+    let _ = load_game(std.bytes.of_str(text)) catch { Unreadable { why } => { return why } }
+    ""
+}

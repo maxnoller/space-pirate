@@ -1,0 +1,48 @@
+/// What the 3D world tells the simulation about the ships it flies (`Ship.in_world`). Reports about a ship
+/// that no longer exists are ignored: it may have ended in the same tick.
+namespace sim
+
+/// The world takes over a ship, or gives it back.
+pub fn Galaxy.set_in_world(mut g: Galaxy, id: u32, in_world: bool) {
+    if g.slot(id) is .Some(ship) { g.ships[ship].in_world = in_world }
+}
+
+pub fn Galaxy.report_motion(mut g: Galaxy, id: u32, position: math.Vec3, velocity: math.Vec3, rotation: math.Quat) {
+    let .Some(ship) = g.slot(id) else { return }
+    g.ships[ship].position = position
+    g.ships[ship].velocity = velocity
+    g.ships[ship].rotation = rotation
+}
+
+/// Hull and shield after a hit, as shares.
+pub fn Galaxy.report_damage(mut g: Galaxy, id: u32, hull: f64, shield: f64, attacker: Option<u32>) {
+    let .Some(ship) = g.slot(id) else { return }
+    g.ships[ship].hull = hull
+    g.ships[ship].shield = shield
+    if slot_of(g, attacker) is .Some(shooter) { react(mut g, ship, shooter) }
+}
+
+/// If it was the player's own ship, `Galaxy.player` is the replacement, docked at a station, when this returns.
+pub fn Galaxy.report_destroyed(mut g: Galaxy, id: u32, killer: Option<u32>) {
+    if g.slot(id) is .Some(ship) { destroy(mut g, ship, slot_of(g, killer)) }
+}
+
+/// The ship has landed. If the station turns it away, it is not docked when this returns.
+pub fn Galaxy.report_docked(mut g: Galaxy, id: u32, station: u64) { if g.slot(id) is .Some(ship) { dock(mut g, ship, station) } }
+
+pub fn Galaxy.undock(mut g: Galaxy, id: u32) { if g.slot(id) is .Some(ship) { undock(mut g, ship) } }
+
+/// The ship flew through the gate that leads to sector `to`.
+pub fn Galaxy.report_gate_jump(mut g: Galaxy, id: u32, to: u64) { if g.slot(id) is .Some(ship) { jump(mut g, ship, to) } }
+
+/// The ship picked up loose cargo, for example ore from a broken rock. Returns the units that fitted.
+pub fn Galaxy.report_collected(mut g: Galaxy, id: u32, ware: data.Ware, units: i64) -> i64 {
+    let .Some(ship) = g.slot(id) else { return 0 }
+    let taken = std.num.min(units, g.ships[ship].fits(ware))
+    if taken <= 0 { return 0 }
+    stow(mut g.ships[ship], ware, taken)
+    taken
+}
+
+/// The ship reached the goal of its current task.
+pub fn Galaxy.report_task_done(mut g: Galaxy, id: u32) { if g.slot(id) is .Some(ship) { task_done(mut g, ship) } }

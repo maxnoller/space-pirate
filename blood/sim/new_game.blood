@@ -1,0 +1,203 @@
+namespace sim
+
+@derive(Copy)
+pub struct NewGame {
+    /// Decides positions, names, stocks and ships, and everything that follows.
+    pub seed: i64 = 1
+    pub credits: i64 = 25_000
+    pub difficulty: Difficulty = .Normal
+}
+
+/// Metres between stations.
+priv const STATION_SPACING: f64 = 5200.0
+
+/// A galaxy as it is when a new game begins.
+pub fn Galaxy.new(options: NewGame) -> Galaxy {
+    let g = empty_galaxy(options)
+    set_up_factions(mut g)
+    build_sectors(mut g)
+    build_stations(mut g)
+    let marlin = g.add_ship(.Marlin, Place { sector: HOME, position: math.Vec3.ZERO }, .Player, "Marlin")
+    g.player = marlin
+    g.last_station = .Some(g.sectors[HOME].stations[0])
+    // The neighbourhood is on the player's map: Cinder Reach, Halden's Ring, Aurum Court, Pale Orchard.
+    for sector in [0u64, 1, 3, 5] { g.sectors[sector].known = true }
+    for f in data.LAWFUL { build_fleet(mut g, f) }
+    build_fleet(mut g, .RedWake)
+    for _ in 0..6 { update_factions(mut g) }
+    begin_step(mut g, .Dock)
+    for _ in data.WARES { log_next_price(mut g) }
+    g
+}
+
+/// Nothing in it yet. For tests; `Galaxy.new` fills it.
+pub fn empty_galaxy(options: NewGame) -> Galaxy {
+    let prices: Vec<Vec<i64>> = []
+    for _ in data.WARES { prices.push([]) }
+    Galaxy {
+        seed: options.seed, difficulty: options.difficulty, credits: options.credits, rng: core.Rng.new(options.seed)
+        due: Vec.filled(JOBS, 0.0), prices
+    }
+}
+
+priv fn build_sectors(mut g: Galaxy) {
+    for i in 0..SECTORS.len() {
+        let plan = SECTORS[i]
+        let seed: i64 = if i == HOME { 11 } else { g.rng.index(100_000).to_i64() }
+        let look = Look {
+            seed, sun_color: plan.sun_color, planet: plan.planet, nebula: plan.nebula, belt_density: plan.belt_density
+        }
+        let _ = g.add_sector(Sector {
+            name: plan.name.clone(), map: plan.map, owner: plan.owner, security: plan.security, core: !plan.border, look
+        })
+    }
+    // The gates and stations the first hours are played around stay where they are, whatever the seed.
+    let ring: u64 = 1
+    let shoals: u64 = 2
+    link(mut g, HOME, core.vec3(14_000.0, 0.0, -9000.0), ring, core.vec3(-15_000.0, 500.0, 2000.0))
+    link(mut g, HOME, core.vec3(-9000.0, -1200.0, 13_000.0), shoals, core.vec3(3000.0, 0.0, -14_000.0))
+    link(mut g, ring, core.vec3(6000.0, -800.0, 14_000.0), shoals, core.vec3(-13_000.0, 900.0, -3000.0))
+    for (a, b) in LINKS {
+        let out = gate_spot(mut g, a, b)
+        let back = gate_spot(mut g, b, a)
+        link(mut g, a, out, b, back)
+    }
+    g.update_routes()
+}
+
+priv fn link(mut g: Galaxy, a: u64, a_gate: math.Vec3, b: u64, b_gate: math.Vec3) {
+    g.sectors[a].gates.push(Gate { to: b, position: a_gate })
+    g.sectors[b].gates.push(Gate { to: a, position: b_gate })
+}
+
+/// Gates lie roughly in the direction of the sector they lead to; up on the map is -Z.
+priv fn gate_spot(mut g: Galaxy, from: u64, to: u64) -> math.Vec3 {
+    let a = g.sectors[from].map
+    let b = g.sectors[to].map
+    let angle = (-(b.y - a.y).to_f64()).atan2((b.x - a.x).to_f64())
+    let spot = math.Vec3.ZERO
+    for i in 0..30 {
+        let turned = angle + g.rng.randf_range(-0.2, 0.2) * (1.0 + i.to_f64() * 0.2)
+        let distance = g.rng.randf_range(14_000.0, 19_000.0)
+        spot = core.vec3(turned.cos(), 0.0, turned.sin()).scale(distance.to_f32())
+        spot.y = g.rng.randf_range(-1200.0, 1200.0).to_f32()
+        if !g.sectors[from].gates.any({ gate => core.distance(spot, gate.position) <= 6000.0 }) { break }
+    }
+    spot
+}
+
+priv fn build_stations(mut g: Galaxy) {
+    let ring: u64 = 1
+    let field = core.vec3(600.0, -150.0, -2800.0)
+    g.sectors[HOME].fields.push(Field { ware: .Ore, position: field, radius: 4000.0, amount: 1.0e6, full: 1.0e6 })
+    let _ = g.add_station(.TradeHub, "Lantern Station", Place { sector: HOME, position: core.vec3(-280.0, 60.0, -760.0) }, .Meridian)
+    let _ = g.add_station(.Refinery, "Cinder Smelting", Place { sector: HOME, position: core.vec3(7200.0, -400.0, -5200.0) }, .Meridian)
+    let _ = g.add_station(.SolarPlant, "Bright Array", Place { sector: HOME, position: core.vec3(-6500.0, 900.0, 3800.0) }, .Meridian)
+    let _ = g.add_station(.Farm, "Halden Greens", Place { sector: ring, position: core.vec3(1500.0, 200.0, -2500.0) }, .FreeHaulers)
+    let _ = g.add_station(.Factory, "Ringworks", Place { sector: ring, position: core.vec3(-5200.0, 0.0, 5600.0) }, .FreeHaulers)
+    let _ = g.add_station(.Shipyard, "Drydock Nine", Place { sector: ring, position: core.vec3(7800.0, -600.0, -4200.0) }, .FreeHaulers)
+    for sector in 0..SECTORS.len() {
+        for kind in SECTORS[sector].stations {
+            let name = station_name(mut g, kind)
+            let position = free_spot(mut g, sector, STATION_SPACING)
+            let _ = g.add_station(kind, name, Place { sector, position }, SECTORS[sector].owner)
+        }
+        for (ware, millions) in SECTORS[sector].fields {
+            if sector == HOME && ware == .Ore { continue }
+            let position = free_spot(mut g, sector, 4000.0)
+            let radius = g.rng.randf_range(3500.0, 6000.0)
+            let amount = 1.0e6 * millions
+            g.sectors[sector].fields.push(Field { ware, position, radius, amount, full: amount })
+        }
+    }
+}
+
+/// A place with `spacing` metres to the stations around it, and away from gates and the centre.
+priv fn free_spot(mut g: Galaxy, sector: u64, spacing: f64) -> math.Vec3 {
+    let spot = math.Vec3.ZERO
+    for i in 0..80 {
+        let angle = g.rng.randf() * std.f64.TAU
+        let distance = g.rng.randf_range(0.02, 1.0).sqrt()
+        let reach = 13_000.0 + i.to_f64() * 80.0
+        spot = core.vec3(angle.cos(), 0.0, angle.sin()).scale(distance.to_f32()).scale(reach.to_f32())
+        spot.y = g.rng.randf_range(-1200.0, 1200.0).to_f32()
+        if is_free(g, sector, spot, spacing) { break }
+    }
+    spot
+}
+
+priv fn is_free(g: Galaxy, sector: u64, spot: math.Vec3, spacing: f64) -> bool {
+    let s = g.sectors[sector]
+    if core.length(spot) <= 3500.0 { return false }
+    if s.stations.any({ i => core.distance(g.stations[i].position, spot).to_f64() <= spacing }) { return false }
+    !s.gates.any({ gate => core.distance(gate.position, spot) <= 4000.0 })
+}
+
+/// A name no station has yet.
+priv fn station_name(mut g: Galaxy, kind: data.StationType) -> str {
+    let noun = station_noun(kind)
+    let start = g.rng.index(STATION_WORDS.len())
+    for i in 0..STATION_WORDS.len() {
+        let word = STATION_WORDS[(start + i) % STATION_WORDS.len()]
+        if !g.stations.any({ station => station.name.starts_with("$word ") }) { return "$word $noun" }
+    }
+    let number: i64 = 2
+    let word = STATION_WORDS[start]
+    while g.stations.any({ station => station.name == "$word $noun $number" }) { number += 1 }
+    "$word $noun $number"
+}
+
+/// Gives a faction its ships. They return to their duty whenever their orders run out.
+priv fn build_fleet(mut g: Galaxy, faction: data.Faction) {
+    let own: Vec<u64> = []
+    let fields: Vec<(u64, data.Ware)> = []
+    // Patrols concentrate where the law counts.
+    let posts: Vec<u64> = []
+    // Only the Red Wake breaks wrecks, and it has no smelter for ore.
+    let useless: data.Ware = if faction.is_pirate() { .Ore } else { .Salvage }
+    for i in 0..g.sectors.len() {
+        let sector = g.sectors[i]
+        if sector.owner != faction { continue }
+        own.push(i)
+        for field in sector.fields {
+            if field.ware == useless { continue }
+            // More miners go where more is needed.
+            let times: i64 = if field.ware == .Ore { 3 } else { 2 }
+            for _ in 0..times { fields.push((i, field.ware)) }
+        }
+        for _ in 0..std.num.max((sector.security * 10.0).to_i64() - 2, 1) { posts.push(i) }
+    }
+    let wing: i64 = 0
+    let guards: u64 = 0
+    for (owner, class, count) in FLEETS {
+        if owner != faction { continue }
+        for i in 0..count {
+            let home = own[i % own.len()]
+            let duty: Order = match data.CLASSES[class.tag()].role {
+                .Freighter => .AutoTrade(Route { home: .Some(home), max_jumps: 2 + (i % 3).to_i64() })
+                .Miner => {
+                    let (sector, ware) = fields[i % fields.len()]
+                    home = sector
+                    .Mine { sector, ware: .Some(ware), station: .None, max_jumps: 3 }
+                }
+                .Fighter | .Escort if faction.is_pirate() => .Raid { home, wing: wing + (i / 3).to_i64() }
+                .Escort if class == .Warden && i % 3 == 0 => .Escort { ship: .None, any: true }
+                .Fighter | .Escort => {
+                    guards += 1
+                    home = posts[guards * 7 % posts.len()]
+                    .Patrol { sector: home, home, fleet: i % 2 == 1 || class == .Bastion }
+                }
+            }
+            let x = g.rng.randf_range(-1.0, 1.0)
+            let y = g.rng.randf_range(-0.06, 0.06)
+            let z = g.rng.randf_range(-1.0, 1.0)
+            let position = core.vec3(x, y, z).scale(11_000.0)
+            let ship = place_ship(mut g, class, Place { sector: home, position }, faction)
+            crew(mut g, ship)
+            g.ships[ship].duty = .Some(duty)
+            g.ships[ship].orders = [duty]
+            g.ships[ship].wake = g.rng.randf_range(0.0, 60.0)
+        }
+        if faction.is_pirate() { wing += (count / 3).to_i64() + 1 }
+    }
+}

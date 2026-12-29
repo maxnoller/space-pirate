@@ -1,0 +1,111 @@
+namespace sim
+
+/// A station and its market. Its number is its place in `Galaxy.stations`.
+@derive(Eq, core.Saved)
+pub struct Station {
+    pub name: str
+    pub kind: data.StationType
+    pub sector: u64
+    pub position: math.Vec3
+    pub owner: data.Faction
+    pub credits: i64 = 0
+    /// What the owner keeps it at. Company stations send home what they earn above that.
+    pub budget: i64 = 0
+    /// The wares it trades.
+    pub shelves: Vec<Shelf> = []
+    /// How much of its full production it ran at lately, 0..=1.
+    pub efficiency: f64 = 0.0
+    pub phase: Phase = .Running
+    /// Shipyards: the first one is being built.
+    pub queue: Vec<Build> = []
+    /// Credits from and for trading since it was built.
+    pub earned: i64 = 0
+    pub spent: i64 = 0
+    /// The time production has been worked out to.
+    pub clock: f64
+}
+
+@derive(Copy, Eq, core.Saved)
+pub struct Shelf {
+    pub ware: data.Ware
+    /// Units. Production is continuous, but only whole ones are traded.
+    pub stock: f64
+    pub capacity: f64
+    /// Units promised to this station, and by it, for ships on their way.
+    pub coming: i64 = 0
+    pub leaving: i64 = 0
+}
+
+@derive(Copy, Eq, std.EnumTag, core.Saved)
+pub enum Phase {
+    /// A construction site that buys its materials: its shelves are what it needs.
+    Gathering
+    Assembling { until: f64 }
+    Running
+}
+
+/// A ship ordered at a yard. It has no `done_at` while materials are missing.
+@derive(Eq, core.Saved)
+pub struct Build {
+    pub class: data.ShipClass
+    pub owner: data.Faction
+    pub duty: Option<Order>
+    pub done_at: Option<f64> = .None
+}
+
+pub fn Station.is_built(s: Station) -> bool { s.phase == .Running }
+
+/// The place of a ware in `shelves`, if it trades that.
+pub fn Station.shelf(s: Station, ware: data.Ware) -> Option<u64> {
+    for i in 0..s.shelves.len() { if s.shelves[i].ware == ware { return .Some(i) } }
+    .None
+}
+
+pub fn Station.trades(s: Station, ware: data.Ware) -> bool { s.shelf(ware) is .Some(_) }
+
+pub fn Station.buys(s: Station, ware: data.Ware) -> bool {
+    s.trades(ware) && (!s.is_built() || !makes(s.kind, ware))
+}
+
+pub fn Station.sells(s: Station, ware: data.Ware) -> bool {
+    s.trades(ware) && s.is_built() && (makes(s.kind, ware) || data.STATIONS[s.kind.tag()].trader)
+}
+
+priv fn makes(kind: data.StationType, ware: data.Ware) -> bool {
+    for rate in data.STATIONS[kind.tag()].produces { if rate.ware == ware { return true } }
+    false
+}
+
+/// Whole units on the shelf.
+pub fn Station.units(s: Station, ware: data.Ware) -> i64 { if s.shelf(ware) is .Some(i) { s.shelves[i].units() } else { 0 } }
+
+/// Whole units that still fit.
+pub fn Station.room(s: Station, ware: data.Ware) -> i64 { if s.shelf(ware) is .Some(i) { s.shelves[i].room() } else { 0 } }
+
+pub fn Shelf.units(s: Shelf) -> i64 { s.stock.to_i64() }
+pub fn Shelf.room(s: Shelf) -> i64 { (s.capacity - s.stock).to_i64() }
+pub fn Shelf.fill(s: Shelf) -> f64 { s.stock / s.capacity }
+
+/// Price per unit now: empty shelves pay the maximum, full ones the minimum.
+pub fn Station.price(s: Station, ware: data.Ware) -> i64 {
+    price_at(ware, if s.shelf(ware) is .Some(i) { s.shelves[i].fill() } else { 0.0 })
+}
+
+pub fn Shelf.price(s: Shelf) -> i64 { price_at(s.ware, s.fill()) }
+
+/// Average price per unit of a trade that large: a big load moves the price while it is traded.
+pub fn Shelf.bulk_price(s: Shelf, amount: i64, side: Side) -> i64 {
+    let middle = s.stock + amount.to_f64() * (if side == .Buy { -0.5 } else { 0.5 })
+    price_at(s.ware, middle / s.capacity)
+}
+
+priv fn price_at(ware: data.Ware, fill: f64) -> i64 {
+    core.roundi(core.lerpf(ware.high().to_f64(), ware.low().to_f64(), fill.clamp(0.0, 1.0)))
+}
+
+/// Credits it would spend on a ware now. A company station keeps a reserve once it has some of the ware, so
+/// that it cannot put its last credit into ore and then lack the energy to smelt it.
+priv fn funds_for(s: Station, shelf: Shelf) -> i64 {
+    if s.owner != .Player || !s.is_built() || shelf.stock < shelf.capacity * 0.3 { return s.credits }
+    std.num.max(s.credits - s.budget / 3, 0)
+}

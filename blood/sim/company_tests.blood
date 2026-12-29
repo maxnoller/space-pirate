@@ -1,0 +1,124 @@
+namespace sim
+
+test "a shipyard sells ships as long as it has the parts" {
+    let g = peaceful_galaxy()
+    let yard = station_of(g, .Shipyard, .None)
+    let before = g.credits
+    let parts = shelf_at(g, yard, .HullParts).stock
+    let price = g.ship_price(yard, .Tern)
+    let id = g.buy_ship(yard, .Tern)?
+    let ship = g.slot(id) ?? 0
+    assert g.credits == before - price
+    assert g.ships[ship].docked == .Some(yard)
+    assert g.ships[ship].class == .Tern
+    assert shelf_at(g, yard, .HullParts).stock < parts
+    assert g.ships_for_sale(hub_of(g)).is_empty()
+    set_stock(mut g, yard, .HullParts, 0.0)
+    let offers = g.ships_for_sale(yard)
+    assert offers.all({ offer => offer.problem is .Some(_) })
+    assert offers.any({ offer => offer.problem == .Some("The yard is short of Hull Parts") })
+}
+
+test "a pilot takes orders and wants wages" {
+    let g = peaceful_galaxy()
+    let id = g.buy_ship(station_of(g, .Shipyard, .None), .Tern)?
+    let ship = g.slot(id) ?? 0
+    assert order_problem(g, id, .Hold) == "This ship has no pilot"
+    g.advance(10.0)
+    assert !g.recruits.is_empty()
+    g.hire_pilot(id, .None)?
+    assert !g.ships[ship].pilot.is_empty()
+    assert g.ships[ship].wage > 0
+    g.set_orders(id, [.AutoTrade(Route {})])?
+    for _ in 0..80 { g.advance(10.0) }
+    assert g.ledger.any({ entry => entry.category == .Pilots && entry.reason == "Pilot wages" })
+    g.rename_ship(id, "  Second Wind ")?
+    assert g.ships[ship].name == "Second Wind"
+    g.dismiss_pilot(id)?
+    assert is_idle(g, ship)
+}
+
+test "the player moves cargo, changes ships and sells the old one" {
+    let g = peaceful_galaxy()
+    let yard = station_of(g, .Shipyard, .None)
+    let old = g.player
+    let other = company_ship(mut g, .Mule, yard)
+    let id = g.ships[other].id
+    assert switch_problem(mut g, id) == "Both ships must be docked at the same station"
+    g.report_docked(old, yard)
+    g.ships[other].cargo = [data.Amount { ware: .Food, units: 10 }]
+    g.transfer_cargo(id, old, .Food, 5)?
+    assert g.ships[g.slot(old) ?? 0].units(.Food) == 5
+    assert g.ships[other].units(.Food) == 5
+    g.switch_ship(id)?
+    assert g.player == id
+    g.sell_ship(old)?
+    assert g.slot(old) is .None
+
+    g.ships[other].hull = 0.5
+    let cost = g.ships[other].repair_cost()
+    let before = g.credits
+    g.repair_ship(id)?
+    assert cost > 0
+    assert g.credits == before - cost
+    assert g.ships[other].hull == 1.0
+}
+
+priv fn switch_problem(mut g: Galaxy, id: u32) -> str {
+    g.switch_ship(id) catch { Refused { why } => { return why } }
+    ""
+}
+
+test "a company station is supplied, finished, and sends money home" {
+    let g = peaceful_galaxy()
+    let position = free_spot(mut g, HOME, STATION_SPACING)
+    let place = Place { sector: HOME, position }
+    assert site_problem(g, .Shipyard, place) == "No licence is sold for this type of station"
+    assert site_problem(g, .Refinery, place_of(g, hub_of(g))) == "Too close to Lantern Station"
+    let before = g.credits
+    let site = g.build_station(.Refinery, place)?
+    assert g.credits == before - station_cost(.Refinery).total()
+    assert !g.stations[site].is_built()
+    assert g.stations[site].buys(.HullParts)
+    assert !g.stations[site].sells(.Metals)
+
+    let ship = company_ship(mut g, .Mule, hub_of(g))
+    g.set_orders(g.ships[ship].id, [.Supply { station: site, route: Route { max_jumps: 4 } }])?
+    assert runs_until(mut g, 5400.0, 5.0, { now => now.stations[site].is_built() })
+    assert g.events.any({ e => e == .StationBuilt { station: site } })
+    assert g.ships[ship].trips > 0
+    assert g.stations[site].sells(.Metals)
+    assert g.stations[site].buys(.Ore)
+
+    g.transfer_station_credits(site, g.stations[site].budget - g.stations[site].credits)?
+    for _ in 0..1080 { g.advance(10.0) }
+    assert g.stations[site].efficiency > 0.2
+    assert g.ledger.any({ entry => entry.category == .Stations && entry.delta > 0 && entry.source == .Some(.Station(site)) })
+}
+
+test "the insurance brings a lost player back, whatever happens" {
+    let g = peaceful_galaxy()
+    let hub = hub_of(g)
+    let old = g.player
+    g.report_docked(old, hub)
+    g.undock(old)
+    let before = g.credits
+    g.report_destroyed(old, .None)
+    let ship = g.player_slot() ?? 0
+    assert g.player != old
+    assert g.ships[ship].docked == .Some(hub)
+    assert g.ships[ship].class == .Marlin
+    assert g.credits < before
+
+    g.credits = 100
+    g.undock(g.player)
+    g.report_destroyed(g.player, .None)
+    ship = g.player_slot() ?? 0
+    assert g.ships[ship].class == .Skiff
+    assert g.ships[ship].docked is .Some(_)
+    assert g.credits >= 2000
+
+    for faction in data.NEIGHBOURS { g.change_reputation(faction, -2.0) }
+    g.report_destroyed(g.player, .None)
+    assert g.ships[g.player_slot() ?? 0].docked is .Some(_)
+}

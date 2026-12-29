@@ -1,0 +1,88 @@
+namespace sim
+
+test "a new galaxy hangs together" {
+    let g = Galaxy.new(NewGame { seed: 5 })
+    assert g.sectors.len() >= 12
+    assert g.stations.len() >= 60
+    assert g.fleet.len() >= 400
+    for a in 0..g.sectors.len() {
+        for b in 0..g.sectors.len() {
+            let route = g.find_route(a, b)
+            assert route[0] == a
+            assert route[route.len() - 1] == b
+            assert g.jumps(a, b) == .Some(route.len().to_i64() - 1)
+        }
+    }
+    for i in 0..g.stations.len() {
+        for k in g.sectors[g.stations[i].sector].stations {
+            assert i == k || core.distance(g.stations[i].position, g.stations[k].position) >= 3000.0
+        }
+    }
+    // Every ware somebody needs is made or mined somewhere.
+    for station in g.stations {
+        if station.owner.is_pirate() { continue }
+        for need in data.STATIONS[station.kind.tag()].consumes {
+            let is_made = g.stations.any({ s => !s.owner.is_pirate() && makes(s.kind, need.ware) })
+            assert is_made || g.sectors.any({ s => s.fields.any({ field => field.ware == need.ware }) })
+        }
+    }
+    let same = Galaxy.new(NewGame { seed: 5 })
+    let other = Galaxy.new(NewGame { seed: 6 })
+    assert same == g
+    assert other.stations[20].position != g.stations[20].position
+}
+
+test "nobody can milk a market" {
+    let g = Galaxy.new(NewGame { seed: 5, credits: 10_000_000 })
+    let hub = hub_of(g)
+    let me = g.player
+    // The first landing there is paid for.
+    g.report_docked(me, hub)
+    let before = g.credits
+    let price = g.stations[hub].price(.Food)
+    g.buy(me, .Food, 10)?
+    assert g.credits == before - price * 10
+    g.sell(me, .Food, 10)?
+    assert g.credits == before
+    assert g.report_collected(me, .Ore, 5000) == 7
+    assert g.ships[g.player_slot() ?? 0].cargo_free() < 8.0
+
+    set_stock(mut g, hub, .Food, 0.0)
+    assert g.stations[hub].price(.Food) > price
+    let shelf = shelf_at(g, hub, .Food)
+    shelf.stock = shelf.capacity * 0.5
+    assert shelf.bulk_price(4000, .Buy) > shelf.price()
+    assert shelf.bulk_price(4000, .Sell) < shelf.price()
+    set_stock(mut g, hub, .Food, shelf.stock)
+    let drover = g.ships[company_ship(mut g, .Drover, hub)].id
+    g.buy(drover, .Food, 3000)?
+    g.sell(drover, .Food, 3000)?
+    assert g.credits <= before
+}
+
+test "every periodic job keeps its own pace, whatever the step is" {
+    for step in [1.0f64 / 60.0, 0.1, 0.25, 0.4, 0.5, 1.0, 1.7, 5.0, 30.0] {
+        let g = Galaxy.new(NewGame { seed: 5 })
+        let counts: Vec<u64> = Vec.filled(g.due.len(), 0)
+        let last = g.due.clone()
+        while g.time < if step < 0.1 { 150.0 } else { 700.0 } {
+            g.advance(step)
+            for i in 0..counts.len() { if g.due[i] != last[i] { counts[i] += 1 } }
+            last = g.due.clone()
+        }
+        for (job, interval) in SLOW_JOBS {
+            // A job more frequent than the step is only counted once per step.
+            let expected = g.time / interval.max(step)
+            assert counts[job.tag()].to_f64() >= (expected * 0.6).floor()
+            assert g.due[job.tag()] + 3.0 >= g.time
+        }
+    }
+}
+
+test "the price history grows every five minutes and is bounded" {
+    let g = Galaxy.new(NewGame { seed: 5 })
+    for _ in 0..700 { g.advance(2.0) }
+    assert g.price_history(.Food).len is 5 | 6
+    for _ in 0..data.WARES.len() * 400 { log_next_price(mut g) }
+    assert g.price_history(.Food).len == PRICES_KEPT
+}

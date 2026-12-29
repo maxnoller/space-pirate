@@ -1,0 +1,554 @@
+/// Repeats the games that `parity/godot/sim.gd` played: the same steps, commands and reports of the world.
+/// Every answer and, at each checkpoint, everything the simulation keeps has to be the same.
+namespace sim
+
+/// In the order of the script.
+@derive(Copy, Eq, std.EnumTag)
+priv enum Op {
+    End, Advance, Check, InWorld, Motion, Damage, Destroyed, Docked, Undock, Jump, Collected, TaskDone,
+    Buy, Sell, Jettison, Orders, AddOrder, BuyShip, SellShip, Repair, Switch, Rename, Hire, Dismiss, Transfer,
+    StationCredits, StationBudget, Fine, Accept, Abandon, Track, Build, Reputation,
+}
+
+priv const OPS: [Op; 33] = [
+    .End, .Advance, .Check, .InWorld, .Motion, .Damage, .Destroyed, .Docked, .Undock, .Jump, .Collected, .TaskDone,
+    .Buy, .Sell, .Jettison, .Orders, .AddOrder, .BuyShip, .SellShip, .Repair, .Switch, .Rename, .Hire, .Dismiss,
+    .Transfer, .StationCredits, .StationBudget, .Fine, .Accept, .Abandon, .Track, .Build, .Reputation,
+]
+
+test "a galaxy develops like in GDScript" {
+    provide { std.sys.Host } { replay_games()? }
+}
+
+priv fn replay_games() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let r = parity.Reader.open("sim.bin")?
+    let is_full = r.bool()
+    let games = r.i64()
+    for game in 0..games {
+        let seed = r.i64()
+        let credits = r.i64()
+        let difficulty: Difficulty = match r.u8() { 0 => .Easy, 1 => .Normal, _ => .Hard }
+        let g = Galaxy.new(NewGame { seed, credits, difficulty })
+        g.events = []
+        let answers: u64 = 0
+        let checks: u64 = 0
+        while true {
+            match OPS[r.u8().to_u64()] {
+                .End => { break }
+                .Advance => {
+                    let seconds = r.f64()
+                    for _ in 0..r.i64() { g.advance(seconds) }
+                }
+                .Check => {
+                    let time = r.f64()
+                    checks += 1
+                    let wrong = compare(g, mut r, is_full)
+                    if g.time != time || wrong > 0 { std.sys.Stdio.eprintln("game $game, seed $seed, time ${g.time} ($time)") }
+                    assert g.time == time
+                    assert wrong == 0
+                    g.events = []
+                }
+                op => {
+                    answers += 1
+                    let why = repeat(mut g, op, mut r)
+                    let want = r.text()
+                    if why != want { std.sys.Stdio.eprintln("game $game, time ${g.time}, op ${op.tag()}: \"$why\", not \"$want\"") }
+                    assert why == want
+                }
+            }
+        }
+        std.sys.Stdio.eprintln("seed $seed: ${g.time} s, $answers commands, $checks checkpoints, ${g.fleet.len()} ships")
+    }
+    assert r.at_end()
+}
+
+priv fn as_ware(i: i64) -> data.Ware { data.WARES[i.to_u64()] }
+priv fn as_id(i: i64) -> Option<u32> { if i < 0 { .None } else { .Some(i.to_u32()) } }
+priv fn as_index(i: i64) -> Option<u64> { if i < 0 { .None } else { .Some(i.to_u64()) } }
+
+/// Carries out one command. Returns why not, or nothing.
+priv fn repeat(mut g: Galaxy, op: Op, mut r: parity.Reader) -> str {
+    carry_out(mut g, op, mut r) catch { Refused { why } => { return why } }
+    ""
+}
+
+priv fn carry_out(mut g: Galaxy, op: Op, mut r: parity.Reader) fails { Refused } {
+    let a = r.i64()
+    let id = if a >= 0 { a.to_u32() } else { 0 }
+    match op {
+        .InWorld => g.set_in_world(id, r.bool())
+        .Motion => {
+            let position = r.vec3()
+            let velocity = r.vec3()
+            g.report_motion(id, position, velocity, r.quat())
+        }
+        .Damage => {
+            let hull = r.f64()
+            let shield = r.f64()
+            g.report_damage(id, hull, shield, as_id(r.i64()))
+        }
+        .Destroyed => g.report_destroyed(id, as_id(r.i64()))
+        .Docked => g.report_docked(id, r.count())
+        .Undock => g.undock(id)
+        .Jump => g.report_gate_jump(id, r.count())
+        .Collected => {
+            let ware = as_ware(r.i64())
+            let units = r.i64()
+            assert g.report_collected(id, ware, units) == r.i64()
+        }
+        .TaskDone => g.report_task_done(id)
+        .Buy => {
+            let ware = as_ware(r.i64())
+            g.buy(id, ware, r.i64())?
+        }
+        .Sell => {
+            let ware = as_ware(r.i64())
+            g.sell(id, ware, r.i64())?
+        }
+        .Jettison => {
+            let ware = as_ware(r.i64())
+            g.jettison(id, ware, r.i64())?
+        }
+        .Orders => {
+            let orders: Vec<Order> = []
+            for _ in 0..r.i64() { orders.push(read_order(mut r)) }
+            g.set_orders(id, orders)?
+        }
+        .AddOrder => g.add_order(id, read_order(mut r))?
+        .BuyShip => { let _ = g.buy_ship(a.to_u64(), data.SHIP_CLASSES[r.count()])? }
+        .SellShip => g.sell_ship(id)?
+        .Repair => g.repair_ship(id)?
+        .Switch => g.switch_ship(id)?
+        .Rename => g.rename_ship(id, r.text())?
+        .Hire => g.hire_pilot(id, as_id(r.i64()))?
+        .Dismiss => g.dismiss_pilot(id)?
+        .Transfer => {
+            let to = r.i64().to_u32()
+            let ware = as_ware(r.i64())
+            g.transfer_cargo(id, to, ware, r.i64())?
+        }
+        .StationCredits => g.transfer_station_credits(a.to_u64(), r.i64())?
+        .StationBudget => g.set_station_budget(a.to_u64(), r.i64())?
+        .Fine => g.settle_fine(data.FACTIONS[a.to_u64()])?
+        .Accept => g.accept_mission(id)?
+        .Abandon => g.abandon_mission(id)?
+        .Track => g.track_mission(id)
+        .Build => {
+            let sector = r.count()
+            let _ = g.build_station(data.STATION_TYPES[a.to_u64()], Place { sector, position: r.vec3() })?
+        }
+        .Reputation => g.change_reputation(data.FACTIONS[a.to_u64()], r.f64())
+        .End | .Advance | .Check => {}
+    }
+}
+
+/// The order of `ORDERS_KNOWN` in the script. What does not apply is -1 there.
+priv fn read_order(mut r: parity.Reader) -> Order {
+    let kind = r.i64()
+    let sector = r.i64()
+    let station = r.i64()
+    let ware = r.i64()
+    let amount = r.i64()
+    let from = as_index(r.i64())
+    let to = as_index(r.i64())
+    let max_jumps = r.i64()
+    let min_profit = r.i64()
+    let bits = r.i64()
+    let contraband = r.i64() == 1
+    let ship = r.i64()
+    let any = r.i64() == 1
+    let post = r.i64()
+    let fleet = r.i64() == 1
+    let _wing = r.i64()
+    let position = r.vec3()
+    let _until = r.f64()
+    let route = Route {
+        home: as_index(sector), max_jumps, min_profit: if min_profit < 0 { .None } else { .Some(min_profit) }
+        wares: WareSet { bits: bits.to_u32() }, contraband
+    }
+    match kind {
+        0 => .Hold
+        1 => .Move { sector: sector.to_u64(), position }
+        2 => .Dock { station: station.to_u64() }
+        3 => .Trade { ware: as_ware(ware), amount, from, to }
+        4 => .AutoTrade(route)
+        5 => .Supply { station: station.to_u64(), route }
+        6 => .Mine { sector: sector.to_u64(), ware: if ware < 0 { .None } else { .Some(as_ware(ware)) }, station: as_index(station), max_jumps }
+        7 => .Patrol { sector: sector.to_u64(), home: post.to_u64(), fleet }
+        8 => .Escort { ship: as_id(ship), any }
+        _ => .Attack { ship: ship.to_u32() }
+    }
+}
+
+// --- Checkpoints, field by field in the order of the script -----------------------------------------------
+
+priv fn compare(g: Galaxy, mut r: parity.Reader, is_full: bool) -> u64 needs { std.sys.Stdio } {
+    dump_galaxy(g).compare("galaxy", mut r, is_full) + dump_sectors(g).compare("sector", mut r, is_full) +
+        dump_stations(g).compare("station", mut r, is_full) + dump_ships(g).compare("ship", mut r, is_full) +
+        dump_missions(g).compare("mission", mut r, is_full) + dump_books(g).compare("books", mut r, is_full) +
+        dump_waiting(g).compare("waiting", mut r, is_full) + dump_answers(g).compare("answer", mut r, is_full) +
+        dump_events(g.events).compare("event", mut r, is_full)
+}
+
+priv fn dump_events(events: [Event]) -> parity.Dump {
+    let d = parity.Dump.new()
+    for event in events {
+        let (kind, value, text) = match event {
+            .Message { about, text } => (0i64, about.tag().to_i64(), text.clone())
+            .CreditsChanged { by, reason } => (1i64, by, reason.clone())
+            .ShipDestroyed { ship } => (2i64, ship.to_i64(), "")
+            .ShipUndocked { ship } => (3i64, ship.to_i64(), "")
+            .OrdersChanged { ship } => (4i64, ship.to_i64(), "")
+            .StationBuilt { station } => (5i64, station.to_i64(), "")
+        }
+        d.thing()
+        d.i("kind", kind)
+        d.i("value", value)
+        d.s("text", text)
+    }
+    d
+}
+
+priv fn dump_galaxy(g: Galaxy) -> parity.Dump {
+    let d = parity.Dump.new()
+    d.thing()
+    d.i("rng", g.rng.state.to_i64())
+    d.i("next_id", g.next_id.to_i64())
+    d.i("credits", g.credits)
+    d.i("player", g.player.to_i64())
+    d.n("last_station", g.last_station)
+    dump_id(mut d, "tracked", g.tracked)
+    d.f("ship_credit", g.ship_credit)
+    d.i("ship_cursor", g.ship_cursor.to_i64())
+    d.f("station_credit", g.station_credit)
+    d.i("station_cursor", g.station_cursor.to_i64())
+    d.i("price_cursor", g.price_cursor.to_i64())
+    d.thing()
+    let s = g.stats
+    d.i("ships_lost", s.ships_lost)
+    d.i("fighters_lost", s.fighters_lost)
+    d.i("freighters_lost", s.freighters_lost)
+    d.i("miners_lost", s.miners_lost)
+    d.i("escorts_lost", s.escorts_lost)
+    d.i("ships_built", s.ships_built)
+    d.i("ships_chartered", s.ships_chartered)
+    d.i("stations_founded", s.stations_founded)
+    d.i("sectors_captured", s.sectors_captured)
+    d.i("trade_volume", s.trade_volume)
+    d.i("player_kills", s.player_kills)
+    d.i("player_deaths", s.player_deaths)
+    d.i("missions_done", s.missions_done)
+    d.i("unpaid", s.unpaid)
+    d.thing()
+    for time in g.due { d.f("due", time) }
+    for a in data.NEIGHBOURS {
+        d.thing()
+        d.f("reputation", g.factions[a.tag()].reputation)
+        d.i("treasury", g.factions[a.tag()].treasury)
+        for b in data.NEIGHBOURS { d.f("relation", g.factions[a.tag()].relations[b.tag()]) }
+    }
+    d
+}
+
+priv fn dump_id(mut d: parity.Dump, name: str, id: Option<u32>) { d.i(name, if id is .Some(v) { v.to_i64() } else { -1 }) }
+
+priv fn dump_sectors(g: Galaxy) -> parity.Dump {
+    let d = parity.Dump.new()
+    for s in g.sectors {
+        d.thing()
+        d.s("name", s.name)
+        d.f("map.x", s.map.x.to_f64())
+        d.f("map.y", s.map.y.to_f64())
+        d.f("radius", s.radius)
+        d.i("owner", s.owner.tag().to_i64())
+        d.f("security", s.security)
+        d.i("gates", s.gates.len().to_i64())
+        for gate in s.gates {
+            d.i("gate.to", gate.to.to_i64())
+            d.v("gate.position", gate.position)
+        }
+        d.i("fields", s.fields.len().to_i64())
+        for field in s.fields {
+            d.i("field.ware", field.ware.tag().to_i64())
+            d.v("field.position", field.position)
+            d.f("field.radius", field.radius)
+            d.f("field.amount", field.amount)
+            d.f("field.full", field.full)
+        }
+        d.i("look.seed", s.look.seed)
+        d.v("look.sun_color", s.look.sun_color)
+        d.i("look.planet", if s.look.planet is .Some(p) { p.tag().to_i64() } else { -1 })
+        d.i("look.nebula", s.look.nebula.tag().to_i64())
+        d.f("look.belt_density", s.look.belt_density)
+        d.b("core", s.core)
+        d.f("control", s.control)
+        d.b("known", s.known)
+        d.f("alarm_time", s.alarm_time)
+        d.i("stations", s.stations.len().to_i64())
+        for station in s.stations { d.i("station", station.to_i64()) }
+        d.i("ships", s.ships.len().to_i64())
+        for ship in s.ships { d.i("ship", g.ships[ship].id.to_i64()) }
+    }
+    d
+}
+
+priv fn dump_stations(g: Galaxy) -> parity.Dump {
+    let d = parity.Dump.new()
+    for s in g.stations {
+        d.thing()
+        d.s("name", s.name)
+        d.i("kind", s.kind.tag().to_i64())
+        d.i("sector", s.sector.to_i64())
+        d.v("position", s.position)
+        d.i("owner", s.owner.tag().to_i64())
+        d.i("credits", s.credits)
+        d.i("budget", s.budget)
+        d.f("efficiency", s.efficiency)
+        d.i("earned", s.earned)
+        d.i("spent", s.spent)
+        d.f("clock", s.clock)
+        d.i("phase", s.phase.tag().to_i64())
+        d.f("until", if s.phase is .Assembling { until } { until } else { 0.0 })
+        d.i("shelves", s.shelves.len().to_i64())
+        for shelf in s.shelves {
+            d.i("shelf.ware", shelf.ware.tag().to_i64())
+            d.f("shelf.stock", shelf.stock)
+            d.f("shelf.capacity", shelf.capacity)
+            d.i("shelf.coming", shelf.coming)
+            d.i("shelf.leaving", shelf.leaving)
+        }
+        d.i("queue", s.queue.len().to_i64())
+        for job in s.queue {
+            d.i("queue.class", job.class.tag().to_i64())
+            d.i("queue.owner", job.owner.tag().to_i64())
+            d.f("queue.done_at", job.done_at ?? -1.0)
+            dump_duty(mut d, job.duty)
+        }
+    }
+    d
+}
+
+priv fn dump_ships(g: Galaxy) -> parity.Dump {
+    let d = parity.Dump.new()
+    for slot in g.fleet {
+        let s = g.ships[slot]
+        d.thing()
+        d.i("id", s.id.to_i64())
+        d.s("name", s.name)
+        d.i("class", s.class.tag().to_i64())
+        d.i("owner", s.owner.tag().to_i64())
+        d.s("pilot", s.pilot)
+        d.f("skill", s.skill)
+        d.i("wage", s.wage)
+        d.i("sector", s.sector.to_i64())
+        d.n("docked", s.docked)
+        d.f("hull", s.hull)
+        d.f("shield", s.shield)
+        d.f("clock", s.clock)
+        d.f("wake", s.wake)
+        d.f("next_scan", s.next_scan)
+        d.b("in_world", s.in_world)
+        d.v("position", s.position)
+        d.v("velocity", s.velocity)
+        d.q("rotation", s.rotation)
+        dump_task(mut d, s.task)
+        d.i("orders", s.orders.len().to_i64())
+        for order in s.orders { dump_order(mut d, order) }
+        dump_duty(mut d, s.duty)
+        d.i("cargo", s.cargo.len().to_i64())
+        for load in s.cargo {
+            d.i("cargo.ware", load.ware.tag().to_i64())
+            d.i("cargo.units", load.units)
+        }
+        dump_deal(mut d, s.deal)
+        d.b("plan.begun", s.plan.begun)
+        d.b("plan.searching", s.plan.searching)
+        d.b("plan.arrived", s.plan.arrived)
+        d.b("plan.lie_low", s.plan.lie_low)
+        d.v("plan.spot", s.plan.spot ?? math.Vec3.ZERO)
+        d.f("plan.dug", s.plan.dug)
+        d.i("plan.hunt.slot", if s.plan.hunt is .Some(hunt) { hunt.slot } else { -1 })
+        d.i("plan.hunt.sector", if s.plan.hunt is .Some(hunt) { hunt.sector.to_i64() } else { -1 })
+        dump_id(mut d, "attacker", s.attacker)
+        d.f("attacked_at", s.attacked_at)
+        d.i("profit", s.profit)
+        d.i("trips", s.trips)
+        d.i("kills", s.kills)
+        d.i("history", s.history.len().to_i64())
+        for entry in s.history {
+            d.f("history.time", entry.time)
+            d.i("history.side", entry.side.tag().to_i64())
+            d.i("history.ware", entry.ware.tag().to_i64())
+            d.i("history.amount", entry.amount)
+            d.i("history.price", entry.price)
+            d.i("history.station", entry.station.to_i64())
+        }
+    }
+    d
+}
+
+priv fn dump_task(mut d: parity.Dump, task: Task) {
+    let target: i64 = match task {
+        .Goto { follow, .. } => if follow is .Some(id) { id.to_i64() } else { -1 }
+        .Dock { station, .. } => station.to_i64()
+        .Gate { to, .. } => to.to_i64()
+        .Attack { ship, .. } => ship.to_i64()
+        .Flee { station, .. } => number(station)
+        .Idle | .Mine { .. } => -1
+    }
+    d.i("task", task.tag().to_i64())
+    let .Some(position) = task.position() else { return }
+    d.v("task.position", position)
+    d.i("task.target", target)
+    d.b("task.landing", task is .Dock { landing: true, .. })
+    d.n("task.gate", if task is .Flee { gate, .. } { gate } else { Option<u64>.None })
+}
+
+priv fn dump_duty(mut d: parity.Dump, duty: Option<Order>) {
+    d.b("duty", duty is .Some(_))
+    if duty is .Some(order) { dump_order(mut d, order) }
+}
+
+/// An order with all fields that any kind has.
+priv struct Flat {
+    kind: i64, sector: i64 = -1, station: i64 = -1, ware: i64 = -1, amount: i64 = -1, from: Option<u64> = .None
+    to: Option<u64> = .None, route: Route = Route { max_jumps: -1 }, ship: i64 = -1, any: bool = false, post: i64 = -1
+    fleet: bool = false, wing: i64 = -1, position: math.Vec3 = math.Vec3.ZERO, until: f64 = -1.0
+}
+
+priv fn flat(order: Order) -> Flat {
+    match order {
+        .Hold => Flat { kind: 0 }
+        .Move { sector, position } => Flat { kind: 1, sector: sector.to_i64(), position }
+        .Dock { station } => Flat { kind: 2, station: station.to_i64() }
+        .Trade { ware, amount, from, to } => Flat { kind: 3, ware: ware.tag().to_i64(), amount, from, to }
+        .AutoTrade(route) => Flat { kind: 4, sector: number(route.home), route }
+        .Supply { station, route } => Flat { kind: 5, sector: number(route.home), station: station.to_i64(), route }
+        .Mine { sector, ware, station, max_jumps } => Flat {
+            kind: 6, sector: sector.to_i64(), station: number(station), ware: if ware is .Some(w) { w.tag().to_i64() } else { -1 }
+            route: Route { max_jumps }
+        }
+        .Patrol { sector, home, fleet } => Flat { kind: 7, sector: sector.to_i64(), post: home.to_i64(), fleet }
+        .Escort { ship, any } => Flat { kind: 8, ship: if ship is .Some(id) { id.to_i64() } else { -1 }, any }
+        .Attack { ship } => Flat { kind: 9, ship: ship.to_i64() }
+        .Raid { home, wing } => Flat { kind: 10, sector: home.to_i64(), wing }
+        .WaitFor { ship, until } => Flat { kind: 11, ship: ship.to_i64(), until: until ?? -1.0 }
+    }
+}
+
+priv fn number(x: Option<u64>) -> i64 { if x is .Some(v) { v.to_i64() } else { -1 } }
+
+priv fn dump_order(mut d: parity.Dump, order: Order) {
+    let o = flat(order)
+    d.i("order", o.kind)
+    d.i("order.sector", o.sector)
+    d.i("order.station", o.station)
+    d.i("order.ware", o.ware)
+    d.i("order.amount", o.amount)
+    d.n("order.from", o.from)
+    d.n("order.to", o.to)
+    d.i("order.max_jumps", o.route.max_jumps)
+    d.i("order.min_profit", o.route.min_profit ?? -1)
+    d.i("order.wares", o.route.wares.bits.to_i64())
+    d.b("order.contraband", o.route.contraband)
+    d.i("order.ship", o.ship)
+    d.b("order.any", o.any)
+    d.i("order.home", o.post)
+    d.b("order.fleet", o.fleet)
+    d.i("order.wing", o.wing)
+    d.v("order.position", o.position)
+    d.f("order.until", o.until)
+}
+
+priv fn dump_deal(mut d: parity.Dump, deal: Option<Deal>) {
+    d.b("deal", deal is .Some(_))
+    let .Some(x) = deal else { return }
+    d.i("deal.ware", x.ware.tag().to_i64())
+    d.i("deal.amount", x.amount)
+    d.n("deal.from", x.from)
+    d.n("deal.to", x.to)
+    d.b("deal.delivering", x.delivering)
+    d.i("deal.cost", x.cost)
+}
+
+priv fn dump_missions(g: Galaxy) -> parity.Dump {
+    let d = parity.Dump.new()
+    for m in g.missions {
+        d.thing()
+        d.i("id", m.id.to_i64())
+        d.i("kind", m.kind.tag().to_i64())
+        d.i("step", if m.kind is .Story(step) { step.tag().to_i64() } else { -1 })
+        d.s("title", m.title)
+        d.s("text", m.text)
+        d.i("state", m.state.tag().to_i64())
+        d.i("reward", m.reward)
+        d.i("client", if m.client is .Some(f) { f.tag().to_i64() } else { -1 })
+        d.f("standing", m.standing)
+        d.n("station", m.station)
+        d.n("sector", m.sector)
+        dump_id(mut d, "ship", m.ship)
+        d.i("ware", if m.ware is .Some(w) { w.tag().to_i64() } else { -1 })
+        d.f("progress", m.progress)
+        d.f("goal", m.goal)
+        d.f("expires", m.expires)
+        d.f("time_limit", m.time_limit)
+        d.f("deadline", m.deadline ?? 0.0)
+        d.f("under_way", m.under_way)
+        d.f("checked", m.checked ?? -1.0)
+        d.f("finished", m.finished)
+    }
+    d
+}
+
+priv fn dump_books(g: Galaxy) -> parity.Dump {
+    let d = parity.Dump.new()
+    for entry in g.ledger {
+        d.thing()
+        d.f("time", entry.time)
+        d.i("delta", entry.delta)
+        d.s("reason", entry.reason)
+        d.i("category", entry.category.tag().to_i64())
+    }
+    for bucket in g.buckets {
+        d.thing()
+        d.i("slot", bucket.slot)
+        for c in CATEGORIES {
+            d.i("income", bucket.income[c.tag()])
+            d.i("expense", bucket.expense[c.tag()])
+        }
+    }
+    for prices in g.prices {
+        d.thing()
+        d.i("prices", prices.len().to_i64())
+        for price in prices { d.i("price", price) }
+    }
+    d
+}
+
+priv fn dump_waiting(g: Galaxy) -> parity.Dump {
+    let d = parity.Dump.new()
+    for search in g.searches {
+        d.thing()
+        d.i("ship", search.ship.to_i64())
+        d.i("ware", search.ware.to_i64())
+        d.i("step", search.step.to_i64())
+        d.f("score", search.score)
+        dump_deal(mut d, search.best)
+    }
+    for request in g.rebuilds {
+        d.thing()
+        d.i("class", request.class.tag().to_i64())
+        d.i("owner", request.owner.tag().to_i64())
+        d.f("since", request.since)
+        dump_duty(mut d, request.duty)
+    }
+    for recruit in g.recruits {
+        d.thing()
+        d.i("id", recruit.id.to_i64())
+        d.s("name", recruit.name)
+        d.f("skill", recruit.skill)
+        d.i("wage", recruit.wage)
+        d.i("fee", recruit.fee)
+    }
+    d
+}

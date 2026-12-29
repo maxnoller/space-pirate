@@ -1,0 +1,105 @@
+namespace sim
+
+/// What a ship is told to do. Ships are named by `Ship.id`, sectors and stations by number.
+@derive(Copy, Eq, core.Saved)
+pub enum Order {
+    Hold
+    Move { sector: u64, position: math.Vec3 }
+    Dock { station: u64 }
+    /// Buys at `from`, sells at `to`. Without `from` it brings what it has, without `to` it keeps the goods.
+    Trade { ware: data.Ware, amount: i64, from: Option<u64>, to: Option<u64> }
+    /// Trades wherever it pays best, over and over.
+    AutoTrade(Route)
+    /// The same for one station: brings what it needs and takes away what it makes.
+    Supply { station: u64, route: Route }
+    /// Digs and sells, over and over. No `ware` means the richest field, no `station` the best buyer.
+    Mine { sector: u64, ware: Option<data.Ware>, station: Option<u64>, max_jumps: i64 }
+    /// `fleet` ships go to the front in a war and come back `home` after it.
+    Patrol { sector: u64, home: u64, fleet: bool }
+    /// `any`: looks for another ship to guard when this one is lost.
+    Escort { ship: Option<u32>, any: bool }
+    Attack { ship: u32 }
+    /// Pirates: ships of the same `wing` hunt together, up to three jumps from `home`.
+    Raid { home: u64, wing: i64 }
+    /// Holds until that ship is near, for ten minutes at most.
+    WaitFor { ship: u32, until: Option<f64> }
+}
+
+/// Which trades a freighter considers.
+@derive(Copy, Eq, core.Saved)
+pub struct Route {
+    /// Jumps are counted from here; from where the ship is if there is none.
+    pub home: Option<u64> = .None
+    pub max_jumps: i64 = 3
+    /// Credits a run has to earn; the usual minimum if there is none.
+    pub min_profit: Option<i64> = .None
+    /// All if empty.
+    pub wares: WareSet = WareSet {}
+    /// Also wares that lawful stations confiscate.
+    pub contraband: bool = false
+}
+
+@derive(Copy, Eq, core.Saved)
+pub struct WareSet { bits: u32 = 0 }
+
+pub fn WareSet.is_empty(s: WareSet) -> bool { s.bits == 0 }
+pub fn WareSet.has(s: WareSet, ware: data.Ware) -> bool { s.bits >> ware.tag().to_u32() & 1 == 1 }
+pub fn WareSet.add(mut s: WareSet, ware: data.Ware) { s.bits |= 1 << ware.tag().to_u32() }
+
+/// What a ship does this very moment, derived from its order by the simulation and carried out either by
+/// the simulation or, in the loaded sector, by the ship's pilot.
+@derive(Copy, Eq, std.EnumTag, core.Saved)
+pub enum Task {
+    Idle
+    /// `follow`: the ship to stay close to.
+    Goto { position: math.Vec3, follow: Option<u32> }
+    /// `landing`: arrived and on its way in.
+    Dock { station: u64, position: math.Vec3, landing: bool }
+    Gate { to: u64, position: math.Vec3 }
+    Attack { ship: u32, position: math.Vec3 }
+    /// To a station, or through the gate to a sector, or just there.
+    Flee { station: Option<u64>, gate: Option<u64>, position: math.Vec3 }
+    Mine { position: math.Vec3 }
+}
+
+pub fn Task.position(t: Task) -> Option<math.Vec3> {
+    match t {
+        .Idle => .None
+        .Goto { position, .. } | .Dock { position, .. } | .Gate { position, .. } | .Attack { position, .. }
+            | .Flee { position, .. } | .Mine { position } => .Some(position)
+    }
+}
+
+/// Notes on carrying out the current order.
+@derive(Copy, Eq, core.Saved)
+pub struct Plan {
+    /// A single trade: the deal was made.
+    pub begun: bool = false
+    /// Waits in line for the search of a trade.
+    pub searching: bool = false
+    /// On patrol: reached the last place. Next is a pause.
+    pub arrived: bool = false
+    /// A raider that was hit goes home and stays there for a while.
+    pub lie_low: bool = false
+    /// Miners: the place in the field, and the part of a unit already dug.
+    pub spot: Option<math.Vec3> = .None
+    pub dug: f64 = 0.0
+    pub hunt: Option<Hunt> = .None
+}
+
+/// A pack's sector for one stretch of time.
+@derive(Copy, Eq, core.Saved)
+pub struct Hunt { pub slot: i64, pub sector: u64 }
+
+/// A trade being carried out.
+@derive(Copy, Eq, core.Saved)
+pub struct Deal {
+    pub ware: data.Ware
+    pub amount: i64
+    pub from: Option<u64>
+    pub to: Option<u64>
+    /// The goods are aboard.
+    pub delivering: bool = false
+    /// Paid for them.
+    pub cost: i64 = 0
+}

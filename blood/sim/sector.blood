@@ -1,0 +1,86 @@
+namespace sim
+
+/// One sector of the galaxy. Its number is its place in `Galaxy.sectors`; the first is the player's home.
+/// Positions are metres in the sector's own space, with the centre at the origin.
+@derive(Eq, core.Saved)
+pub struct Sector {
+    pub name: str
+    /// On the galaxy map; x is right, y is up.
+    pub map: math.Vec2
+    pub radius: f64 = 30_000.0
+    pub owner: data.Faction
+    /// 0 is lawless, 1 heavily policed.
+    pub security: f64
+    pub gates: Vec<Gate> = []
+    pub fields: Vec<Field> = []
+    pub look: Look
+    /// Core sectors never change hands in a war.
+    pub core: bool = true
+    /// How firmly the owner holds the sector, 0..=1. At 0 an enemy takes over.
+    pub control: f64 = 1.0
+    /// The player's company has been here, or bought the chart: its stations are on the map.
+    pub known: bool = false
+    /// When the last attack here was reported; patrols react to it.
+    pub alarm_time: f64 = LONG_AGO
+    /// Numbers of the stations and slots of the ships in it, in the order they came.
+    pub stations: Vec<u64> = []
+    pub ships: Vec<u64> = []
+}
+
+/// Before anything that happens in a game.
+priv const LONG_AGO: f64 = -1000.0
+
+/// Leads to the gate in sector `to` that leads back here.
+@derive(Copy, Eq, core.Saved)
+pub struct Gate { pub to: u64, pub position: math.Vec3 }
+
+/// Asteroids or wrecks to dig in.
+@derive(Copy, Eq, core.Saved)
+pub struct Field {
+    pub ware: data.Ware
+    pub position: math.Vec3
+    pub radius: f64
+    /// Units left, and in the untouched field.
+    pub amount: f64
+    pub full: f64
+}
+
+/// How a sector looks. The rest comes from the seed.
+@derive(Copy, Eq, core.Saved)
+pub struct Look {
+    pub seed: i64
+    /// sRGB, 0..=1.
+    pub sun_color: math.Vec3
+    pub planet: Option<Palette>
+    pub nebula: Nebula
+    /// 0..=1
+    pub belt_density: f64
+}
+
+/// Colours of a planet. Saves hold the names: never rename one.
+@derive(Copy, Eq, Show, std.EnumTag, core.Saved)
+pub enum Palette { Ocean, RingedGas, Gas, Terran, Ice, Desert, Lava }
+
+/// Colours of the sky. Saves hold the names: never rename one.
+@derive(Copy, Eq, Show, std.EnumTag, core.Saved)
+pub enum Nebula {
+    Ember, Jade, Rust, Gold, Amber, Pearl, Violet, Cobalt, Teal, Void, Azure, Aurora, Crimson, Iron, Ash, Magenta
+}
+
+/// Where the gate to a sector is.
+pub fn Sector.gate_to(s: Sector, to: u64) -> Option<math.Vec3> {
+    for gate in s.gates { if gate.to == to { return .Some(gate.position) } }
+    .None
+}
+
+/// The richest field of a ware, or of any.
+priv fn richest_field(s: Sector, ware: Option<data.Ware>) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..s.fields.len() {
+        let field = s.fields[i]
+        if ware is .Some(w) && field.ware != w { continue }
+        if best is .Some(b) && field.amount <= s.fields[b].amount { continue }
+        best = .Some(i)
+    }
+    best
+}

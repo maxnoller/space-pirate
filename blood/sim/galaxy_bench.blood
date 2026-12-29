@@ -1,0 +1,43 @@
+namespace sim
+
+/// One tick of the game for a galaxy that has been busy for half an hour, with some 420 ships. The same in
+/// GDScript: `parity/speed.sh`.
+pub fn bench_tick(mut b: std.perf.Bencher) -> u64 {
+    let g = running_galaxy()
+    while b.step() {
+        g.advance(1.0 / 60.0)
+        g.events.clear()
+    }
+    g.rng.state
+}
+
+/// The longest slice of time, as in fast forward.
+pub fn bench_two_seconds(mut b: std.perf.Bencher) -> u64 {
+    let g = running_galaxy()
+    while b.step() {
+        g.advance(MAX_STEP)
+        g.events.clear()
+    }
+    g.rng.state
+}
+
+pub fn bench_save(mut b: std.perf.Bencher) -> u64 {
+    let g = running_galaxy()
+    let size: u64 = 0
+    while b.step() { size = g.save().len() }
+    size
+}
+
+pub fn bench_load(mut b: std.perf.Bencher) -> u64 {
+    let bytes = running_galaxy().save()
+    let ships: u64 = 0
+    while b.step() { ships += (load_game(bytes) catch { Unreadable { .. } => { return 0 } }).fleet.len() }
+    ships
+}
+
+priv fn running_galaxy() -> Galaxy {
+    let g = Galaxy.new(NewGame { seed: 5 })
+    for _ in 0..360 { g.advance(5.0) }
+    g.events.clear()
+    g
+}
