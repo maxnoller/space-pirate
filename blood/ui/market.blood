@@ -7,6 +7,8 @@ struct Market {
     /// Whose hold it is about.
     ship: u32 = 0
     ware: Option<data.Ware> = .None
+    /// What the player came for, from the encyclopedia: it is chosen first.
+    asked: Option<data.Ware> = .None
     selling: bool = false
     amount: i64 = 0
     /// The amount as the player writes it.
@@ -204,7 +206,7 @@ priv fn Screens.wares_table(mut c: Screens, mut u: Ui, g: sim.Galaxy, box: Rect)
             for ware in lists[n] { c.market.wares.add(key_of(ware), c.market.order(s, if slot is .Some(k) { g.ships[k].units(ware) } else { 0 }, ware)) }
         }
         c.market.wares.arrange()
-        if c.market.ware is .None && c.market.wares.len() > 0 { let first = c.market.suggestion(g, c.station); c.market.pick(g, c.station, first); c.market.is_new = true }
+        if c.market.ware is .None && c.market.wares.len() > 0 { let first = c.market.asked ?? c.market.suggestion(g, c.station); c.market.asked = .None; c.market.pick(g, c.station, first); c.market.is_new = true }
     }
     u.start_here()
     let (from, to) = u.begin_table(mut c.market.wares, box)
@@ -250,12 +252,20 @@ fn wanted_by_missions(g: sim.Galaxy, ware: data.Ware) -> i64 {
     n
 }
 
+/// Where to go from here: for the chosen load, or else to sell the ware on show best.
+priv fn Market.next_stop(m: Market, g: sim.Galaxy, station: u64) -> Option<u64> {
+    if m.loads.selected > 0 && m.loads.selected <= m.found.len() { let l = m.found[m.loads.selected - 1]; return .Some(if l.from == station { l.to } else { l.from }) }
+    let ware = m.ware?
+    for l in m.found[0..m.from_here] { if l.ware == ware { return .Some(l.to) } }
+    if g.ships[g.slot(m.ship)?].units(ware) == 0 { return .None }
+    let b = m.quotes[ware.tag()].buyer?
+    if g.stations[station].buys(ware) && g.stations[station].price(ware) >= b.price { .None } else { .Some(b.station) }
+}
+
 priv fn Screens.loads_table(mut c: Screens, mut u: Ui, g: sim.Galaxy, box: Rect) {
     let rest = box
     let head = rest.cut_top(34.0, 8.0)
-    let chosen: Option<Load> = if c.market.loads.selected > 0 && c.market.loads.selected <= c.market.found.len() { .Some(c.market.found[c.market.loads.selected - 1]) } else { .None }
-    if chosen is .Some(l) {
-        let to = if l.from == c.station { l.to } else { l.from }
+    if c.market.next_stop(g, c.station) is .Some(to) {
         let set = c.course == .Some(to)
         let text = if set { "Course set for ${g.stations[to].name}" } else { "Set course for ${g.stations[to].name}" }
         if u.button_as(id("course of load"), head.cut_right(u.button_width(text, 200.0), 14.0), text, .Normal, !set, .Confirm) { c.go = .Some(.Course(to)) }
@@ -401,7 +411,7 @@ priv fn Screens.terms(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, box: Rect, w
     let (most, limit) = c.most_of(g)
     if c.market.amount > most { c.market.set_amount(most) }
     let line = rest.cut_top(BUTTON - 2.0, 4.0)
-    if u.button_as(id("most"), line.cut_right(72.0, 8.0), "Max", .Normal, most > 0, .Tick) { c.market.set_amount(most) }
+    if u.button_as(id("most"), line.cut_right(72.0, 8.0), "Max", .Normal, most > 0, .Tick) { c.market.set_amount(most); u.set_focus(DEAL) }
     for step in [100i64, 10] { if u.button_as(nth(id("more"), step.to_u64()), line.cut_right(64.0, 8.0), "+$step", .Normal, c.market.amount < most, .Tick) { c.market.set_amount(std.num.min(c.market.amount + step, most)) } }
     let written = c.market.written.clone()
     let w = u.field(id("amount"), line, mut written, "0", 6, most > 0)

@@ -210,3 +210,18 @@ test "letters of the instruments stay readable, and meaning is never red against
     h.contacts.vision = .Deuteranopia
     assert h.good().b > 0.9 && h.bad().b < 0.2 && h.shield().r > h.good().r + 0.3
 }
+
+test "the main menu has its music and the engines of the ship behind it" {
+    let (jobs, sounds, loader): (std.sync.Channel<engine.Job>, engine.Sounds, engine.Loader) = (std.sync.Channel.new(0), engine.Sounds {}, engine.Loader {})
+    let c = Chimes.new("audio", mut loader, jobs, mut sounds)
+    let hum = loader.sound(jobs, mut sounds, "audio/hum.wav")
+    c.update(mut sounds, [], true, hum, 0.1)
+    let (music, engines) = (c.music, c.engines)
+    assert music.is_some() && engines.is_some()
+    c.update(mut sounds, [], true, hum, 0.1)
+    assert c.music == music && c.engines == engines
+    c.update(mut sounds, [], false, hum, 0.1)
+    assert c.music.is_none() && c.engines.is_none()
+    jobs.close()
+    jobs.release()
+}

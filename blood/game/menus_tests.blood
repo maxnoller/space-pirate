@@ -65,6 +65,30 @@ test "every page fits every window at every interface scale" {
     assert std.text.join(wrong, "\n") == ""
 }
 
+test "the help over the flight shows every action at once, in every window" {
+    let font = provide { std.sys.Host } { engine.Font.read(std.sys.Fs.read("engine/data/font_measures.bin")?)? }
+    let wrong: Vec<str> = []
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine.sdl.Sdl } {
+        let m = ui.Menus.new(font, default_actions(), "/home/me/space")
+        m.u.watch = true
+        for s in SCREENS {
+            for percent in [75.0f32, 100.0, 150.0] {
+                m.u.percent = percent
+                let canvas = engine.Canvas {}
+                canvas.box(1.0, 2.0, 3.0, 4.0, HUD_MAIN, 0.0)
+                // It lies on top of the instruments.
+                m.help_over(mut canvas, engine.Input {}, s.w, s.h)
+                assert m.u.percent == percent && canvas.data[0] == 1.0 && canvas.data.len() > 16 * 200
+                let bad = misplaced(m)
+                if bad != "" { wrong.push("${s.w.to_u32()}x${s.h.to_u32()}, ${percent.to_u32()} %: $bad") }
+                for a in m.actions.list { if !m.u.notes.any({ n => n.text == a.label }) { wrong.push("${s.w.to_u32()}x${s.h.to_u32()}: no ${a.label}") } }
+                for n in m.u.notes { if n.box.y < 0.0 || n.box.bottom() > m.u.screen.h { wrong.push("${s.w.to_u32()}x${s.h.to_u32()}: ${n.text} is out of sight") } }
+            }
+        }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
 test "the default keys have names and no conflicts" {
     provide { engine.sdl.Sdl } {
         let a = default_actions()

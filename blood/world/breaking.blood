@@ -7,16 +7,23 @@ priv const BREAK_TIME: f64 = 0.3
 /// Fitted pieces start in contact: they ignore each other for so long, in seconds.
 priv const APART_AFTER: f64 = 2.5
 
-/// The points around which the pieces are, spread through the rock.
+/// Of so many places the best one becomes the middle of a piece.
+priv const TRIES: u64 = 14
+/// So many are tried if none of them is deep in the rock.
+priv const MOST_TRIES: u64 = 200
+
+/// The points around which the pieces are, spread through the rock. Of a rock that has hardly any place deep enough
+/// there are fewer, but at least one: two in the same place would both become the whole rock.
 fn World.choose_sites(mut w: World, i: u64) {
     let count = std.num.min(3 + (w.rocks[i].radius / 11.0).to_u64() + w.rng.index(2), 6)
     let stone = w.space.solids[w.space.bodies[w.rocks[i].body].solid].stone
     let size = stone.size.to_vec3().scale(stone.cell.to_f32())
     let sites: Vec<math.Vec3> = []
     for _ in 0..count {
-        let best = stone.centroid
+        let best: Option<math.Vec3> = .None
         let most = -1.0
-        for _ in 0..14 {
+        for k in 0..MOST_TRIES {
+            if k >= TRIES && best is .Some(_) { break }
             let p = stone.origin.add(core.vec3(w.rng.randf(), w.rng.randf(), w.rng.randf()).mul(size))
             if stone.sample(p) > -1.5 { continue }
             let nearest: f32 = 10.0
@@ -25,16 +32,21 @@ fn World.choose_sites(mut w: World, i: u64) {
             let worth = w.rng.randf_range(0.6, 1.0) * nearest.to_f64()
             if worth > most {
                 most = worth
-                best = p
+                best = .Some(p)
             }
         }
-        sites.push(best)
+        if best is .Some(p) { sites.push(p) }
     }
+    if sites.is_empty() { sites.push(stone.centroid) }
     w.rocks[i].cracks.sites = sites
 }
 
 fn World.start_breaking(mut w: World, i: u64) {
     if w.rocks[i].cracks.sites.is_empty() { w.choose_sites(i) }
+    if w.rocks[i].cracks.sites.len() < 2 {
+        w.burst_rock(i)
+        return
+    }
     w.rocks[i].mood = .Breaking
     let id = w.rocks[i].id
     w.events.push(.Rock(.Breaking { rock: id, position: w.middle(i), radius: w.rocks[i].radius }))
@@ -112,7 +124,7 @@ fn World.come_apart(mut w: World, i: u64, move pieces: Vec<collide.Solid>) {
     w.limit_debris()
 }
 
-/// Small rocks fly apart completely.
+/// Small rocks fly apart completely, and those of which only a shell is left.
 fn World.burst_rock(mut w: World, i: u64) {
     let radius = w.rocks[i].radius
     let vein = w.rocks[i].vein
@@ -122,7 +134,8 @@ fn World.burst_rock(mut w: World, i: u64) {
     for _ in 0..(radius * 2.0).clamp(4.0, 8.0).to_u64() {
         let out = random_way(mut w.rng)
         let speed = velocity.add(out.scale(w.rng.randf_range(3.0, 9.0).to_f32())).add(push)
-        w.add_lump(position.add(out.scale((radius * 0.55).to_f32())), speed, radius * w.rng.randf_range(0.2, 0.42), vein)
+        let size = (radius * w.rng.randf_range(0.2, 0.42)).min(LEAST_RADIUS)
+        w.add_lump(position.add(out.scale((radius * 0.55).to_f32())), speed, size, vein)
     }
     w.rocks[i].last.point = position
     w.break_off(i, w.space.solids[w.space.bodies[w.rocks[i].body].solid].stone.solid)

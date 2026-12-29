@@ -42,6 +42,8 @@ pub struct Hud {
     pub dock_key: str = "TAB"
     /// Opens the station's page again.
     pub enter_key: str = "ENTER"
+    /// The lower right corner: the key for the help.
+    pub hint: str = ""
     hit_killed: bool = false
     contacts: Contacts = Contacts {}
     panels: Panels = Panels {}
@@ -119,6 +121,7 @@ pub fn Hud.draw(mut h: Hud, mut c: engine.Canvas, r: engine.Renderer, s: session
     h.draw_panels(mut c, r, s, camera, flying, shown, dt)
     if flying { if s.world.find(s.player.ship) is .Some(i) { h.instruments(mut c, r, s, i, stick, camera, shown, dt) } }
     if h.perf.is_on { h.perf.draw(mut c, r) } else { h.text(mut c, r.font, w - 24.0 * ui, 36.0 * ui, "${h.fps.round().to_i32()} FPS", 17.0, HUD_LABEL, .Right) }
+    h.text(mut c, r.font, w - 24.0 * ui, height - 30.0 * ui, h.hint, 17.0, HUD_LABEL, .Right)
     if !shown.captured { h.text(mut c, r.font, w * 0.5, height * 0.3, "MOUSE RELEASED  -  CLICK TO FLY", 22.0, h.warn(), .Middle) }
     if h.message_left > 0.0 {
         h.text(mut c, r.font, w * 0.5, height * 0.2, h.message, 30.0, faded(HUD_MAIN, std.f32.min(h.message_left / 0.4, 1.0)), .Middle)

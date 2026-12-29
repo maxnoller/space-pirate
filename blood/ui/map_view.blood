@@ -7,6 +7,9 @@ namespace ui
 /// Something that can be pointed at.
 @derive(Copy, Eq) pub enum Thing { None, Sector(u64), Station(u64), Ship(u32), Gate { sector: u64, to: u64 }, Field { sector: u64, index: u64 } }
 
+/// Where the camera is asked to go.
+@derive(Copy) enum Aim { Galaxy, Sector(u64), Place(sim.Place) }
+
 /// How near the pointer has to be.
 priv const REACH: f32 = 13.0
 priv const DRAG_START: f32 = 5.0
@@ -19,7 +22,8 @@ priv const MAP: u64 = 7_770_100
 priv const VOID: engine.Color = engine.Color { r: 0.012, g: 0.017, b: 0.024 }
 
 struct Atlas {
-    view: Rect = Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }
+    /// Empty until the page was open once.
+    view: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     center: math.Vec2 = math.Vec2.ZERO
     /// Units on the screen for one of the map.
     zoom: f32 = 100.0
@@ -31,6 +35,8 @@ struct Atlas {
     low: math.Vec2 = math.Vec2.ZERO
     high: math.Vec2 = math.Vec2.ZERO
     is_fitted: bool = false
+    /// Where to look once the page is open: before that nobody knows how much room there is.
+    aim: Option<Aim> = .None
 
     thing: Thing = .None
     /// The company's ships that take orders now.
@@ -135,10 +141,17 @@ priv fn Atlas.limited(a: Atlas, zoom: f32) -> f32 { std.f32.clamp(zoom, a.least(
 fn Atlas.fly_to(mut a: Atlas, point: math.Vec2, zoom: f32) { a.goal = point; a.goal_zoom = a.limited(zoom) }
 fn Atlas.jump(mut a: Atlas) { a.center = a.goal; a.zoom = a.goal_zoom }
 
-fn Atlas.show_galaxy(mut a: Atlas) { a.fly_to(a.low.add(a.high).scale(0.5), a.least()) }
+/// True: the map was never open yet and looks there when it is.
+priv fn Atlas.postpones(mut a: Atlas, aim: Aim) -> bool {
+    if a.view.h > 0.0 { return false }
+    a.aim = .Some(aim)
+    true
+}
+
+fn Atlas.show_galaxy(mut a: Atlas) { if !a.postpones(.Galaxy) { a.fly_to(a.low.add(a.high).scale(0.5), a.least()) } }
 /// The title above the disc needs its own room.
-fn Atlas.show_sector(mut a: Atlas, g: sim.Galaxy, sector: u64) { a.fly_to(seat(g.sectors[sector]), (a.view.h * 0.5 - 44.0) / a.disc) }
-fn Atlas.show_place(mut a: Atlas, g: sim.Galaxy, p: sim.Place) { a.fly_to(a.point(g, p), (a.view.h * 0.9 / a.disc).max(a.goal_zoom)) }
+fn Atlas.show_sector(mut a: Atlas, g: sim.Galaxy, sector: u64) { if !a.postpones(.Sector(sector)) { a.fly_to(seat(g.sectors[sector]), (a.view.h * 0.5 - 44.0) / a.disc) } }
+fn Atlas.show_place(mut a: Atlas, g: sim.Galaxy, p: sim.Place) { if !a.postpones(.Place(p)) { a.fly_to(a.point(g, p), (a.view.h * 0.9 / a.disc).max(a.goal_zoom)) } }
 
 fn Atlas.show(mut a: Atlas, g: sim.Galaxy, t: Thing) {
     if t is .Sector(i) { a.show_sector(g, i) } else if place_of_thing(g, t) is .Some(p) { a.show_place(g, p) }
@@ -249,6 +262,15 @@ fn Atlas.steer(mut a: Atlas, mut u: Ui, g: sim.Galaxy, i: engine.Input) -> Optio
         a.jump()
         a.pick(g, .Ship(g.player), false)
         a.show(g, a.thing)
+    }
+    if std.mem.replace(mut a.aim, .None) is .Some(aim) {
+        a.show_galaxy()
+        a.jump()
+        match aim {
+            .Galaxy => {}
+            .Sector(k) => a.show_sector(g, k)
+            .Place(p) => a.show_place(g, p)
+        }
     }
     let t = u.touch(MAP, a.view, true)
     u.note(.Panel, "map", a.view, MAP, true, false)

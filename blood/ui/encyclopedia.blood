@@ -22,7 +22,8 @@ struct Book {
     makers: Vec<Quote> = []
     users: Vec<Quote> = []
     /// Stations of the type, yards that build the class, or sectors.
-    places: Vec<u64> = []
+    /// Sectors or stations of the entry, the nearest first, with the jumps to them.
+    places: Vec<(i64, u64)> = []
     facts: Option<sim.FactionInfo> = .None
 }
 
@@ -97,6 +98,10 @@ priv fn traders_of(g: sim.Galaxy, ware: data.Ware, sellers: bool) -> Vec<Quote> 
     out
 }
 
+priv const FAR: i64 = 1000
+
+priv fn away(what: str, jumps: i64) -> str { if jumps == FAR { what.clone() } else { "$what, ${jumps_text(jumps)}" } }
+
 /// The slow part: about the entry that is open.
 priv fn Book.study(mut b: Book, g: sim.Galaxy) {
     b.places.clear()
@@ -104,18 +109,25 @@ priv fn Book.study(mut b: Book, g: sim.Galaxy) {
         .Wares => {
             b.makers = traders_of(g, b.ware, true)
             b.users = traders_of(g, b.ware, false)
-            for i in 0..g.sectors.len() { if g.sectors[i].known && g.sectors[i].fields.any(|f: sim.Field| -> bool { f.ware == b.ware }) { b.places.push(i) } }
+            for i in 0..g.sectors.len() { if g.sectors[i].known && g.sectors[i].fields.any(|f: sim.Field| -> bool { f.ware == b.ware }) { b.places.push((0, i)) } }
         }
         .Ships => for i in 0..g.stations.len() {
             if !Screens.is_yard(g, i) || !deals_with(g, i) { continue }
-            if g.ships_for_sale(i).any(|o: sim.ShipOffer| -> bool { o.class == b.class }) { b.places.push(i) }
+            if g.ships_for_sale(i).any(|o: sim.ShipOffer| -> bool { o.class == b.class }) { b.places.push((0, i)) }
         }
-        .Stations => for i in 0..g.stations.len() { if g.stations[i].kind == b.kind && g.sectors[g.stations[i].sector].known { b.places.push(i) } }
+        .Stations => for i in 0..g.stations.len() { if g.stations[i].kind == b.kind && g.sectors[g.stations[i].sector].known { b.places.push((0, i)) } }
         .Factions => {
-            for i in 0..g.sectors.len() { if g.sectors[i].owner == b.faction { b.places.push(i) } }
+            for i in 0..g.sectors.len() { if g.sectors[i].owner == b.faction { b.places.push((0, i)) } }
             b.facts = .Some(g.faction_info(b.faction))
         }
     }
+    let here = if g.player_slot() is .Some(slot) { g.ships[slot].sector } else { 0 }
+    let sectors = b.chapter == .Wares || b.chapter == .Factions
+    for i in 0..b.places.len() {
+        let place = b.places[i].1
+        b.places[i].0 = g.jumps(here, if sectors { place } else { g.stations[place].sector }) ?? FAR
+    }
+    b.places.sort_by({ a, b => if a.0 < b.0 || a.0 == b.0 && a.1 < b.1 { std.Ordering.Less } else { .Greater } })
 }
 
 fn Screens.book_page(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, page: Rect) {
@@ -291,9 +303,9 @@ priv fn Screens.ware_entry(mut c: Screens, mut u: Ui, g: sim.Galaxy, card: Rect)
                 if u.lead(nth(nth(id("types of"), k.tag()), if makes { 1 } else { 0 }), body.cut_top(LEAD, 0.0), Lead { name: info.name.clone(), note: "${grouped(r.units.to_i64())} per hour", tip: "Look up this type of station" }) { c.look_up(.Stations, k.tag()) }
             }
         }
-        if makes { for i in c.book.places {
+        if makes { for (jumps, i) in c.book.places {
             any = true
-            if u.lead(nth(id("fields of"), i), body.cut_top(LEAD, 0.0), Lead { name: g.sectors[i].name.clone(), note: "Asteroid field", tip: "Show on the map" }) { c.go = .Some(.Show(.Sector(i))) }
+            if u.lead(nth(id("fields of"), i), body.cut_top(LEAD, 0.0), Lead { name: g.sectors[i].name.clone(), note: away("Asteroid field", jumps), tip: "Show on the map" }) { c.go = .Some(.Show(.Sector(i))) }
         } }
         if !any { u.label(body.cut_top(LEAD, 0.0), if makes { "Nobody and no field you know." } else { "Nobody. Traders buy it all the same." }, 16.0, TEXT_DIM, .Left) }
         body.cut_top(10.0, 0.0)
@@ -339,7 +351,7 @@ priv fn Screens.class_entry(mut c: Screens, mut u: Ui, g: sim.Galaxy, card: Rect
     u.section(body.cut_top(26.0, 2.0), "Sold at")
     if c.book.places.is_empty() { u.label(body.cut_top(LEAD, 0.0), "No shipyard you know sells it.", 16.0, TEXT_DIM, .Left) }
     let places = c.book.places.clone()
-    for i in places { if u.lead(nth(id("place"), i), body.cut_top(LEAD, 0.0), Lead { name: g.stations[i].name.clone(), note: g.sectors[g.stations[i].sector].name.clone(), tip: "Look at the shipyard" }) { c.go = .Some(.Station { station: i, part: .Yard }) } }
+    for (jumps, i) in places { if u.lead(nth(id("place"), i), body.cut_top(LEAD, 0.0), Lead { name: g.stations[i].name.clone(), note: away(g.sectors[g.stations[i].sector].name, jumps), tip: "Look at the shipyard" }) { c.go = .Some(.Station { station: i, part: .Yard }) } }
     u.end_scroll(a, body.y + 6.0)
 }
 
@@ -360,7 +372,7 @@ priv fn Screens.type_entry(mut c: Screens, mut u: Ui, g: sim.Galaxy, card: Rect)
     u.section(body.cut_top(26.0, 2.0), "Known stations")
     if c.book.places.is_empty() { u.label(body.cut_top(LEAD, 0.0), "None that you know of.", 16.0, TEXT_DIM, .Left) }
     let places = c.book.places.clone()
-    for i in places { if u.lead(nth(id("place"), i), body.cut_top(LEAD, 0.0), Lead { name: g.stations[i].name.clone(), note: g.sectors[g.stations[i].sector].name.clone(), tip: "Show on the map" }) { c.go = .Some(.Show(.Station(i))) } }
+    for (jumps, i) in places { if u.lead(nth(id("place"), i), body.cut_top(LEAD, 0.0), Lead { name: g.stations[i].name.clone(), note: away(g.sectors[g.stations[i].sector].name, jumps), tip: "Show on the map" }) { c.go = .Some(.Show(.Station(i))) } }
     u.end_scroll(a, body.y + 6.0)
 }
 
@@ -400,6 +412,6 @@ priv fn Screens.faction_entry(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, card
     u.section(body.cut_top(26.0, 2.0), "Sectors")
     if c.book.places.is_empty() { u.label(body.cut_top(LEAD, 0.0), "They hold no sector.", 16.0, TEXT_DIM, .Left) }
     let places = c.book.places.clone()
-    for i in places { if u.lead(nth(id("place"), i), body.cut_top(LEAD, 0.0), Lead { name: g.sectors[i].name.clone(), note: security_name(g.sectors[i].security), tip: "Show on the map" }) { c.go = .Some(.Show(.Sector(i))) } }
+    for (jumps, i) in places { if u.lead(nth(id("place"), i), body.cut_top(LEAD, 0.0), Lead { name: g.sectors[i].name.clone(), note: away(security_name(g.sectors[i].security), jumps), tip: "Show on the map" }) { c.go = .Some(.Show(.Sector(i))) } }
     u.end_scroll(a, body.y + 6.0)
 }

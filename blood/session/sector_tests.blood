@@ -163,6 +163,48 @@ test "a pirate that is chased does not leave the sector for ever" {
     }
 }
 
+test "a ship finds the way out from between the arms of a station" {
+    provide { std.sys.Host } {
+        let g = small_galaxy(math.Vec3.ZERO)
+        let works = g.stations[WORKS].position
+        if g.slot(g.player) is .Some(slot) {
+            g.move_to_sector(slot, 1)
+            g.ships[slot].position = works.add(core.vec3(0.0, 1500.0, 1500.0))
+        }
+        let s = play(g)?
+        let longest: f64 = 0.0
+        for way in [math.Vec3.X, math.Vec3.X.neg(), math.Vec3.Y, math.Vec3.Y.neg(), math.Vec3.Z, math.Vec3.Z.neg()] {
+            // In a corner, where the automatic player saw a trader sit for minutes.
+            let id = add_ship(mut s, .Tern, sim.Place { sector: 1, position: works.add(core.vec3(900.0, 900.0, 0.0)) }, .Meridian, .Dock { station: WORKS })
+            run_for(mut s, 1.0)
+            let up = if way.y == 0.0 { math.Vec3.Y } else { math.Vec3.X }
+            s.world.place(body(s, id), works.add(core.vec3(-19.2, -33.2, -64.8)), core.look_rotation(way, up), math.Vec3.ZERO)
+            let seconds = run_until(mut s, 300.0, { now => core.distance(place_of_ship(now, id), works) > 260.0 || dock_of(now, id) is .Some(_) })
+            longest = longest.max(seconds ?? 300.0)
+        }
+        std.sys.Stdio.eprintln("session: out from between the arms of a station after $longest s at most")
+        assert longest < 90.0
+    }
+}
+
+test "a station that is founded while the player is there can be flown to at once" {
+    provide { std.sys.Host } {
+        let s = open(3000.0, 0.0, 3000.0)?
+        s.galaxy.credits = 10_000_000
+        s.galaxy.sectors[0].known = true
+        let site = s.galaxy.build_station(.SolarPlant, sim.Place { sector: 0, position: core.vec3(8000.0, 0.0, 4000.0) })?
+        let here = s.galaxy.build_station(.SolarPlant, sim.Place { sector: 0, position: core.vec3(3100.0, 0.0, 3000.0) })?
+        run_for(mut s, 0.5)
+        assert s.world.find_station(site) is .Some(_)
+        // Not on top of the player's ship.
+        assert s.world.find_station(here) is .None
+        s.galaxy.set_orders(s.player.ship, [.Dock { station: site }])?
+        assert run_until(mut s, 120.0, { now => now.player.docking is .Docked { .. } }) is .Some(_)
+        assert dock_of(s, s.player.ship) == .Some(site) && s.world.find_station(here) is .Some(_)
+        assert s.world.stations.len() == 5
+    }
+}
+
 test "a freighter leaves through the gate" {
     provide { std.sys.Host } {
         let s = open(10_500.0, 0.0, 1500.0)?

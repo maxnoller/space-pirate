@@ -188,6 +188,32 @@ test "a rock breaks into pieces that drift apart, and they break again" {
     }
 }
 
+test "no rock comes out of another one twice" {
+    provide { std.sys.Host } {
+        let w = empty_space()?
+        // Small rocks have only few places deep enough for the middle of a piece, and their pieces even fewer.
+        for i in 0..25 { let _ = add_test_rock(mut w, 5.0 + (i % 5).to_f64()) }
+        for i in 0..w.rocks.len() { w.space.place(w.rocks[i].body, core.vec3(i.to_f64() * 100.0, 0.0, 0.0), math.Quat.IDENTITY) }
+        for _ in 0..2 {
+            let whole = volume_of(w)
+            for r in mut w.rocks {
+                r.health = 0.0
+                r.is_busy = true
+            }
+            pass(mut w, 1.0)
+            assert volume_of(w) < whole * 1.01
+            for a in w.rocks { assert !w.rocks.any({ b => a.id != b.id && a.radius == b.radius }) }
+        }
+    }
+}
+
+/// Of all rocks together, m³.
+priv fn volume_of(w: World) -> f64 {
+    let sum: f64 = 0.0
+    for r in w.rocks { sum += w.stone(r).cubic(w.space.bodies[r.body].scale.to_f64()) }
+    sum
+}
+
 test "pieces inherit the motion of a drifting rock" {
     provide { std.sys.Host } {
         let w = empty_space()?

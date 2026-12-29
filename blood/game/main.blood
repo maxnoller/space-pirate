@@ -7,6 +7,7 @@
 ///      [--cockpit] [--perf] [--validate]   the last: Vulkan's validation layer watches
 ///      [--fly]                    straight into a new game, without the main menu
 ///      [--data DIR]               settings and saved games are here instead of the user's folder
+///      [--set PAGE/NAME=VALUE]    a setting for this run only, as in settings.toml: --set display/fov_chase=80
 ///      [--script FILE]            without a window, played by a list of events: see `game/script.blood`
 ///      [--show]                   the script plays in a window, in real time
 ///      [--watch]                  measures the run: see `game/watch.blood`
@@ -25,6 +26,7 @@ pub struct Options {
     fly: bool = false
     script: str = ""
     data: str = ""
+    sets: Vec<str> = []
     /// The command line says something about the window: the settings do not.
     own_window: bool = false
     mute: bool = false
@@ -57,6 +59,7 @@ priv fn read_options(args: [str]) -> Options fails { std.Malformed, std.Overflow
         else if a == "--shaders" { o.shaders = v.clone() }
         else if a == "--script" { o.script = v.clone() }
         else if a == "--data" { o.data = v.clone() }
+        else if a == "--set" { o.sets.push(v.clone()) }
         else if a == "--scene" { o.scene = v.clone() }
         else if a == "--mode" { o.window.mode = if v == "borderless" { .Borderless } else if v == "exclusive" { .Exclusive } else { .Windowed } }
         else if a == "--present" { o.window.present = if v == "mailbox" { .Mailbox } else if v == "immediate" { .Immediate } else { .Vsync } }
@@ -384,6 +387,7 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
     if o.cockpit { f.camera.mode = .Cockpit; f.camera.blend = 0.0 }
     let folder = if o.data != "" { o.data.clone() } else { std.path.join(std.sys.config_dir() ?? ".", "space-pirate") }
     let shell = Shell.new(folder, o.sounds, if o.own_window { .Some(o.window) } else { .None }, std.sys.Fs.read("${o.packs}/shapes.bin")?, f.session.world.shapes, mut r, mut loader, jobs, mut sounds)
+    for wish in o.sets { if !shell.menus.settings.lend(wish) { std.sys.Stdio.eprintln("no such setting or value: $wish") } }
     if o.demo == 0.0 { if o.fly { shell.fly_at_once() } else { shell.open() } }
     let script = Script {}
     if o.script != "" { script = Script.read(std.sys.Fs.read_text(o.script)?)?; shell.menus.u.watch = true }
@@ -433,7 +437,7 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
                 watch.mark("menu")
                 if o.mute { sounds.set_master(0.0) }
                 sounds.send(line)
-                if shell.quits || perform(acts, r, window, shell, f)? { break }
+                if shell.quits || perform(acts, r, window, shell, mut f)? { break }
                 continue
             }
             if !input.focused || shell.is_reading() { window.capture(false) }
@@ -444,7 +448,7 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
         shell.menus.actions.update(input)
         if captured && !shell.menus.actions.held(input, FREE_LOOK) { f.controls.move_mouse(input.motion, (r.height().to_f32() * f.hud.circle).to_f64()) }
 
-        if !(f.session.player.docking is .None) { f.hud.dock_key = shell.menus.actions.prompt(DOCK, input).upper(); f.hud.enter_key = if input.on_pad { "A" } else { "ENTER" } }
+        shell.name_keys(mut f, input)
         if !reading { f.keys(input, shell.menus.actions) }
         // The demo waits for the helpers, so that its pictures are always the same.
         if o.demo > 0.0 && !o.every {
@@ -459,7 +463,7 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
             if reading { math.Vec2.ZERO } else { math.Vec2.new(shell.menus.actions.axis(input, YAW_RIGHT, YAW_LEFT), shell.menus.actions.axis(input, PITCH_DOWN, PITCH_UP)) }, passed.to_f32())
         let over = o.demo > 0.0 && f.time + passed >= o.demo
         f.draw(mut r, mut scene, mut rocks, looking, captured || o.demo > 0.0, passed.to_f32())
-        if reading { shell.page(mut f, mut r, mut window, input, passed.to_f32()) }
+        if reading { shell.page(mut f, mut r, mut window, input, passed.to_f32()) } else { shell.help_over(mut r, input) }
         watch.mark("drawing")
         let (firing, full) = f.guns()
         noises.update(mut sounds, firing, full, passed.to_f32())
@@ -473,11 +477,12 @@ priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engi
         if o.demo == 0.0 {
             shell.fly(mut f, r, mut window, input, parcels, receipts, reading, passed)
             watch.mark("menu keys and saving")
-            if perform(acts, r, window, shell, f)? { break }
+            if perform(acts, r, window, shell, mut f)? { break }
         }
     }
     watch.report()
     if o.demo == 0.0 { shell.close(mut f, r, receipts) }
+    if script.complaints > 0 { fail engine.GpuError { what: "the script complained ${script.complaints} times" } }
 }
 
 priv fn run(o: Options, start: u64) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { engine.GpuError, std.sys.IoError, image.Error, shapes.Malformed } {

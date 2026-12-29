@@ -140,6 +140,11 @@ fn Screens.follow(mut c: Screens, mut u: Ui, go: Go) {
         .To(tab) => { let fresh = c.open != .Some(tab); c.open = .Some(tab); c.turn(mut u, fresh) }
         .Station { station, part } => {
             if station != c.station { c.market.leave(); c.yard = Yard.new(); c.hangar = Hangar.new() }
+            // The entry it was found in says what the player looks for there.
+            if c.open == .Some(.Encyclopedia) {
+                if part == .Yard { c.yard.class = .Some(c.book.class) }
+                if part == .Market && c.book.chapter == .Wares { c.market.leave(); c.market.asked = .Some(c.book.ware) }
+            }
             c.station = station
             c.part = part
             c.open = .Some(.Station)
@@ -296,7 +301,8 @@ priv fn Screens.top_bar(mut c: Screens, mut u: Ui, g: sim.Galaxy, bar: Rect, tab
         u.focus_ring(touch, box.inset(3.0, 3.0))
         // A tip for the open ones would only repeat the name, and lie on what is clicked next.
         if !open { u.explain(one, box, u.is_over(box), "You are not docked at a station") }
-        if touch.clicked && t.tab != tab { u.play(.Click); c.lead_to(t.tab, home) }
+        // Of another station the open tab leads back to where the ship lies.
+        if touch.clicked && (t.tab != tab || tab == .Station && home.is_some() && home != .Some(c.station)) { u.play(.Click); c.lead_to(t.tab, home) }
         x = box.right() + 2.0
     }
     if u.on_pad { u.label(Rect { x: x + 6.0, w: 24.0, ..bar }, "RB", SMALL, TEXT_DIM, .Left) }

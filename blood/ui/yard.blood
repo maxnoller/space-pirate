@@ -103,7 +103,7 @@ priv fn Screens.yard_card(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, card: Re
         bought = .Some(g.buy_ship(c.station, class) catch { sim.Refused { why } => { c.refuse(mut u, why); return } })
         c.done(mut u, "${info.name} bought for ${credits(price)}")
         c.yard.table.refresh()
-        if bought is .Some(ship) { c.hangar.ship = ship; c.pilots.ship = ship }
+        if bought is .Some(ship) { c.hangar.ship = ship; c.pilots.ship = ship; c.office.ship = ship }
     }
 }
 

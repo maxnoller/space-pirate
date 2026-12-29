@@ -66,7 +66,7 @@ fn Screens.show_prices(mut c: Screens, g: sim.Galaxy, ware: data.Ware) {
 
 fn Screens.map_page(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, i: engine.Input, page: Rect) {
     let rest = page
-    let left = u.plate(rest.cut_left(std.f32.clamp(page.w * 0.18, 304.0, 350.0), 12.0))
+    let left = u.plate(rest.cut_left(std.f32.clamp(page.w * 0.2, 304.0, 380.0), 12.0))
     let right = u.plate(rest.cut_right(std.f32.clamp(page.w * 0.23, 330.0, 430.0), 12.0))
     c.finder(mut u, g, left)
     c.card(mut u, mut g, right)

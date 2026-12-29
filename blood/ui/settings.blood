@@ -224,6 +224,8 @@ pub struct Settings {
     pub dirty: bool = false
     /// Old values of a risky change that waits for the player's word. The file keeps the old ones.
     trial: Vec<(Setting, f64)> = []
+    /// What the file keeps for settings that the command line has changed.
+    lent: Vec<(Setting, f64)> = []
 }
 
 pub fn Settings.new() -> Settings { Settings { values: [d.usual for d in DEFS] } }
@@ -260,6 +262,7 @@ pub fn size_of(value: f64) -> (u32, u32) {
 
 fn Settings.put(mut s: Settings, k: Setting, value: f64) {
     s.values[k.tag()] = value
+    s.lent.retain(|l: (Setting, f64)| -> bool { l.0 != k })
     s.changed.push(k)
     s.dirty = true
 }
@@ -293,6 +296,26 @@ pub fn Settings.reset_page(mut s: Settings, page: SettingPage) { for d in DEFS {
 
 /// Tells the owner to apply everything, as after reading the file.
 pub fn Settings.announce(mut s: Settings) { s.changed = [d.setting for d in DEFS] }
+
+/// Changes a setting for this run only, told as `graphics/shadows=low`: the file keeps what it has, until the player
+/// changes the setting too. False if there is no such setting or value.
+pub fn Settings.lend(mut s: Settings, wish: str) -> bool {
+    let at = wish.find("=") ?? 0
+    if at == 0 { return false }
+    let (name, text) = (wish[0..at].trim(), wish[at + 1..wish.len()].trim())
+    for d in DEFS {
+        if name != "${d.page.code()}/${d.code}" { continue }
+        let .Some(value) = d.setting.meant(text) else { return false }
+        let (before, was_dirty, lent) = (s.values.clone(), s.dirty, s.lent.clone())
+        s.set(d.setting, value)
+        s.dirty = was_dirty
+        // A preset changes others too. What was lent before stays the file's.
+        for n in 0..COUNT { if s.values[n] != before[n] && !lent.any(|l: (Setting, f64)| -> bool { l.0 == DEFS[n].setting }) { s.lent.push((DEFS[n].setting, before[n])) } }
+        for l in lent { if !s.lent.any(|x: (Setting, f64)| -> bool { x.0 == l.0 }) { s.lent.push(l) } }
+        return true
+    }
+    false
+}
 
 // --- Risky changes -------------------------------------------------------------------------------------------
 

@@ -36,6 +36,12 @@ pub struct Shell {
     /// What was to be seen before the pause menu opened, for the next save.
     view: Option<image.Image> = .None
     focused: bool = true
+    /// The list of keys lies over the flight.
+    helps: bool = false
+    /// What the names of keys on the instruments were made for: with a gamepad, and with the help open.
+    named: Option<(bool, bool)> = .None
+    /// A new game has not said yet where its help is.
+    greets: bool = false
     /// Seconds until the gamepad trembles again while boosting.
     boost_wait: f64 = 0.0
 }
@@ -76,7 +82,7 @@ pub fn Shell.frame(mut s: Shell, mut f: Flight, mut scene: Scene, mut rocks: Roc
     s.follow_settings(mut f, mut rocks, mut r, mut window, mut sounds)
     let loading = s.menus.is_loading()
     if !loading && !s.menus.is_open() {
-        s.chimes.update(mut sounds, std.mem.take(mut s.menus.u.sounds), false, dt)
+        s.chimes.update(mut sounds, std.mem.take(mut s.menus.u.sounds), false, n.hum, dt)
         s.carry_out(mut f, mut n, mut window, mut sounds)
         return s.menus.is_loading()
     }
@@ -105,7 +111,7 @@ pub fn Shell.frame(mut s: Shell, mut f: Flight, mut scene: Scene, mut rocks: Roc
     window.type_text(s.menus.u.typing)
     if s.menus.u.copied != "" { engine.set_clipboard(s.menus.u.copied); s.menus.u.copied = "" }
     if s.menus.u.wants_paste { s.menus.u.paste(engine.clipboard()) }
-    s.chimes.update(mut sounds, std.mem.take(mut s.menus.u.sounds), !loading && s.menus.is_main(), dt)
+    s.chimes.update(mut sounds, std.mem.take(mut s.menus.u.sounds), !loading && s.menus.is_main(), n.hum, dt)
     s.carry_out(mut f, mut n, mut window, mut sounds)
     true
 }
@@ -142,6 +148,9 @@ priv fn Shell.arrive(mut s: Shell, mut f: Flight, mut scene: Scene, mut n: Noise
     s.flying = true
     s.screens.forget()
     s.arrived = engine.now()
+    s.helps = false
+    s.greets = true
+    s.named = .None
     window.capture(true)
     // Saved in the dock: there the game goes on.
     if f.session.galaxy.player_slot() is .Some(slot) { f.landed = f.session.galaxy.ships[slot].docked }
@@ -207,6 +216,33 @@ pub fn Shell.page(mut s: Shell, mut f: Flight, mut r: engine.Renderer, mut windo
     if !s.is_reading() { s.take_controls(mut f, mut window) }
 }
 
+/// The help lies over the instruments; the ship flies on.
+pub fn Shell.help_over(mut s: Shell, mut r: engine.Renderer, i: engine.Input) needs { engine.sdl.Sdl } {
+    if s.helps { let (w, h) = (r.width().to_f32(), r.height().to_f32()); s.menus.help_over(mut r.canvas, i, w, h) }
+}
+
+/// The instruments name the player's own keys. Whoever has a gamepad in hand reads its buttons, but for what none of them
+/// does, the key.
+pub fn Shell.name_keys(mut s: Shell, mut f: Flight, i: engine.Input) needs { engine.sdl.Sdl } {
+    if s.named == .Some((i.on_pad, s.helps)) { return }
+    s.named = .Some((i.on_pad, s.helps))
+    f.hud.dock_key = s.key_for(DOCK, i)
+    f.hud.enter_key = if i.on_pad { "A" } else { "ENTER" }
+    let help = s.key_for(TOGGLE_HELP, i)
+    f.hud.hint = if help == "" { "" } else if s.helps { "$help  CLOSE" } else { "$help  CONTROLS" }
+    if s.greets { s.greets = false; f.hud.say(f.hud.hint) }
+}
+
+/// In capitals; empty if nothing is bound.
+priv fn Shell.key_for(s: Shell, action: u64, i: engine.Input) -> str needs { engine.sdl.Sdl } {
+    let slots = s.menus.actions.list[action].slots
+    for from in if i.on_pad { [2u64, 3, 0, 1] } else { [0u64, 1, 2, 3] } {
+        let name = slots[from].describe(i.playstation)
+        if name != "" { return name.upper() }
+    }
+    ""
+}
+
 priv fn Shell.take_controls(mut s: Shell, mut f: Flight, mut window: engine.Window) needs { engine.sdl.Sdl } {
     window.type_text(false)
     f.controls.let_go()
@@ -259,6 +295,7 @@ priv fn Shell.follow_settings(mut s: Shell, mut f: Flight, mut rocks: Rocks, mut
     s.menus.settings.set_volumes(mut sounds, s.focused)
     s.menus.settings.set_actions(mut s.menus.actions)
     f.follow(s.menus.settings)
+    s.named = .None
     s.menus.settings.changed.clear()
     s.menus.settings.bindings_changed = false
 }
@@ -307,15 +344,16 @@ pub fn Shell.fly(mut s: Shell, mut f: Flight, r: engine.Renderer, mut window: en
     }
     if s.pressed(i, TOGGLE_MOUSE_CAPTURE) { window.capture(!window.captured) }
     s.tremble(mut f, window, i, passed)
-    let help = s.pressed(i, TOGGLE_HELP)
-    if help || s.pressed(i, PAUSE_MENU) {
+    if s.pressed(i, TOGGLE_HELP) || s.helps && s.pressed(i, PAUSE_MENU) {
+        s.helps = !s.helps
+        s.menus.u.play(if s.helps { .Click } else { .Back })
+    } else if s.pressed(i, PAUSE_MENU) {
         s.view = s.snapshot(r)
         s.finish_save(mut f, r, true)
         s.send(parcels)
         s.settle(receipts, true)
         s.menus.open_pause(f.session.galaxy)
         s.menus.blocked = trouble
-        if help { s.menus.push(.Controls) }
         f.controls.let_go()
         window.capture(false)
     }

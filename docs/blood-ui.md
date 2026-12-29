@@ -87,6 +87,10 @@ whatever can be pointed at. There is nothing to rebuild: every picture draws wha
 Keys and gamepad work on what is under the cross in the middle. The menu shows only orders the ship can carry out. Esc ends the placing
 of a station first, then the search, then the page.
 
+**Help in flight** (F1) is not a page: the ship flies on, there is no pointer, so nothing in it can be clicked. `Menus.help_over` draws the list of
+keys on top of the instruments, as small as it takes to show all of it at once; `Shell.helps` says whether it is there. The lower right corner of the
+instruments names the key. `Shell.name_keys` renews such names when the player changes a key or takes up the gamepad.
+
 The owner opens the station when `News.Docked` comes (or tells it, if another page is open), hides the instruments, and hands the controls back when
 `is_open` ends.
 
@@ -113,6 +117,8 @@ the flight, `Settings.quality` for the renderer. Options without one are `hidden
 A change of window mode, monitor or window size asks "Keep this display setting?" and returns by itself after ten seconds; until then the file
 has the old value.
 
+`--set display/fov_chase=80` changes a setting for one run: `Settings.lend` remembers what the file has, and `to_text` writes that.
+
 Left out from the Godot version, because the engine has nothing like it: a choice of upscalers, smoothing after the picture, sky
 reflections, adaptive vsync, output device.
 
@@ -123,7 +129,9 @@ reflections, adaptive vsync, output device.
   screen, no two widgets on top of each other.
 - `game --album DIR [--size W H] [--scale PERCENT] [--only PAGE] [--time]` draws every page to a JPG; `--time` measures instead.
 - `game --script FILE [--data DIR]` plays the whole program without a window from a list of events, see `game/script.blood`. Only the pictures it is asked for
-  are drawn, so a run takes seconds even without a graphics card.
+  are drawn, so a run takes seconds even without a graphics card. It fails when the script looked for something in vain.
+  `game/scripts/new_player.txt` is the first quarter of an hour of a new player, up to a freighter with orders and a founded station;
+  money for those two is a gift (`gift 600000`). Run it after changes that touch several pages: it found what no single test had.
 
 Without a graphics card: `VK_DRIVER_FILES` for lavapipe, SDL 3.4 with `SDL_VIDEO_DRIVER=offscreen` and
 `SDL_AUDIO_DRIVER=dummy`.
