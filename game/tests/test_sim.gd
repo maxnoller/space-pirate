@@ -18,6 +18,8 @@ func _initialize() -> void:
 	var price := hub.price(&"food")
 	_check(sim.buy(sim.player_ship_id, &"food", 10) == "" and sim.credits == before - price * 10, "buying costs credits")
 	_check(sim.sell(sim.player_ship_id, &"food", 10) == "" and sim.player_ship().cargo.is_empty(), "selling empties the hold")
+	_check(sim.report_collected(sim.player_ship_id, &"ore", 5000) == 7 and sim.player_ship().cargo_free() < 8.0, "loose ore fills the hold and no more")
+	sim.player_ship().cargo.clear()
 	hub.stock[&"food"] = 0.0
 	_check(hub.price(&"food") > price, "scarcity raises the price")
 

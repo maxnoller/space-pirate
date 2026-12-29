@@ -512,3 +512,4 @@ func _dig_in_sector(view: SectorView, ship: ShipController, label: String) -> vo
 		ship.place(Transform3D(Basis.IDENTITY, _field._ore_chunks[0].global_position + Vector3(0, 0, 8)), Vector3.ZERO)
 		await _tick()
 	_check(collected[0] > 0, "%s: the player's ship picks up ore" % label)
+	_check(GameData.cargo_volume(view.sim.ships[ship.sim_id].cargo) > 0.0, "%s: and it lands in the cargo hold" % label)

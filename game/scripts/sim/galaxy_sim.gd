@@ -623,6 +623,17 @@ func report_gate_jump(ship_id: int, to_sector: int) -> void:
 	SimShips.jumped(self, ship)
 
 
+## The ship picked up loose cargo, for example ore from a broken rock. Returns the units that fitted.
+func report_collected(ship_id: int, ware: StringName, units: int) -> int:
+	var ship: ShipState = ships.get(ship_id)
+	if ship == null or units <= 0:
+		return 0
+	var taken := mini(units, int((ship.cargo_free() + 0.001) / float(GameData.WARES[ware].volume)))
+	if taken > 0:
+		ship.cargo[ware] = int(ship.cargo.get(ware, 0)) + taken
+	return maxi(taken, 0)
+
+
 ## The current task (goto, dock...) reached its goal.
 func report_task_done(ship_id: int) -> void:
 	var ship: ShipState = ships.get(ship_id)

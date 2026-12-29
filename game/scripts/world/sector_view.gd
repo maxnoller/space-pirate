@@ -160,6 +160,7 @@ func _build_belt() -> void:
 		if AsteroidField.ORE_LOOKS.has(entry.ware):
 			wares.append(entry.ware)
 	asteroids.ore_wares = wares
+	asteroids.ore_collected.connect(_on_ore_collected)
 	add_child(asteroids)
 	asteroids.apply_quality(_belt_quality.x, _belt_quality.y, _belt_quality.z)
 
@@ -694,3 +695,13 @@ func find_rock(ship: ShipController) -> Dictionary:
 	if best == null:
 		return {}
 	return raycast(ship.global_position, best.global_position, ship)
+
+
+func _on_ore_collected(ware: StringName, units: int, body: Node3D) -> void:
+	var ship := body as ShipController
+	if ship == null or ship.sim_id < 0:
+		return
+	var taken := sim.report_collected(ship.sim_id, ware, units)
+	if ship == player:
+		sim.message.emit(&"info", "Picked up %d %s" % [taken, GameData.ware_name(ware)] if taken > 0
+			else "Cargo hold full, %s lost" % GameData.ware_name(ware))
