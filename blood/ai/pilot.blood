@@ -35,6 +35,8 @@ pub struct Pilot {
     rock: Option<Rock> = .None
     drilled: f64 = 0.0
     avoid: Avoid = Avoid {}
+    /// Seconds in front of the gate it wants to fly through.
+    queued: f64 = 0.0
     stuck: f64 = 0.0
     backing: f64 = 0.0
     fight: Fight = Fight {}

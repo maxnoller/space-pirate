@@ -172,6 +172,21 @@ test "the autopilot flies without the player's flight assist" {
     }
 }
 
+test "the autopilot does not swing from side to side in front of a gate" {
+    provide { std.sys.Host } {
+        let s = open(0.0, 0.0, 9000.0)?
+        // From the automatic player: always through the line to the gate, and out again on the other side.
+        let place = core.vec3(12_000.0 - 846.4, -111.3, -127.5)
+        s.world.place(own(s), place, core.look_rotation(core.normalized(core.vec3(-0.303, 0.627, 0.717)), math.Vec3.Y), core.vec3(-28.8, 59.5, 68.1))
+        s.player.position = place
+        s.set_destination(.Some(s.to_station(WORKS)))
+        s.toggle_autopilot()
+        let seconds = run_until(mut s, 600.0, { now => now.sector == 1 }) ?? 0.0
+        std.sys.Stdio.eprintln("session: a swinging ship was through the gate after $seconds s")
+        assert seconds > 0.0 && seconds < 120.0
+    }
+}
+
 test "who loses their ship gets another one" {
     provide { std.sys.Host } {
         let s = open(3000.0, 0.0, 3000.0)?

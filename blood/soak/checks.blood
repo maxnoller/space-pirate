@@ -60,7 +60,7 @@ pub fn Lengths.text(l: Lengths) -> str {
 /// Once a second of the game.
 pub fn Watch.look(mut w: Watch, s: session.Session, mut f: Findings) {
     w.most = w.most.most(Lengths.of(s))
-    check_ships(s.galaxy, mut f)
+    check_ships(s.galaxy, s.player.position, mut f)
     check_stations(s.galaxy, mut f)
     check_rest(s.galaxy, mut f)
     check_world(s, mut f)
@@ -71,11 +71,17 @@ priv fn is_fine(v: math.Vec3, limit: f32) -> bool { v.x.is_finite() && v.y.is_fi
 
 priv fn is_turned(q: math.Quat) -> bool { (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w - 1.0).abs() < 0.001 }
 
-/// Ships far outside, which only the player's can be. Metres.
+/// Metres from the middle of a sector and from the player.
 priv const FAR: f32 = 80_000.0
+priv const NEAR_PLAYER: f32 = 30_000.0
 priv const ENDLESS: f32 = 1e7
 
-priv fn check_ships(g: sim.Galaxy, mut f: Findings) {
+/// Flies out into nothing. The player may do that; who is after them follows, and flies home later.
+priv fn is_lost(position: math.Vec3, velocity: math.Vec3, player: math.Vec3) -> bool {
+    core.length(position) > FAR && core.distance(position, player) > NEAR_PLAYER && position.dot(velocity) >= 0.0
+}
+
+priv fn check_ships(g: sim.Galaxy, player: math.Vec3, mut f: Findings) {
     let listed: u64 = 0
     for i in 0..g.sectors.len() {
         listed += g.sectors[i].ships.len()
@@ -84,7 +90,7 @@ priv fn check_ships(g: sim.Galaxy, mut f: Findings) {
     if listed != g.fleet.len() { f.add("ships in no list", g.time, "$listed of ${g.fleet.len()}") }
     for slot in g.fleet {
         let s = g.ships[slot]
-        let is_ok = s.id != 0 && g.slot(s.id) == .Some(slot) && is_fine(s.position, if s.owner == .Player { ENDLESS } else { FAR })
+        let is_ok = s.id != 0 && g.slot(s.id) == .Some(slot) && is_fine(s.position, ENDLESS) && (s.owner == .Player || !is_lost(s.position, s.velocity, player))
             && is_fine(s.velocity, 20_000.0) && is_turned(s.rotation) && s.hull > 0.0 && s.hull <= 1.0 && s.shield >= 0.0 && s.shield <= 1.0
             && s.wake.is_finite() && s.clock.is_finite() && s.clock <= g.time + 0.02 && s.skill >= 0.0 && s.skill <= 5.0 && s.orders.len() < 40
         if !is_ok {
@@ -152,7 +158,7 @@ priv fn check_world(s: session.Session, mut f: Findings) {
     for i in 0..w.crafts.len() {
         let c = w.crafts[i]
         let ship = c.ship
-        let is_ok = is_fine(ship.position, if ship.piloted { ENDLESS } else { FAR }) && is_fine(ship.velocity, 20_000.0) && is_fine(ship.spin, 100.0)
+        let is_ok = is_fine(ship.position, ENDLESS) && (ship.piloted || !is_lost(ship.position, ship.velocity, s.player.position)) && is_fine(ship.velocity, 20_000.0) && is_fine(ship.spin, 100.0)
             && is_turned(ship.rotation) && ship.throttle.abs() <= 1.0 && ship.boost_energy >= 0.0 && c.health.hull > 0.0
             && c.health.hull <= c.health.max_hull && c.health.shield >= 0.0 && c.health.shield <= c.health.max_shield
         if !is_ok {
