@@ -1,0 +1,103 @@
+/// One number over time: a line (a price), or bars above and below zero (income). The exact value appears under the mouse.
+namespace ui
+
+priv const AXIS: f32 = 58.0
+
+/// 1, 2, 5, 10, 20 ... : at least `raw`.
+priv fn nice_step(raw: f64) -> f64 {
+    let size = std.f64.pow(10.0, std.f64.floor(std.f64.log10(raw)))
+    for k in [1.0f64, 2.0, 5.0] { if raw <= k * size * 1.0001 { return k * size } }
+    size * 10.0
+}
+
+@derive(Copy) struct Scale { low: f64, high: f64, step: f64, area: Rect }
+
+fn Scale.y(s: Scale, v: f64) -> f32 { s.area.bottom() - ((v - s.low) / (s.high - s.low)).to_f32() * s.area.h }
+
+/// Lines and numbers for these values, and how long ago the first one was.
+priv fn Ui.scale_of(mut u: Ui, box: Rect, values: [i64], zero: bool, seconds: f64) -> Scale {
+    let low = if zero { 0.0 } else { values[0].to_f64() }
+    let high = low
+    for v in values { low = low.min(v.to_f64()); high = high.max(v.to_f64()) }
+    let step = nice_step((high - low).max(high.abs() * 0.02).max(1.0) / 3.0).max(1.0)
+    low = std.f64.floor(low / step) * step
+    high = (std.f64.ceil(high / step) * step).max(low + step)
+    let area = Rect.new(box.x + AXIS, box.y + 8.0, box.w - AXIS - 4.0, box.h - 8.0 - 24.0)
+    let s = Scale { low, high, step, area }
+    let v = low
+    while v <= high + step * 0.5 {
+        let y = s.y(v)
+        u.rule(area.x, y, area.w, faded(WHITE, if std.f64.abs(v) < step * 0.01 && zero { 0.25 } else { 0.07 }))
+        u.label(Rect.new(box.x, y - 9.0, AXIS - 10.0, 18.0), compact(std.f64.round(v).to_i64()), SMALL, TEXT_DIM, .Right)
+        v += step
+    }
+    let feet = Rect.new(area.x, box.bottom() - 20.0, area.w, 20.0)
+    u.label(feet, "${short_time(seconds)} ago", SMALL, TEXT_DIM, .Left)
+    u.label(feet, "now", SMALL, TEXT_DIM, .Right)
+    s
+}
+
+/// The value under the mouse, in a small box beside it.
+priv fn Ui.reading(mut u: Ui, area: Rect, x: f32, value: str) {
+    let w = u.width(value, SMALL) + 16.0
+    let box = Rect.new(std.f32.clamp(x + 10.0, area.x, area.right() - w), area.y, w, 24.0)
+    u.panel(box, engine.Color { r: 0.075, g: 0.092, b: 0.108 }, LINE_STRONG)
+    u.label(box, value, SMALL, TEXT, .Middle)
+}
+
+/// `every`: seconds from one value to the next; the last one is now.
+pub fn Ui.line_chart(mut u: Ui, box: Rect, values: [i64], every: f64, unit: str) {
+    if values.len() < 2 { let _ = u.paragraph(box.x, box.y + 8.0, box.w, "The graph grows while you play.", SMALL, TEXT_DIM); return }
+    let n = values.len()
+    let s = u.scale_of(box, values, false, every * (n - 1).to_f64())
+    let pitch = s.area.w / (n - 1).to_f32()
+    // No more than one piece for every two pixels.
+    let skip = std.num.max(n / std.num.max((s.area.w * u.scale * 0.5).to_u64(), 1), 1)
+    let from: u64 = 0
+    while from + 1 < n {
+        let to = std.num.min(from + skip, n - 1)
+        let (x0, x1) = (s.area.x + pitch * from.to_f32(), s.area.x + pitch * to.to_f32())
+        u.line(x0, s.y(values[from].to_f64()), x1, s.y(values[to].to_f64()), 2.0, ACCENT)
+        from = to
+    }
+    if !u.is_over(s.area) { return }
+    let k = std.num.min(((u.pointer.x - s.area.x) / pitch + 0.5).to_u64(), n - 1)
+    let x = s.area.x + pitch * k.to_f32()
+    u.post(x, s.area.y, s.area.h, faded(WHITE, 0.25))
+    u.fill(Rect.new(x - 4.0, s.y(values[k].to_f64()) - 4.0, 8.0, 8.0), ACCENT, 4.0)
+    let since = every * (n - 1 - k).to_f64()
+    u.reading(s.area, x, "${grouped(values[k])}$unit   ${if since < 1.0 { "now" } else { "${short_time(since)} ago" }}")
+}
+
+/// Sums of equal stretches of time, the last one still running.
+pub fn Ui.bar_chart(mut u: Ui, box: Rect, values: [i64], every: f64, unit: str) {
+    let n = values.len()
+    if n == 0 { return }
+    let s = u.scale_of(box, values, true, every * n.to_f64())
+    let pitch = s.area.w / n.to_f32()
+    let w = std.f32.min(std.f32.max(pitch - 2.0, 1.0), 26.0)
+    let over = if u.is_over(s.area) { std.num.min(((u.pointer.x - s.area.x) / pitch).max(0.0).to_u64(), n - 1) } else { n }
+    let zero = s.y(0.0)
+    for k in 0..n {
+        if values[k] == 0 { continue }
+        let y = s.y(values[k].to_f64())
+        let color = if values[k] > 0 { u.good() } else { u.bad() }
+        u.fill(Rect.new(s.area.x + pitch * k.to_f32() + (pitch - w) * 0.5, std.f32.min(y, zero), w, std.f32.max(std.f32.abs(zero - y), 1.0)), if k == over { color } else { faded(color, 0.72) }, 0.0)
+    }
+    if over < n { u.reading(s.area, s.area.x + pitch * (over.to_f32() + 0.5), "${signed(values[over])}$unit   ${if over + 1 == n { "now" } else { "${short_time(every * (n - 1 - over).to_f64())} ago" }}") }
+}
+
+/// One line of a comparison: name, value, the difference to another one, and a bar where a tick marks the other.
+pub fn Ui.stat(mut u: Ui, box: Rect, name: str, value: f64, other: Option<f64>, full: f64, unit: str) {
+    let line = Rect { h: box.h - 10.0, ..box }
+    u.label(line, name, 16.0, TEXT_DIM, .Left)
+    let beside = line.cut_right(70.0, 8.0)
+    u.label(line, "${grouped(value.round().to_i64())}$unit", 16.0, TEXT, .Right)
+    let bar = Rect.new(box.x, box.bottom() - 8.0, box.w, 3.0)
+    u.fill(bar, faded(TEXT, 0.10), 0.0)
+    u.fill(Rect { w: bar.w * std.f64.clamp(value / full.max(1.0), 0.0, 1.0).to_f32(), ..bar }, faded(ACCENT, 0.8), 0.0)
+    let .Some(o) = other else { return }
+    let gap = (value - o).round().to_i64()
+    u.label(beside, if gap == 0 { "same" } else { signed(gap) }, SMALL, if gap == 0 { TEXT_DIM } else if gap > 0 { u.good() } else { u.bad() }, .Right)
+    u.fill(Rect.new(bar.x + bar.w * std.f64.clamp(o / full.max(1.0), 0.0, 1.0).to_f32() - 1.0, bar.y - 3.0, 2.0, 9.0), TEXT, 0.0)
+}

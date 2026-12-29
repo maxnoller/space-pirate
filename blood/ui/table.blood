@@ -192,7 +192,10 @@ pub fn Ui.begin_table(mut u: Ui, mut t: Table, box: Rect) -> (u64, u64) {
     let head = rest.cut_top(TABLE_HEAD, 0.0)
     t.did = Did {}
     t.fit(u, box.w - BAR)
+    // Whoever wants the focus here means the rows, not the titles.
+    let here = std.mem.replace(mut u.prefer, false)
     u.table_heads(mut t, head)
+    u.prefer = here
 
     let body = Rect { w: rest.w - BAR, ..rest }
     t.area = u.begin_scroll(nth(t.id, 1), rest)
@@ -337,6 +340,7 @@ pub fn Table.shows(t: Table, column: u64) -> bool { t.spans[column].1 > 0.0 }
 pub fn Ui.cell(mut u: Ui, t: Table, column: u64, c: Cell) {
     if !t.shows(column) { return }
     let box = t.cell_box(column)
+    if column == 0 { u.note(.Row, c.text, t.line, t.id, true, false) }
     let k: f32 = if t.dim { 0.5 } else { 1.0 }
     if c.bar is .Some(share) {
         u.fill(Rect.new(box.x, box.bottom() - 5.0, box.w, 2.0), faded(WHITE, 0.10), 0.0)

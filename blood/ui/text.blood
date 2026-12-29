@@ -133,7 +133,7 @@ pub fn ago(seconds: f64) -> str {
 /// Time played.
 pub fn duration(seconds: f64) -> str {
     let minutes = (seconds / 60.0).to_i64()
-    if minutes < 60 { "$minutes min" } else { "${minutes / 60} h ${minutes % 60} min" }
+    if minutes < 60 { "$minutes min" } else if minutes % 60 == 0 { "${minutes / 60} h" } else { "${minutes / 60} h ${minutes % 60} min" }
 }
 
 /// What speeds and distances are given in.

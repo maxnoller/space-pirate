@@ -69,6 +69,8 @@ pub fn Ui.field(mut u: Ui, id: u64, box: Rect, mut text: str, hint: str, most: u
         // The space bar writes here instead of pressing.
         if u.nav == .Accept { u.nav = .None; out.entered = !u.space }
         if u.nav == .Left || u.nav == .Right || u.nav == .First || u.nav == .Last || u.nav == .Clear { u.nav = .None }
+        // On a page of the game Esc ends the writing, not the page.
+        if u.framed && u.nav == .Back { u.nav = .None; u.focus[u.layer] = 0 }
     }
     let t = u.touch(id, box, enabled)
     u.note(.Field, text, box, id, enabled, false)

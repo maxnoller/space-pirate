@@ -1,0 +1,101 @@
+/// The galaxy in the words and colours of the screens.
+namespace ui
+
+pub fn standing_name(value: f64) -> str {
+    if value >= 0.6 { "allied" } else if value >= 0.2 { "friendly" } else if value > -0.2 { "neutral" } else if value > -0.5 { "unfriendly" } else { "hostile" }
+}
+
+pub fn Ui.standing_color(u: Ui, value: f64) -> engine.Color { if value >= 0.2 { u.good() } else if value > -0.2 { TEXT } else if value > -0.5 { u.warn() } else { u.bad() } }
+
+pub fn security_name(value: f64) -> str { if value >= 0.7 { "Safe" } else if value >= 0.4 { "Patrolled" } else if value >= 0.15 { "Risky" } else { "Lawless" } }
+
+pub fn Ui.security_color(u: Ui, value: f64) -> engine.Color { if value >= 0.7 { u.good() } else if value >= 0.4 { TEXT } else if value >= 0.15 { u.warn() } else { u.bad() } }
+
+/// Of a hull.
+pub fn Ui.health_color(u: Ui, share: f64) -> engine.Color { if share >= 0.7 { TEXT } else if share >= 0.35 { u.warn() } else { u.bad() } }
+
+pub fn jumps_text(n: i64) -> str { if n == 0 { "this sector" } else if n == 1 { "1 jump" } else { "$n jumps" } }
+
+pub fn percent(share: f64) -> str { "${std.f64.round(share * 100.0).to_i64()} %" }
+
+/// "12 m³"; a tenth only if it is there.
+pub fn cubic(volume: f64) -> str { "${amount_text(volume)} m³" }
+
+pub fn amount_text(x: f64) -> str {
+    let whole = std.f64.round(x)
+    if std.f64.abs(x - whole) < 0.05 { grouped(whole.to_i64()) } else { tenths(x) }
+}
+
+/// "+1,234"
+pub fn signed(n: i64) -> str { if n > 0 { "+${grouped(n)}" } else { grouped(n) } }
+
+/// "1.2M", "450k"
+pub fn compact(n: i64) -> str {
+    let size = n.unsigned_abs()
+    if size >= 10_000_000 { "${n / 1_000_000}M" } else if size >= 1_000_000 { "${tenths(n.to_f64() / 1.0e6)}M" } else if size >= 10_000 { "${n / 1000}k" } else { grouped(n) }
+}
+
+/// The galaxy's time: "Day 1  01:15".
+pub fn clock_text(time: f64) -> str {
+    let minutes = (time / 60.0).to_i64()
+    "Day ${minutes / 1440 + 1}  ${pad_two(minutes / 60 % 24)}:${pad_two(minutes % 60)}"
+}
+
+priv fn pad_two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// How long something still takes: "45 s", "3 min", "1 h 20 min".
+pub fn short_time(seconds: f64) -> str { if seconds < 100.0 { "${seconds.max(0.0).round().to_i64()} s" } else { duration(seconds + 30.0) } }
+
+priv const SKILLS: [str; 6] = ["Rookie", "Novice", "Capable", "Skilled", "Expert", "Ace"]
+
+pub fn skill_text(skill: f64) -> str { "${SKILLS[std.num.min(skill.max(0.0).to_u64(), 5)]} (${tenths(skill)} of 5)" }
+
+pub fn role_name(role: data.Role) -> str { match role { .Fighter => "Fighter", .Freighter => "Freighter", .Miner => "Miner", .Escort => "Escort" } }
+pub fn size_name(size: data.Size) -> str { match size { .Small => "S", .Medium => "M", .Large => "L" } }
+
+/// Where a ship is, for a list.
+pub fn whereabouts(g: sim.Galaxy, slot: u64) -> str {
+    let s = g.ships[slot]
+    if s.docked is .Some(station) { "${g.stations[station].name} (docked)" } else { g.sectors[s.sector].name.clone() }
+}
+
+pub fn cargo_text(s: sim.Ship) -> str {
+    let out = ""
+    for load in s.cargo { out = if out == "" { "${grouped(load.units)} ${load.ware.name()}" } else { "$out, ${grouped(load.units)} ${load.ware.name()}" } }
+    if out == "" { "Empty" } else { out }
+}
+
+priv fn name_of_ship(g: sim.Galaxy, id: Option<u32>) -> str { if id is .Some(i) && g.slot(i) is .Some(slot) { g.ships[slot].name.clone() } else { "a lost ship" } }
+
+/// An order as the player gave it. `Galaxy.order_text` is shorter and meant for logs.
+pub fn order_words(g: sim.Galaxy, order: sim.Order) -> str {
+    match order {
+        .Hold => "Hold position"
+        .Move { sector, .. } => "Fly to ${g.sectors[sector].name}"
+        .Dock { station } => "Dock at ${g.stations[station].name}"
+        .Trade { ware, amount, from, to } => {
+            let load = "$amount ${ware.name()}"
+            if from is .Some(a) {
+                if to is .Some(b) { "Bring $load from ${g.stations[a].name} to ${g.stations[b].name}" } else { "Fetch $load from ${g.stations[a].name}" }
+            } else if to is .Some(b) { "Sell $load at ${g.stations[b].name}" } else { "Trade $load" }
+        }
+        .AutoTrade(route) => {
+            let near = if route.home is .Some(home) { " around ${g.sectors[home].name}" } else { "" }
+            "Trade automatically$near, up to ${jumps_text(route.max_jumps)}"
+        }
+        .Supply { station, .. } => "Supply ${g.stations[station].name}"
+        .Mine { sector, ware, .. } => "Mine ${if ware is .Some(w) { w.name() } else { "anything" }} in ${g.sectors[sector].name}"
+        .Patrol { sector, .. } => "Patrol ${g.sectors[sector].name}"
+        .Escort { ship, .. } => "Escort ${name_of_ship(g, ship)}"
+        .Attack { ship } => "Attack ${name_of_ship(g, .Some(ship))}"
+        .Raid { .. } => "Hunting for prey"
+        .WaitFor { ship, .. } => "Wait for ${name_of_ship(g, .Some(ship))}"
+    }
+}
+
+/// What a company ship is told to do now.
+pub fn current_order(g: sim.Galaxy, slot: u64) -> str {
+    let s = g.ships[slot]
+    if s.id == g.player { return "Flown by you" }
+    if s.orders.is_empty() { "No orders" } else { order_words(g, s.orders[0]) }
+}

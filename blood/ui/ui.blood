@@ -14,7 +14,7 @@ namespace ui
 
 /// What a key or button means for the interface. The first one interested takes it.
 @derive(Copy, Eq, Show)
-pub enum Nav { None, Up, Down, Left, Right, Next, Before, Accept, Back, PageNext, PageBefore, First, Last, Clear }
+pub enum Nav { None, Up, Down, Left, Right, Next, Before, Accept, Back, PageNext, PageBefore, PartNext, PartBefore, First, Last, Clear }
 
 /// A key that edits text.
 @derive(Copy, Eq) pub enum Edit { None, Left, Right, Home, End, Backspace, Delete, All, Copy, Paste, Cut }
@@ -83,6 +83,11 @@ pub struct Ui {
     /// The space bar was what pressed.
     space: bool = false
     pub typed: str = ""
+    /// The page stands inside of a frame with tabs of its own, which have the gamepad's shoulder buttons: for the tabs
+    /// of the page remain the triggers.
+    pub framed: bool = false
+    /// The triggers are pulled.
+    pulled: [bool; 2] = [false, false]
     /// A held button or stick repeats like a key.
     held_nav: Nav = .None
     held_left: f32 = 0.0
@@ -164,6 +169,7 @@ pub fn Ui.begin(mut u: Ui, i: engine.Input, width: f32, height: f32, dt: f32, ba
     u.dt = dt
     u.alpha = 1.0
     u.on_picture = false
+    u.framed = false
     u.layer = 0
     u.highest = 0
     u.area = 0
@@ -214,6 +220,11 @@ pub fn Ui.begin(mut u: Ui, i: engine.Input, width: f32, height: f32, dt: f32, ba
         if u.held_left <= 0.0 { u.held_left = 0.085; u.nav = held }
     }
     u.held_nav = held
+    for k in 0u64..2 {
+        let pulled = i.axes[4 + k] > (if u.pulled[k] { 0.3 } else { 0.6 })
+        if pulled && !u.pulled[k] && u.nav == .None { u.nav = if k == 0 { .PartBefore } else { .PartNext } }
+        u.pulled[k] = pulled
+    }
     u.turn = pushed_axis(i.axes[3])
 
     u.edit = if i.typed(.Key(80)) { .Left } else if i.typed(.Key(79)) { .Right } else if i.typed(.Key(74)) { .Home } else if i.typed(.Key(77)) { .End }
