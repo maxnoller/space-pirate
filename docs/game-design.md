@@ -70,7 +70,9 @@ contract: extend, do not rename or change meaning.
   `Settings.get_value(key: StringName)`, `set_value(key, value)`, and signal-like `Settings.changed` (via a static instance).
 - **Models** follow `docs/asset-contract.md`: `-Z` forward in Godot, `Thruster_*`, `RCS_*`, `Gun_Muzzle*` empties; stations have
   `Dock_*` empties whose local −Z points out of the bay. A missing model falls back to a placeholder.
-- **Asteroids** take damage like any body: projectiles report hits through `ProjectileSystem.impacted(point, body, stats)`.
+- **Asteroids** (group `asteroids`) have no `Health`: `ProjectileSystem` calls `on_projectile_hit(...)` on bodies that have it.
+  `AsteroidField` (group `asteroid_field`) emits `rock_yield(ware, units, position, shooter)` when rock breaks off and
+  `ore_collected(ware, units, ship)` when a ship picks up a floating chunk (group `ore_chunks`). Same ore: credit one of them.
 
 ## Conventions
 - Typed GDScript, tabs, short `##` class comments that explain why. Match the surrounding code. No plugins, no third-party assets:

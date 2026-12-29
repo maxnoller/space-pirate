@@ -54,6 +54,8 @@ damped. Switching FA back on keeps your current forward speed (the throttle pick
 # Flight and combat tests (pure math + the real ship, cannon and drones in Jolt physics), exit code 0 = pass
 godot-standard-4.6.2 --headless --path game --fixed-fps 60 -s res://tests/run_tests.gd
 godot-standard-4.6.2 --headless --path game --fixed-fps 60 -s res://tests/test_aim_assist.gd
+# Digging, splitting and mining asteroids, with measured main thread cost (about a minute)
+godot-standard-4.6.2 --headless --path game --fixed-fps 60 -s res://tests/test_asteroids.gd
 
 # Scripted autopilot run on the real display; saves 21 PNGs (environment, ship close-ups,
 # chase cam cruise/turn/boost, cockpit cruise/turn/boost, FA-off drift, full stop, combat, F1 overlay),
@@ -106,8 +108,15 @@ scripts/camera/camera_rig.gd  Cockpit + chase cameras, blend, G-force head motio
 scripts/environment/
   space_environment.gd        WorldEnvironment (sky shader, AgX tonemap, glow), sun + fill light, planet
   planet.gd                   Planet surface + atmosphere shell
-  asteroid_field.gd           Collidable near rocks (StaticBody3D, convex) + MultiMesh far belt in chunks
-  rock_mesh_generator.gd      Procedural asteroid meshes (noise-displaced icosphere with craters)
+  asteroid_field.gd           Near rocks, MultiMesh far belt, frame budget, debris limits, ore signals
+  asteroid_body.gd            One rock: hits, digging, cracks, splitting (RigidBody3D, group "asteroids")
+  asteroid_volume.gd          Signed distance grid: carve, split, surface nets meshing (pure data, threads)
+  asteroid_shape.gd           Outline of a rock variant, shared by volumes and display meshes
+  asteroid_library.gd         Shared volumes, meshes, collision shapes and materials
+  asteroid_fragment.gd        Pooled loose lumps (physics bodies)
+  asteroid_ore_chunk.gd       Collectable ore (group "ore_chunks")
+  asteroid_debris.gd          GPU-animated chips and dust, rock sounds
+  rock_mesh_generator.gd      Light display meshes (noise-displaced icosphere with craters)
   space_station.gd            Primitive station: hub, spindle, rotating ring (AnimatableBody3D), beacons
   space_dust.gd               Camera-wrapped dust streaks that show speed
   procedural_textures.gd      Runtime hull-panel and noise textures
@@ -160,7 +169,32 @@ from inside the cockpit).
 - Rounds inherit the ship's velocity and converge on the nose line at the tracked target's distance.
 - To make something shootable, give its physics body a `Health` child. To make it trackable, also add
   it to the `targets` group (it must be a `RigidBody3D`).
-- The decorative far belt has no collision, so rounds pass through those rocks.
+- Far belt rocks have no collision until the camera is within 650 m or points at them from up to 1.7 km;
+  then they turn into real ones. Rounds pass through those further away.
+
+## Asteroid notes
+
+- **Technique:** each rock is a signed distance grid (48, 72 or 96 cells long, by size). A hit keeps the larger
+  of "old distance" and "distance to a lumpy ball"; a split cuts the grid along warped Voronoi planes. Surface
+  nets turn 24-cell chunks into meshes that always close, also across chunks. Undamaged rocks share one grid
+  per variant. The shader gets the depth below the original skin per vertex and draws fresh stone there;
+  impact cracks, heat, break lines and ore veins are evaluated per pixel. The break lines use the same
+  formula as the cut, so a rock comes apart exactly where it cracked.
+- **Threads:** carving, meshing and cutting run on `WorkerThreadPool` with a copy of the grid. The main thread
+  only swaps in results, in steps of roughly 0.1 to 0.3 ms, and starts no new step after 0.22 ms per frame.
+- **Collision:** rocks above 8 m (size) are anchored and collide with their exact triangles in 12-cell blocks.
+  Smaller rocks and all pieces are free bodies made of 8-cell convex blocks, because Jolt cannot collide two
+  moving triangle meshes. New pieces start with a single hull and get their blocks within a second or so.
+- **Hits:** `ProjectileSystem` calls `on_projectile_hit(point, normal, dir, stats, power, shooter, effects)` on
+  any body that has it. Rocks have no `Health` child, so they never show up as targets.
+- **Mining:** `AsteroidField.rock_yield` reports material as it breaks off (fractions of cargo units);
+  `ore_collected(ware, units, ship)` fires when any `ShipController` picks up a floating chunk. Both describe the
+  same ore: credit cargo from one of them. `ore_share`, `ore_wares` and `spawn_ore_chunks` are exported.
+- **Limits:** 60 loose bodies (44 of them pooled fragments), 24 ore chunks, 48 promoted far rocks, 900 chips,
+  160 dust puffs. The oldest debris shrinks away. Damage lasts as long as the field node.
+- **Loading:** sampling the volumes takes a few seconds of worker time per new field. Rocks are drawn meanwhile but
+  have no collision; check `is_loaded()`, or call `finish_loading()` to block.
+- Rock sounds come from `../art/audio/make_rock_sfx.py`.
 
 ## Adding a ship
 

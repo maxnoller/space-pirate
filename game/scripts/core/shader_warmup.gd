@@ -80,6 +80,9 @@ func _run() -> void:
 		for ntex in asteroids.get_noise_textures():
 			if ntex != null and ntex.get_image() == null:
 				await ntex.changed
+		# Rocks have no collision before their volumes are sampled (a second or two on workers).
+		while not asteroids.is_loaded():
+			await get_tree().process_frame
 
 	# 5. Render frames so GPU bakes complete and Vulkan caches all ubershaders & pipelines.
 	await RenderingServer.frame_post_draw
@@ -188,6 +191,12 @@ func _spawn_warmup_rig() -> void:
 
 	# Asteroid material: warm both single MeshInstance and MultiMesh variants.
 	if asteroids != null and asteroids.get_material() != null:
+		var rock := MeshInstance3D.new()
+		rock.mesh = asteroids.library.fragment_meshes[0]
+		rock.scale = Vector3.ONE * 0.1
+		rock.material_override = asteroids.get_rock_material()
+		rock.position = Vector3(-0.4, -0.5, 0.0)
+		_warmup_rig.add_child(rock)
 		var amat := asteroids.get_material()
 		var ami := MeshInstance3D.new()
 		ami.mesh = quad
@@ -212,6 +221,8 @@ func _spawn_warmup_rig() -> void:
 		batch_mats.append_array(combat_effects.get_batch_materials())
 	if projectiles != null:
 		batch_mats.append(projectiles.get_material())
+	if asteroids != null:
+		batch_mats.append_array(asteroids.get_batch_materials())
 	if ship != null:
 		for node in ship.find_children("*", "RcsJets", true, false):
 			batch_mats.append((node as RcsJets).get_material())

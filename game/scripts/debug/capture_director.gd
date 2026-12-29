@@ -199,8 +199,8 @@ func _combat_shots() -> void:
 	var offset := (sun.global_basis.z.normalized() + Vector3(0.3, 0.2, 0.0)).normalized() * 85.0
 	var query := PhysicsRayQueryParameters3D.create(ship.global_position, Vector3.ZERO)
 	query.exclude = [ship.get_rid()]
-	for body in get_tree().root.find_children("*", "StaticBody3D", true, false):
-		if body is AnimatableBody3D or (body as Node3D).global_position.distance_to(Vector3.ZERO) > 600.0:
+	for body in get_tree().get_nodes_in_group(AsteroidBody.GROUP):
+		if (body as Node3D).global_position.distance_to(Vector3.ZERO) > 600.0:
 			continue
 		var rock := body as Node3D
 		var from := rock.global_position + offset
