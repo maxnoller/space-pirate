@@ -289,16 +289,24 @@ pub fn Galaxy.switch_ship(mut g: Galaxy, id: u32) fails { Refused } {
 
 pub fn Galaxy.rename_ship(mut g: Galaxy, id: u32, name: str) fails { Refused } {
     let ship = own_ship(g, id)?
-    let tidy = name.trim()
-    if tidy.is_empty() { fail Refused { why: "A ship needs a name" } }
+    let short = shortened(name)
+    if short.is_empty() { fail Refused { why: "A ship needs a name" } }
+    g.ships[ship].name = short
+}
+
+/// Gives the player a name, for lists and saved games.
+pub fn Galaxy.rename_player(mut g: Galaxy, name: str) { g.name = shortened(name) }
+
+/// Without spaces around it, 40 letters at most.
+priv fn shortened(name: str) -> str {
     let short = ""
     let left: i64 = 40
-    for c in tidy.chars() {
+    for c in name.trim().chars() {
         if left == 0 { break }
         left -= 1
         std.text.push_char(mut short, c)
     }
-    g.ships[ship].name = short
+    short
 }
 
 /// Puts a pilot on a company ship; without `pilot` the cheapest one.

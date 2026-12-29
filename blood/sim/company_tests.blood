@@ -34,6 +34,8 @@ test "a pilot takes orders and wants wages" {
     assert g.ledger.any({ entry => entry.category == .Pilots && entry.reason == "Pilot wages" })
     g.rename_ship(id, "  Second Wind ")?
     assert g.ships[ship].name == "Second Wind"
+    g.rename_player(" Mara Voss")
+    assert g.name == "Mara Voss" && g.slot(g.player) is .Some(own) && g.ships[own].pilot == ""
     g.dismiss_pilot(id)?
     assert is_idle(g, ship)
 }

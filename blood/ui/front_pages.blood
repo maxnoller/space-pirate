@@ -37,7 +37,6 @@ pub struct Begin {
 pub fn Begin.galaxy(b: Begin) -> sim.Galaxy {
     let g = sim.Galaxy.new(sim.NewGame { seed: b.seed, credits: b.credits, difficulty: b.difficulty })
     let .Some(slot) = g.player_slot() else { return g }
-    // The simulation has no function for the player's own name.
     match b.start {
         .Pilot => {}
         .Hauler => {
@@ -64,7 +63,7 @@ pub fn Begin.galaxy(b: Begin) -> sim.Galaxy {
             }
         }
     }
-    g.ships[slot].pilot = b.pilot.clone()
+    g.rename_player(b.pilot)
     g
 }
 

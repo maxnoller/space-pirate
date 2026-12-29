@@ -18,9 +18,8 @@ pub struct Facts {
 }
 
 pub fn facts(g: sim.Galaxy) -> Facts {
-    let f = Facts { credits: g.credits, played: g.time, difficulty: g.difficulty }
+    let f = Facts { pilot: g.name.clone(), credits: g.credits, played: g.time, difficulty: g.difficulty }
     if g.player_slot() is .Some(slot) {
-        f.pilot = g.ships[slot].pilot.clone()
         f.ship = g.ships[slot].name.clone()
         f.sector = g.sectors[g.ships[slot].sector].name.clone()
     }

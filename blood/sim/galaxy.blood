@@ -15,6 +15,8 @@ pub struct Galaxy {
     pub credits: i64
     /// The ship the player flies.
     pub player: u32 = 0
+    /// What the player is called. A `Ship.pilot` is somebody on the payroll instead.
+    pub name: str = ""
     /// Where the player docked last: the place the insurance brings them back to.
     pub last_station: Option<u64> = .None
 

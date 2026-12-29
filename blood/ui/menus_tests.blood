@@ -88,7 +88,7 @@ test "a new game begins as it was chosen" {
 test "each beginning keeps its promises" {
     let g = Begin { seed: 5, credits: 10_000, difficulty: .Hard, start: .Hauler, pilot: "Ada" }.galaxy()
     let me = g.player_slot() ?? 9999
-    assert g.credits == 10_000 && g.difficulty == .Hard && g.ships[me].pilot == "Ada"
+    assert g.credits == 10_000 && g.difficulty == .Hard && g.name == "Ada" && g.ships[me].pilot == ""
     // The freighter has a pilot and trades.
     let mules = [s for s in g.fleet if g.ships[s].owner == .Player && g.ships[s].class == .Mule]
     assert mules.len() == 1 && g.ships[mules[0]].pilot != "" && g.ships[mules[0]].orders.len() == 1
