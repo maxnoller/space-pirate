@@ -1,0 +1,18 @@
+namespace core
+
+/// From `from` towards `to`, by `step` at most.
+pub fn move_toward(from: f64, to: f64, step: f64) -> f64 {
+    if (to - from).abs() <= step { to } else if to > from { from + step } else { from - step }
+}
+
+/// The multiple of `step` nearest to `x`.
+pub fn round_to(x: f64, step: f64) -> f64 { (x / step + 0.5).floor() * step }
+
+/// -1, 0 or 1. `std.f64.signum` gives 1 for 0.
+pub fn sign(x: f64) -> f64 { if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 } }
+
+/// Turns the angle `from` towards `to` the shorter way round, by `step` at most.
+pub fn rotate_toward(from: f64, to: f64, step: f64) -> f64 {
+    let way = std.f64.rem_euclid(to - from + std.f64.PI, std.f64.TAU) - std.f64.PI
+    from + way.clamp(-step, step)
+}

@@ -1,0 +1,39 @@
+namespace rock
+
+test "noise stays in its range, is smooth, and comes back for the same seed" {
+    let rng = core.Rng.new(31)
+    let (hills, others) = (Hills { seed: 5, frequency: 0.3 }, Hills { seed: 6, frequency: 0.3 })
+    let dots = Dots { seed: 5, frequency: 0.3 }
+    let (low, high): (f32, f32) = (0.0, 0.0)
+    let differ: u64 = 0
+    for _ in 0..4000 {
+        let p = core.vec3(rng.range(-90.0, 90.0), rng.range(-90.0, 90.0), rng.range(-90.0, 90.0))
+        let height = hills.at(p.x, p.y, p.z)
+        assert height >= -1.01 && height <= 1.01
+        assert (hills.at(p.x + 0.001, p.y, p.z) - height).abs() < 0.01
+        assert hills.at(p.x, p.y, p.z) == height
+        if (others.at(p.x, p.y, p.z) - height).abs() > 0.01 { differ += 1 }
+        low = low.min(height)
+        high = high.max(height)
+        let gap = dots.at(p.x, p.y, p.z)
+        assert gap >= -1.0 && gap < 0.6
+        assert (dots.at(p.x + 0.001, p.y, p.z) - gap).abs() < 0.01
+    }
+    assert low < -0.5 && high > 0.5 && differ > 3000
+}
+
+test "outlines are lumpy, not spiky, and every seed has its own" {
+    for seed in 1i64..9 {
+        let (one, again, other) = (Outline.new(seed), Outline.new(seed), Outline.new(seed + 100))
+        let same = true
+        for i in 0..400 {
+            let way = spread(i, 400)
+            assert (way.length() - 1.0).abs() < 1.0e-3
+            let height = one.height(way)
+            assert height > -0.8 && height < 0.8
+            assert again.height(way) == height
+            same = same && other.height(way) == height
+        }
+        assert !same
+    }
+}

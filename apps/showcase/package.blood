@@ -1,0 +1,13 @@
+/// One scene with everything the engine can draw, to look at and to measure: see `docs/engine.md`.
+Package {
+    name: "showcase"
+    entry: "showcase.main"
+    caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "data" }, Dep { name: "shapes" },
+        Dep { name: "scenery", allow_ffi: true, caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "engine", allow_ffi: true, caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "math", source: .Blood },
+        Dep { name: "image", source: .Blood },
+    ]
+}

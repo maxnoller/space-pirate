@@ -1,0 +1,35 @@
+namespace combat
+
+/// Radians per second.
+priv const TURN: f64 = 1.5
+priv const LOWEST: f64 = -0.12
+priv const HIGHEST: f64 = 1.35
+/// The cosine of the angle at which a barrel is on target.
+priv const ON_TARGET: f64 = 0.9975
+
+/// How far a turret is turned: around its up axis, then the barrel around its side axis. Radians.
+@derive(Copy)
+pub struct Turret {
+    pub yaw: f64 = 0.0
+    pub pitch: f64 = 0.0
+}
+
+/// Turns towards `aim`, a direction in the frame of the turret at rest.
+pub fn Turret.turn(mut t: Turret, aim: math.Vec3, dt: f64) {
+    let yaw = std.f64.atan2(-aim.x.to_f64(), -aim.z.to_f64())
+    let flat = (aim.x * aim.x + aim.z * aim.z).sqrt().to_f64()
+    let pitch = std.f64.atan2(aim.y.to_f64(), flat).clamp(LOWEST, HIGHEST)
+    t.yaw = core.rotate_toward(t.yaw, yaw, TURN * dt)
+    t.pitch = core.move_toward(t.pitch, pitch, TURN * dt)
+}
+
+/// Where the barrel is in the ship's frame. `mount` and `barrel` are the poses at rest, the second one in the
+/// frame of the first.
+pub fn Turret.barrel(t: Turret, mount: core.Pose, barrel: core.Pose) -> core.Pose {
+    let turned = core.Pose { basis: mount.basis.mul(math.Mat3.from_axis_angle(math.Vec3.Y, t.yaw.to_f32())), ..mount }
+    let raised = core.Pose { basis: barrel.basis.mul(math.Mat3.from_axis_angle(math.Vec3.X, t.pitch.to_f32())), ..barrel }
+    turned.then(raised)
+}
+
+/// Whether a barrel that looks along `ahead` may fire along `aim`. Both have length 1.
+pub fn bears(ahead: math.Vec3, aim: math.Vec3) -> bool { ahead.dot(aim).to_f64() > ON_TARGET }

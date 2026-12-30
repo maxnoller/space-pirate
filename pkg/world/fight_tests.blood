@@ -1,0 +1,164 @@
+/// Guns, turrets, trackers, rounds and practice targets.
+namespace world
+
+/// Adds a ship that looks along -Z.
+priv fn add(mut w: World, id: u32, class: data.ShipClass, faction: data.Faction, position: math.Vec3, piloted: bool) -> u64 {
+    let i = w.add_craft(NewCraft { id, class, faction, position, piloted })
+    if piloted { w.crafts[i].tracker = .Some(Tracker {}) }
+    i
+}
+
+/// Whom the ship's tracker follows, and whether somebody chose that by hand.
+priv fn tracked(w: World, i: u64) -> (Option<collide.Of>, bool) { if w.crafts[i].tracker is .Some(t) { (t.target, t.locked) } else { (.None, false) } }
+
+/// Steps until `id` has no hull left, and how long that took.
+priv fn shoot_down(mut w: World, id: u32, limit: f64) -> Option<f64> {
+    let t: f64 = 0.0
+    while t < limit {
+        w.steer(DT)
+        w.act(DT)
+        t += DT
+        let killed = w.events.any({ e => e is .Hit { target: .Ship(hit), harm: .Killed, .. } && hit == id })
+        w.events.clear()
+        if killed { return .Some(t) }
+    }
+    .None
+}
+
+test "every gun hits what is in front of it, and says who it was" {
+    provide { std.sys.Host } {
+        for class in data.SHIP_CLASSES {
+            if class.pilot_gun() is .None { continue }
+            let w = empty_space()?
+            let shooter = add(mut w, 1, class, .RedWake, math.Vec3.ZERO, false)
+            // Large enough for turrets far off the shooter's middle.
+            let target = add(mut w, 2, .Bastion, .Meridian, core.vec3(0.0, 0.0, -300.0), false)
+            w.crafts[shooter].fire = true
+            w.crafts[shooter].aim = .Some(math.Vec3.NEG_Z)
+            for _ in 0..240 { w.steer(DT); w.act(DT) }
+            assert w.crafts[target].health.shield < w.crafts[target].health.max_shield || w.crafts[target].health.hull < w.crafts[target].health.max_hull
+            assert w.crafts[target].health.attacker == .Some(1)
+            assert w.crafts[shooter].health.hull == w.crafts[shooter].health.max_hull
+            assert w.events.any({ e => e is .Gun { ship: 1, what: .Fired { .. }, .. } })
+            assert w.events.any({ e => e is .Impact(i) && i.on == .Some(.Ship(2)) && i.by == 1 })
+        }
+    }
+}
+
+test "steady fire kills, and rounds do not last for ever" {
+    provide { std.sys.Host } {
+        let w = empty_space()?
+        let shooter = add(mut w, 1, .Marlin, .Player, math.Vec3.ZERO, true)
+        let _ = add(mut w, 2, .Jackal, .RedWake, core.vec3(0.0, 0.0, -400.0), false)
+        w.crafts[1].relation = .Hostile
+        w.crafts[shooter].fire = true
+        w.crafts[shooter].assist = .High
+        assert shoot_down(mut w, 2, 60.0) is .Some(_)
+        w.crafts[shooter].fire = false
+        w.remove_craft(2)
+        for _ in 0..600 { w.steer(DT); w.act(DT) }
+        assert w.rounds.is_empty()
+    }
+}
+
+test "aim assist leads a target that flies across" {
+    provide { std.sys.Host } {
+        let hits: Vec<u64> = []
+        for assist in [combat.Assist.Off, .High] {
+            let w = empty_space()?
+            let shooter = add(mut w, 1, .Marlin, .Player, math.Vec3.ZERO, true)
+            let target = add(mut w, 2, .Skiff, .RedWake, core.vec3(-20.0, 0.0, -500.0), false)
+            w.crafts[target].relation = .Hostile
+            w.crafts[target].ship.flight_assist = false
+            w.place(target, core.vec3(-20.0, 0.0, -500.0), math.Quat.IDENTITY, core.vec3(25.0, 0.0, 0.0))
+            w.crafts[shooter].assist = assist
+            w.crafts[shooter].fire = true
+            let n: u64 = 0
+            for _ in 0..90 {
+                w.steer(DT)
+                w.act(DT)
+                n += w.events.count({ e => e is .Hit { target: .Ship(2), .. } })
+                w.events.clear()
+            }
+            hits.push(n)
+        }
+        assert hits[1] > hits[0] && hits[1] > 5
+    }
+}
+
+test "the tracker takes enemies by itself, and anybody by hand" {
+    provide { std.sys.Host } {
+        let w = empty_space()?
+        let own = add(mut w, 1, .Marlin, .Player, math.Vec3.ZERO, true)
+        let friend = add(mut w, 2, .Mule, .Meridian, core.vec3(0.0, 0.0, -600.0), false)
+        let enemy = add(mut w, 3, .Jackal, .RedWake, core.vec3(200.0, 0.0, -900.0), false)
+        w.crafts[friend].relation = .Friendly
+        pass(mut w, 0.5)
+        assert tracked(w, own).0 is .None
+        w.crafts[enemy].relation = .Hostile
+        pass(mut w, 0.5)
+        assert tracked(w, own) == (Option<collide.Of>.Some(.Ship(3)), false)
+        w.cycle_target(own)
+        w.cycle_target(own)
+        assert tracked(w, own).1
+        let seen: Vec<collide.Of> = []
+        for _ in 0..4 {
+            w.cycle_target(own)
+            if tracked(w, own).0 is .Some(of) { seen.push(of) }
+        }
+        assert seen.contains(.Ship(2)) && seen.contains(.Ship(3))
+        w.remove_craft(3)
+        w.remove_craft(2)
+        pass(mut w, 0.5)
+        assert tracked(w, own).0 is .None
+    }
+}
+
+test "turrets follow the aim, also behind the ship, and fire only when they bear" {
+    provide { std.sys.Host } {
+        let w = empty_space()?
+        let big = add(mut w, 1, .Bastion, .Korrin, math.Vec3.ZERO, false)
+        w.crafts[big].fire = true
+        w.crafts[big].aim = .Some(core.vec3(1.0, 0.1, 0.0).normalize_or_zero())
+        w.act(DT)
+        assert !w.events.any({ e => e is .Gun { what: .Fired { .. }, .. } })
+        pass(mut w, 3.0)
+        assert w.rounds.len() > 0
+        for r in w.rounds { assert r.velocity.x > 0.0 && r.velocity.x > r.velocity.z.abs() * 5.0 }
+    }
+}
+
+test "a ship in a dock can neither shoot nor be aimed at" {
+    provide { std.sys.Host } {
+        let w = empty_space()?
+        let held = add(mut w, 1, .Jackal, .RedWake, math.Vec3.ZERO, false)
+        w.hold(held, true)
+        w.crafts[held].fire = true
+        pass(mut w, 1.0)
+        assert w.rounds.is_empty() && w.targets().is_empty() && w.target(.Ship(1)) is .None
+        w.hold(held, false)
+        pass(mut w, 1.0)
+        assert !w.rounds.is_empty() && w.targets() == [collide.Of.Ship(1)]
+    }
+}
+
+test "practice targets fly their circle and come back after they were shot" {
+    provide { std.sys.Host } {
+        let w = empty_space()?
+        for orbit in RANGE { w.add_drone(orbit) }
+        for _ in 0..1200 {
+            w.steer(DT)
+            w.act(DT)
+        }
+        for d in w.drones {
+            assert (d.position.distance(d.orbit.center).to_f64() - d.orbit.radius).abs() < d.orbit.radius * 0.2 + 5.0
+            assert d.velocity.length().to_f64() > d.orbit.speed * 0.5
+        }
+        assert w.targets().len() == RANGE.len()
+        assert hurt_drone(mut w, 2, 1.0e6) == .Killed
+        pass(mut w, 1.0)
+        assert w.targets().len() == RANGE.len() - 1
+        pass(mut w, DRONE_AWAY + 2.0)
+        assert w.drones[2].health.is_alive() && w.targets().len() == RANGE.len()
+    }
+}

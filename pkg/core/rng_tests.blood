@@ -1,0 +1,49 @@
+namespace core
+
+test "a seed gives the numbers it always gave" {
+    // Saved games and the galaxies behind them depend on these.
+    let rng = Rng.new(5)
+    assert [rng.next(), rng.next(), rng.next()] == [3066015881u32, 261030997, 3229298561]
+    assert rng.unit() == 0.9330280423164368 && rng.range(-3.0, 8.0) == -2.5766425132751465
+    assert rng.range_i32(-50, 50) == 43 && rng.below(1000) == 759
+    assert hash([1337, -2, 40]) == 3758551650
+}
+
+test "a sequence goes on from its state" {
+    let rng = Rng.new(-77)
+    for _ in 0..10 { let _ = rng.next() }
+    let copy = Rng { state: rng.state }
+    for _ in 0..10 { assert copy.next() == rng.next() }
+}
+
+test "numbers stay in their range and reach all of it" {
+    let rng = Rng.new(3)
+    let sum: f64 = 0.0
+    let seen: [u64; 7] = [0; 7]
+    for _ in 0..20_000 {
+        let x = rng.unit()
+        assert x >= 0.0 && x <= 1.0
+        sum += x
+        let y = rng.range(-4.0, 9.0)
+        assert y >= -4.0 && y <= 9.0
+        assert rng.below(12) < 12
+        seen[(rng.range_i32(3, -3) + 3).to_u64()] += 1
+    }
+    assert (sum / 20_000.0 - 0.5).abs() < 0.01
+    for n in seen { assert n > 2600 && n < 3100 }
+    assert rng.range_i32(8, 8) == 8
+}
+
+test "shuffling keeps everything" {
+    let rng = Rng.new(9)
+    let cards = [i for i in 0u64..52]
+    rng.shuffle(mut cards)
+    assert cards != [i for i in 0u64..52]
+    cards.sort()
+    assert cards == [i for i in 0u64..52]
+}
+
+test "a hash depends on every number and on their order" {
+    assert hash([1, 2, 3]) == hash([1, 2, 3])
+    for other in [hash([1, 2]), hash([3, 2, 1]), hash([1, 2, 4]), hash([2, 2, 3])] { assert other != hash([1, 2, 3]) }
+}

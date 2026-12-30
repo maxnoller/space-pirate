@@ -1,0 +1,12 @@
+namespace scenery
+
+test "the belt leaves room for ship and station and is sorted by shape" {
+    let belt = make_belt(math.DVec3.ZERO, 500)
+    assert belt.len() == 500
+    let last: u64 = 0
+    for r in belt {
+        assert r.shape >= last && r.shape < 8
+        last = r.shape
+        assert r.object.position.length() > 30.0
+    }
+}

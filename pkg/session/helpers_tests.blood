@@ -1,0 +1,94 @@
+/// What the tests of the session share: a galaxy of two sectors and four stations, where nothing happens that a
+/// test did not ask for.
+namespace session
+
+priv const DT: f64 = 1.0 / 60.0
+
+priv const HUB: u64 = 0
+priv const SMELTER: u64 = 1
+priv const GREENS: u64 = 2
+/// In the other sector.
+priv const WORKS: u64 = 3
+
+/// Alpha with three stations and a gate at its +X end to Beta with one. The player's Marlin is at `position`.
+priv fn small_galaxy(position: math.Vec3) -> sim.Galaxy {
+    let g = sim.empty_galaxy(sim.NewGame { seed: 3, credits: 100_000 })
+    for f in data.FACTIONS {
+        let relations = [if f != other && (f.is_pirate() || other.is_pirate()) { -1.0 } else { 0.0 } for other in data.FACTIONS]
+        g.factions.push(sim.Standing { relations, reputation: if f.is_pirate() { -1.0 } else { 0.0 } })
+    }
+    for name in ["Alpha", "Beta"] {
+        let look = sim.Look { seed: 1, sun_color: math.Vec3.ONE, planet: .None, nebula: .Void, belt_density: 0.0 }
+        let _ = g.add_sector(sim.Sector { name: name.clone(), map: math.Vec2.ZERO, owner: .Meridian, security: 1.0, look })
+    }
+    g.sectors[0].gates.push(sim.Gate { to: 1, position: core.vec3(12_000.0, 0.0, 0.0) })
+    g.sectors[1].gates.push(sim.Gate { to: 0, position: core.vec3(-12_000.0, 300.0, 0.0) })
+    g.update_routes()
+    let _ = g.add_station(.TradeHub, "Hub", at(0.0, 0.0, 0.0), .Meridian)
+    let _ = g.add_station(.Refinery, "Smelter", at(6000.0, 200.0, -4000.0), .Meridian)
+    let _ = g.add_station(.Farm, "Greens", at(-3000.0, 0.0, -2500.0), .FreeHaulers)
+    let _ = g.add_station(.Factory, "Works", sim.Place { sector: 1, position: core.vec3(0.0, 0.0, 5000.0) }, .FreeHaulers)
+    g.player = g.add_ship(.Marlin, sim.Place { sector: 0, position }, .Player, "Marlin")
+    g
+}
+
+/// A place in the first sector.
+priv fn at(x: f64, y: f64, z: f64) -> sim.Place { sim.Place { sector: 0, position: core.vec3(x, y, z) } }
+
+priv fn play(move g: sim.Galaxy) -> Session needs { std.sys.Fs } fails { std.sys.IoError, shapes.Malformed } {
+    Session.new(g, shapes.Library.open(std.sys.Fs.read("pkg/shapes/testdata/shapes.bin")?)?)
+}
+
+priv fn open(x: f64, y: f64, z: f64) -> Session needs { std.sys.Fs } fails { std.sys.IoError, shapes.Malformed } {
+    play(small_galaxy(core.vec3(x, y, z)))?
+}
+
+/// The id of a new ship with one order. It keeps to its place if there is none.
+priv fn add_ship(mut s: Session, class: data.ShipClass, place: sim.Place, owner: data.Faction, order: sim.Order) -> u32 {
+    let id = s.galaxy.add_ship(class, place, owner, "")
+    if s.galaxy.slot(id) is .Some(slot) { s.galaxy.ships[slot].orders = [order] }
+    id
+}
+
+/// The player leaves the controls alone.
+priv fn idle(mut s: Session) { s.step(.Some(Hands {}), DT) }
+
+priv fn run_for(mut s: Session, seconds: f64) { for _ in 0..(seconds / DT).round().to_i64() { idle(mut s) } }
+
+/// The seconds until `done`, or nothing if that takes longer than `limit`.
+priv fn run_until(mut s: Session, limit: f64, done: Session -> bool) -> Option<f64> {
+    for i in 0..(limit / DT).round().to_i64() {
+        idle(mut s)
+        if done(s) { return .Some((i + 1).to_f64() * DT) }
+    }
+    .None
+}
+
+/// Nothing if the ship is gone.
+priv fn ship_of(s: Session, id: u32) -> Option<view sim.Ship> {
+    let .Some(slot) = s.galaxy.slot(id) else { return .None }
+    .Some(s.galaxy.ships[slot])
+}
+
+priv fn hull_of(s: Session, id: u32) -> f64 { if ship_of(s, id) is .Some(ship) { ship.hull } else { 0.0 } }
+priv fn dock_of(s: Session, id: u32) -> Option<u64> { if ship_of(s, id) is .Some(ship) { ship.docked } else { .None } }
+priv fn place_of_ship(s: Session, id: u32) -> math.Vec3 { if ship_of(s, id) is .Some(ship) { ship.position } else { math.Vec3.ZERO } }
+
+/// The place of the ship's body in `world.crafts`; the list's length if it has none.
+priv fn body(s: Session, id: u32) -> u64 { s.world.find(id) ?? s.world.crafts.len() }
+priv fn own(s: Session) -> u64 { body(s, s.player.ship) }
+
+priv fn has_body(s: Session, id: u32) -> bool { s.world.find(id) is .Some(_) }
+
+/// The place of the ship's pilot in `crew`.
+priv fn pilot_of(s: Session, id: u32) -> u64 { s.crew.find_index({ pilot => pilot.ship == id }) ?? s.crew.len() }
+
+priv fn says(s: Session, text: str) -> bool { s.news.any({ n => if n is .Notice(line) { line.starts_with(text) } else { false } }) }
+
+/// As if `by` had hit it.
+priv fn hurt(mut s: Session, id: u32, by: Option<u32>, amount: f64) {
+    let i = body(s, id)
+    s.world.crafts[i].health.attacker = by
+    let _ = s.world.crafts[i].health.damage(amount)
+    settle_hit(mut s, id, by, amount)
+}

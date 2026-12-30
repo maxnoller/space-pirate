@@ -1,0 +1,6 @@
+/// Shooting and being shot at, one gun and one hull at a time: aiming, aim assist, heat and charge, turrets,
+/// shields and hulls. Pure.
+Package {
+    name: "combat"
+    deps: [Dep { name: "core" }, Dep { name: "data" }, Dep { name: "math", source: .Blood }]
+}

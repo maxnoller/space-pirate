@@ -1,0 +1,9 @@
+/// A place to put things into where there is no galaxy: light, sky, planet and a belt of rocks, for the menus' background,
+/// the game's pictures and `showcase`.
+Package {
+    name: "scenery"
+    deps: [
+        Dep { name: "core" }, Dep { name: "engine", allow_ffi: true, caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "math", source: .Blood },
+    ]
+}

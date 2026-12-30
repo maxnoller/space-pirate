@@ -1,0 +1,41 @@
+namespace world
+
+priv fn some_plan(seed: i64) -> BeltPlan {
+    BeltPlan {
+        seed, low: core.vec3(-1500.0, -300.0, -1500.0), high: core.vec3(1500.0, 300.0, 1500.0), center: core.vec3(0.0, 0.0, -4000.0)
+        clear: [Zone { center: core.vec3(400.0, 0.0, 0.0), radius: 500.0 }], wares: [.Ore, .Ice]
+    }
+}
+
+test "a belt keeps out of the way, and its rocks keep apart" {
+    for seed in 1i64..5 {
+        let plan = some_plan(seed)
+        let rng = core.Rng.new(plan.seed)
+        let (near, far) = (place_near(plan, mut rng), place_far(plan, mut rng))
+        assert near.len() == plan.count && far.len() > plan.far_count / 2
+        for i in 0..near.len() {
+            let r = near[i]
+            assert r.size >= SMALLEST && r.size <= BIGGEST
+            for zone in plan.clear { assert r.position.distance(zone.center).to_f64() > zone.radius + r.size }
+            assert r.position.x >= plan.low.x && r.position.y <= plan.high.y
+            for k in 0..i { assert r.position.distance(near[k].position).to_f64() > r.size + near[k].size }
+        }
+        for r in far {
+            assert r.size >= FAR_SMALLEST && r.size <= FAR_BIGGEST && r.position.length() >= FAR_FROM
+            assert (r.rotation.length() - 1.0).abs() < 1.0e-4
+        }
+        // Most rocks are small, and some have ore.
+        assert near.count({ r => r.size < 20.0 }) > near.len() / 2
+        let rich = near.count({ r => r.vein is .Some(_) })
+        assert rich > 0 && rich < near.len()
+    }
+}
+
+test "a belt is the same whenever one comes back" {
+    let plan = some_plan(9)
+    let (one, two) = (core.Rng.new(plan.seed), core.Rng.new(plan.seed))
+    let (a, b) = (place_near(plan, mut one), place_near(plan, mut two))
+    for i in 0..a.len() { assert a[i].position == b[i].position && a[i].size == b[i].size && a[i].kind == b[i].kind }
+    let other = core.Rng.new(10)
+    assert place_near(some_plan(10), mut other)[0].position != a[0].position
+}

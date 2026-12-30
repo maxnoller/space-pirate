@@ -1,0 +1,157 @@
+/// Missions: what is offered, what the player has taken on, and what became of the rest. The same list with a card stands
+/// at stations, with the offers of the station and its owner.
+namespace ui
+
+struct Board { table: Table, mission: u32 = 0 }
+
+fn Board.new() -> Board {
+    let b = Board { table: Table.new("missions", [
+        Column { title: "Mission", width: 400.0, grows: 1.6 }
+        Column { title: "Kind", width: 100.0, grows: 0.3, spare: 3 }
+        Column { title: "For", width: 182.0, grows: 0.6, spare: 2 }
+        Column { title: "Where", width: 190.0, grows: 1.0, spare: 4 }
+        Column { title: "Distance", width: 112.0, number: true, spare: 1 }
+        Column { title: "Time", width: 100.0, number: true, tip: "What is left, or what you get after accepting" }
+        Column { title: "Reward", width: 100.0, number: true }
+    ]) }
+    // What is close comes first.
+    b.table.by = 4
+    b
+}
+
+pub fn mission_kind(k: sim.Kind) -> str {
+    match k { .Deliver => "Delivery", .Courier => "Courier", .Bounty => "Bounty", .Escort => "Escort", .Supply => "Supply", .Patrol => "Patrol", .Story(_) => "First steps" }
+}
+
+/// A station has the offers for itself and those of its owner.
+priv fn is_offered_at(g: sim.Galaxy, m: sim.Mission, station: u64) -> bool { m.station == .Some(station) || m.client == .Some(g.stations[station].owner) }
+
+fn count_offers(g: sim.Galaxy, station: u64) -> u64 { let n: u64 = 0; for m in g.missions { if m.state == .Offered && is_offered_at(g, m, station) { n += 1 } }; n }
+
+/// Seconds an active mission has left, or an offer would give.
+priv fn time_of(g: sim.Galaxy, m: sim.Mission) -> f64 {
+    if m.kind is .Story(_) { return std.f64.INFINITY }
+    match m.state { .Offered => m.time_limit, .Active => if m.deadline is .Some(d) { (d - g.time).max(0.0) } else { std.f64.INFINITY }, _ => std.f64.INFINITY }
+}
+
+priv fn where_of(g: sim.Galaxy, m: sim.Mission) -> str {
+    let .Some(t) = g.mission_target(m.id) else { return "" }
+    if t.station is .Some(station) { g.stations[station].name.clone() } else { g.sectors[t.place.sector].name.clone() }
+}
+
+priv fn jumps_to(g: sim.Galaxy, m: sim.Mission) -> Option<i64> {
+    let .Some(t) = g.mission_target(m.id) else { return .None }
+    let .Some(slot) = g.player_slot() else { return .None }
+    g.jumps(g.ships[slot].sector, t.place.sector)
+}
+
+fn Screens.missions_page(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, page: Rect) {
+    let rest = page
+    let counts: [u64; 3] = [0, 0, 0]
+    for m in g.missions { counts[list_of(m.state)] += 1 }
+    let bar = rest.cut_top(40.0, 14.0)
+    if u.tabs(id("mission lists"), bar, ["Active (${counts[0]})", "Offers (${counts[1]})", "History (${counts[2]})"], mut c.lists) { c.board.table.refresh(); c.turn(mut u, false); return }
+    c.mission_list(mut u, mut g, rest, .None)
+}
+
+priv fn list_of(s: sim.State) -> u64 { match s { .Active => 0, .Offered => 1, .Done | .Failed => 2 } }
+
+/// `station`: only the offers there.
+fn Screens.mission_list(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, page: Rect, station: Option<u64>) {
+    let list: u64 = if station.is_some() { 1 } else { c.lists }
+    let body = page
+    let card = body.cut_right(std.f32.clamp(body.w * 0.33, 370.0, 540.0), 14.0)
+    let left = u.plate(body)
+    if c.board.table.wants_rows(u, 0.5) || c.shown == u.dt {
+        c.board.table.lines.clear()
+        for m in g.missions {
+            if list_of(m.state) != list { continue }
+            if station is .Some(s) && !is_offered_at(g, m, s) { continue }
+            c.board.table.add(m.id.to_u64(), match c.board.table.by {
+                0 => .Text(m.title.clone()), 1 => .Text(mission_kind(m.kind)), 2 => .Text(if m.client is .Some(f) { f.name() } else { "" }), 3 => .Text(where_of(g, m))
+                4 => .Number((jumps_to(g, m) ?? 99).to_f64()), 5 => .Number(time_of(g, m)), _ => .Number(m.reward.to_f64())
+            })
+        }
+        c.board.table.arrange()
+        if !c.board.table.has(c.board.mission.to_u64()) { c.board.mission = if c.board.table.len() > 0 { c.board.table.keys()[0].to_u32() } else { 0 } }
+    }
+    c.board.table.empty = if station.is_some() { "No offers here right now. New ones appear as stations and traders need help." } else {
+        match list { 0 => "You have no active missions. Look under Offers.", 1 => "No offers right now. New ones appear as stations and traders need help.", _ => "Finished and failed missions are listed here for a while." }
+    }
+    c.board.table.selected = c.board.mission.to_u64()
+    u.start_here()
+    let (from, to) = u.begin_table(mut c.board.table, left)
+    for i in from..to {
+        let .Some(key) = u.row(mut c.board.table, i) else { continue }
+        let .Some(m) = g.mission(key.to_u32()) else { continue }
+        let t = c.board.table
+        let left = time_of(g, m)
+        let tracked = m.state == .Active && g.tracked == .Some(m.id)
+        u.cell(t, 0, Cell { text: m.title.clone(), dot: if tracked { .Some(NEEDLE) } else { .None } })
+        u.cell(t, 1, Cell { text: mission_kind(m.kind), color: TEXT_DIM })
+        if m.client is .Some(f) { u.cell(t, 2, Cell { text: f.name(), dot: .Some(u.vision.faction(f)) }) }
+        if t.shows(3) { u.cell(t, 3, Cell { text: where_of(g, m) }) }
+        if t.shows(4) && jumps_to(g, m) is .Some(n) { u.cell(t, 4, Cell { text: jumps_text(n), color: TEXT_DIM }) }
+        u.cell(t, 5, match m.state {
+            .Done => Cell { text: "Done", color: u.good() }, .Failed => Cell { text: "Failed", color: u.bad() }
+            _ => if left == std.f64.INFINITY { Cell { text: "No limit", color: TEXT_DIM } } else { Cell { text: short_time(left), color: if m.state == .Active && left < 300.0 { u.warn() } else { TEXT } } }
+        })
+        u.cell(t, 6, Cell { text: grouped(m.reward) })
+    }
+    if u.end_table(mut c.board.table).chose { c.board.mission = c.board.table.selected.to_u32() }
+    if g.mission(c.board.mission) is .None || c.board.table.len() == 0 { return }
+    let inner = u.plate(card)
+    c.mission_card(mut u, mut g, inner)
+}
+
+priv fn Screens.mission_card(mut c: Screens, mut u: Ui, mut g: sim.Galaxy, card: Rect) {
+    let .Some(m) = g.mission(c.board.mission) else { return }
+    let rest = card
+    let (title, state, id_of) = (m.title.clone(), m.state, m.id)
+    let low = rest.cut_bottom(if state == .Offered { BUTTON } else if state == .Active { BUTTON * 2.0 + 8.0 } else { 0.0 }, 12.0)
+    let _ = rest.cut_top(u.paragraph(rest.x, rest.y, rest.w, title, HEADING, TEXT), 2.0)
+    u.label(rest.cut_top(26.0, 10.0), if m.client is .Some(f) { "${mission_kind(m.kind)} for ${f.name()}" } else { mission_kind(m.kind) }, 16.0, TEXT_DIM, .Left)
+    let _ = rest.cut_top(u.paragraph(rest.x, rest.y, rest.w, m.text, 17.0, TEXT), 12.0)
+    if m.goal > 1.0 && state != .Offered {
+        let share = (m.progress / m.goal).clamp(0.0, 1.0)
+        let text = if m.ware is .Some(w) { "${grouped(m.progress.to_i64())} of ${grouped(m.goal.to_i64())} ${w.name()}" } else { "${short_time(m.progress)} of ${short_time(m.goal)}" }
+        u.label(rest.cut_top(24.0, 0.0), text, 16.0, TEXT, .Left)
+        let bar = rest.cut_top(4.0, 12.0)
+        u.fill(bar, faded(TEXT, 0.12), 0.0)
+        u.fill(Rect { w: bar.w * share.to_f32(), ..bar }, faded(ACCENT, 0.8), 0.0)
+    }
+    u.divide(mut rest)
+    u.pair(rest.cut_top(28.0, 0.0), "Reward", credits(m.reward), TEXT)
+    if m.client.is_some() { u.pair(rest.cut_top(28.0, 0.0), "Your standing", "+${tenths(m.standing * 100.0)} points", u.good()) }
+    let left = time_of(g, m)
+    if state == .Offered || state == .Active { u.pair(rest.cut_top(28.0, 0.0), if state == .Active { "Time left" } else { "Time limit" }, if left == std.f64.INFINITY { "None" } else { short_time(left) }, if state == .Active && left < 300.0 { u.warn() } else { TEXT }) }
+    if state == .Offered { u.pair(rest.cut_top(28.0, 0.0), "Offer ends in", short_time(m.expires - g.time), TEXT) }
+    let place = where_of(g, m)
+    if place != "" {
+        let far = if jumps_to(g, m) is .Some(n) { ", ${jumps_text(n)}" } else { "" }
+        u.pair(rest.cut_top(28.0, 0.0), "Destination", "$place$far", TEXT)
+    }
+    match state {
+        .Offered => {
+            if u.button_as(id("accept"), low, "Accept", .Primary, true, .Click) {
+                let ok = true
+                g.accept_mission(id_of) catch { sim.Refused { why } => { c.refuse(mut u, why); ok = false } }
+                if ok { c.done(mut u, "Accepted: $title"); c.board.table.refresh() }
+            }
+        }
+        .Active => {
+            let tracked = g.tracked == .Some(id_of)
+            let line = low.cut_top(BUTTON, 8.0)
+            if u.button_as(id("pursue"), line.column(0, 2, 8.0), "Set course", .Primary, place != "", .Click) { c.go = .Some(.Pursue(id_of)) }
+            let goal = g.mission_target(id_of)
+            if u.button_as(id("mission map"), line.column(1, 2, 8.0), "Show on map", .Normal, goal is .Some(_), .Click) && goal is .Some(t) {
+                c.go = .Some(.Show(if t.ship is .Some(ship) { .Ship(ship) } else if t.station is .Some(i) { .Station(i) } else { .Sector(t.place.sector) }))
+            }
+            if u.button_as(id("track"), low.column(0, 2, 8.0), if tracked { "Shown in flight" } else { "Show in flight" }, .Normal, !tracked, .Click) { g.track_mission(id_of); c.done(mut u, "The HUD points to: $title") }
+            if u.button_as(id("abandon"), low.column(1, 2, 8.0), "Abandon", .Danger, true, .Click) {
+                c.ask(mut u, .Abandon(id_of), Dialog { title: "Give up \"$title\"?", text: "Whoever asked for it will think less of you.", buttons: [("Give up", .Danger), ("Cancel", .Normal)] })
+            }
+        }
+        _ => {}
+    }
+}

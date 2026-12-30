@@ -1,0 +1,38 @@
+/// The live picture behind the main menu: the Marlin cruising past a planet while the camera drifts around it.
+/// One ship and the sky, so it costs little.
+namespace game
+
+pub struct Backdrop {
+    time: f32 = 0.0
+    /// 1: the ship stands beside the main menu; 0: a page covers the middle and it draws back.
+    stage: f32 = 1.0
+    exhaust: Exhaust = Exhaust {}
+}
+
+/// The light of the menu, for `set_sky`. A flight sets that of its sector again.
+pub fn Backdrop.environment() -> engine.Environment {
+    let env = scenery.environment()
+    engine.Environment { sun: engine.Light { direction: math.Vec3.new(0.62, 0.78, 0.05).normalize_or_zero(), color: env.sun.color }, ..env }
+}
+
+/// `root`: only the main menu itself is open. `still`: the player wants less motion.
+pub fn Backdrop.draw(mut b: Backdrop, mut r: engine.Renderer, marlin: u64, nozzles: [Nozzle], root: bool, still: bool, dt: f32) {
+    let goal: f32 = if root { 1.0 } else { 0.0 }
+    b.stage = if still { goal } else { b.stage + (goal - b.stage) * (1.0 - std.f32.exp(-2.5 * dt)) }
+    if !still { b.time += dt }
+    let t = b.time
+    let yaw = 148.0 * DEGREE + std.f32.sin(t * 0.045) * 0.16
+    let pitch = 9.0 * DEGREE + std.f32.sin(t * 0.031 + 1.0) * 0.05
+    let distance = 25.0 + std.f32.sin(t * 0.023) * 1.5 + (1.0 - b.stage) * 7.0
+    let turned = math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(-pitch))
+    // The camera moves aside, so that the ship stands to the right of the list.
+    let at = turned.mul_vec3(math.Vec3.new(-5.2 * b.stage, 0.6, distance))
+    let planet = engine.Planet {
+        direction: math.Vec3.new(-0.74, -0.20, 0.64).normalize_or_zero(), distance: 75000.0, radius: 26000.0,
+        rotation: math.Quat.from_rotation_y(4.9 + t * 0.0006).mul(math.Quat.from_rotation_x(0.3)),
+    }
+    r.begin(engine.Camera { position: math.DVec3.from_f32(at), rotation: turned, fov: 34.0 * DEGREE, near: 0.5 }, .Some(planet), t)
+    b.exhaust.update(0.55, 0.8, false, math.DVec3.ZERO, dt)
+    r.draw(marlin, .Solid, [engine.Object { position: math.DVec3.ZERO, params: [b.exhaust.model_glow(), 0.0, 0.0, 0.0] }])
+    b.exhaust.draw(mut r, math.DVec3.ZERO, math.Quat.IDENTITY, nozzles)
+}

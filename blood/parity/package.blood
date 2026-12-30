@@ -1,7 +1,0 @@
-/// For tests only: reads what the first version of the game, in Godot, computed (`data`, see `docs/blood-port.md`) and
-/// tallies how far these results are from it.
-Package {
-    name: "parity"
-    deps: [Dep { name: "math", source: .Blood }]
-    caps: [.Env, .Fs, .Stdio]
-}

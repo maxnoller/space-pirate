@@ -1,0 +1,5 @@
+/// Solid things: rays against them, and what happens when they touch. Pure.
+Package {
+    name: "collide"
+    deps: [Dep { name: "core" }, Dep { name: "rock" }, Dep { name: "math", source: .Blood }]
+}

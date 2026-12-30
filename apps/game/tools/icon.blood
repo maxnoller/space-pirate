@@ -1,0 +1,51 @@
+/// `game --album --icon FILE.png` takes the game's own picture: the player's ship on a tile with round corners. It is in
+/// `packaging/`, because nobody who builds the game should need a graphics card for it.
+namespace game
+
+pub const ICON_SIZE: u32 = 256
+/// It is drawn so many times bigger, and made smaller afterwards.
+const FINER: u32 = 4
+
+/// The renderer's pictures have to be `ICON_SIZE * FINER` wide and high.
+priv fn draw_icon(mut r: engine.Renderer, ship: u64, nozzles: [Nozzle]) -> image.Image needs { engine.sdl.Sdl } fails { engine.GpuError } {
+    let env = scenery.environment()
+    env.sun.direction = math.Vec3.new(-0.88, 0.5, -0.3).normalize_or_zero()
+    env.sun.color = env.sun.color.scale(1.25)
+    // The edge of a planet below it, so that it stands out in small sizes, too.
+    let planet = scenery.planet()
+    planet.direction = math.Vec3.new(0.12, -0.74, 0.66).normalize_or_zero()
+    planet.radius = 26000.0
+    r.set_sky(env, math.Quat.from_rotation_y(2.2))
+    let from = math.Vec3.new(-9.5, 6.5, -15.0)
+    let exhaust = Exhaust {}
+    for _ in 0u32..60 { exhaust.update(0.8, 0.9, false, math.DVec3.ZERO, 1.0 / 30.0) }
+    let camera = engine.Camera { position: math.DVec3.from_f32(from), rotation: core.look_rotation(math.Vec3.new(0.1, -0.75, -0.1).sub(from), math.Vec3.new(0.22, 1.0, 0.0)), fov: 0.56 }
+    r.begin(camera, .Some(planet), 4.0)
+    r.draw(ship, .Solid, [engine.Object { position: math.DVec3.ZERO, params: [exhaust.model_glow(), 0.0, 0.0, 0.0] }])
+    exhaust.draw(mut r, math.DVec3.ZERO, math.Quat.IDENTITY, nozzles)
+    r.end(true)?
+    tile(r.picture()?)
+}
+
+/// Smaller, with round corners.
+priv fn tile(p: image.Image) -> image.Image {
+    let out: Vec<u8> = []
+    let size = ICON_SIZE.to_f32()
+    let round = size * 0.22
+    for y in 0..ICON_SIZE {
+        for x in 0..ICON_SIZE {
+            let sum: [u32; 3] = [0, 0, 0]
+            for j in 0..FINER {
+                for i in 0..FINER {
+                    let at = (((y * FINER + j) * p.w + x * FINER + i) * 4).to_u64()
+                    for k in 0u64..3 { sum[k] += p.pixels[at + k].to_u32() }
+                }
+            }
+            for k in 0u64..3 { out.push((sum[k] / (FINER * FINER)).to_u8()) }
+            let across = std.f32.max(std.f32.abs(x.to_f32() + 0.5 - size * 0.5) - size * 0.5 + round, 0.0)
+            let down = std.f32.max(std.f32.abs(y.to_f32() + 0.5 - size * 0.5) - size * 0.5 + round, 0.0)
+            out.push((std.f32.clamp(round + 0.5 - std.f32.sqrt(across * across + down * down), 0.0, 1.0) * 255.0).to_u8())
+        }
+    }
+    image.Image { w: ICON_SIZE, h: ICON_SIZE, pixels: move out }
+}

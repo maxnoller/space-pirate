@@ -1,0 +1,76 @@
+namespace collide
+
+/// The shape of a whole thing: hulls that do not move against each other, such as a ship or the fixed part of a
+/// station, or a rock. Many bodies may share one.
+pub struct Solid {
+    pub hulls: Vec<Hull> = []
+    /// Around each hull.
+    priv spheres: Spheres = Spheres {}
+    /// Instead of hulls; empty for everything but a rock.
+    pub stone: rock.Volume = rock.Volume.EMPTY
+    /// Points on the surface, which feel for the surface of others where one of the two is a rock. Things that
+    /// never move do not need any.
+    pub dots: Vec<math.Vec3> = []
+    /// A sphere around everything.
+    pub center: math.Vec3
+    pub radius: f32
+    /// Of the same density everywhere.
+    pub center_of_mass: math.Vec3
+}
+
+pub fn Solid.new(move hulls: Vec<Hull>) -> Solid {
+    assert hulls.len() > 0
+    let spheres = Spheres {}
+    let low = math.Vec3.splat(std.f32.INFINITY)
+    let high = low.neg()
+    let volume: f64 = 0.0
+    let sum = math.DVec3.ZERO
+    for i in 0..hulls.len() {
+        spheres.set(i, hulls[i].center, hulls[i].radius)
+        for p in hulls[i].points {
+            low = low.min(p)
+            high = high.max(p)
+        }
+        volume += hulls[i].volume
+        sum = sum.add(math.DVec3.from_f32(hulls[i].centroid).scale(hulls[i].volume))
+    }
+    let center = low.lerp(high, 0.5)
+    let radius: f32 = 0.0
+    for hull in hulls {
+        for p in hull.points { radius = radius.max(p.distance(center)) }
+    }
+    Solid { center, radius, center_of_mass: sum.scale(1.0 / volume).to_f32(), spheres, hulls }
+}
+
+pub fn Solid.is_rock(s: Solid) -> bool { !s.stone.field.is_empty() }
+
+/// The largest distance of anything solid from the origin.
+pub fn Solid.reach(s: Solid) -> f32 {
+    let out: f32 = 0.0
+    for hull in s.hulls {
+        for p in hull.points { out = out.max(p.length()) }
+    }
+    out
+}
+
+/// What the ray from `from` to `from + way` meets first, in the solid's frame.
+pub fn Solid.cut(s: Solid, from: math.Vec3, way: math.Vec3, inside: Inside) -> Option<Cut> {
+    if s.is_rock() { return cut_stone(s.stone, from, way, inside) }
+    let best: Option<Cut> = .None
+    let nearest = std.f32.INFINITY
+    let line = Way.new(from, way, 0.0)
+    for group in 0..s.spheres.groups() {
+        let bits = s.spheres.near_way(group, line)
+        while bits != 0 {
+            let i = group * 8 + bits.trailing_zeros().to_u64()
+            bits &= bits - 1
+            if s.hulls[i].cut(from, way, inside) is .Some(cut) {
+                if cut.share < nearest {
+                    nearest = cut.share
+                    best = .Some(cut)
+                }
+            }
+        }
+    }
+    best
+}

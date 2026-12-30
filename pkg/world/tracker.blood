@@ -1,0 +1,139 @@
+namespace world
+
+/// Picks the target whose lead point is closest to the ship's nose. Only enemies are picked up by themselves;
+/// anything else has to be chosen with `cycle_target`.
+@derive(Copy)
+pub struct Tracker {
+    pub target: Option<collide.Of> = .None
+    /// Chosen by hand. Clear it to go back to automatic.
+    pub locked: bool = false
+    /// Steps until the next look around.
+    priv wait: u32 = 0
+}
+
+pub fn Tracker.new() -> Tracker { Tracker {} }
+
+/// Something that can be shot at.
+@derive(Copy)
+pub struct Target {
+    pub position: math.Vec3
+    pub velocity: math.Vec3
+    pub relation: Relation
+}
+
+priv const RANGE_AUTOMATIC: f64 = 3000.0
+/// A target chosen by hand can be followed this far.
+priv const RANGE_BY_HAND: f64 = 8000.0
+priv const DEGREE: f64 = std.f64.PI / 180.0
+/// Targets are picked up within this angle of the nose.
+priv const PICK_ANGLE: f64 = 45.0 * DEGREE
+/// One chosen by hand is kept until it is this far off the nose.
+priv const KEEP_ANGLE: f64 = 90.0 * DEGREE
+/// A new target must be this much closer to the nose than the old one. Less than the angle aim assist corrects,
+/// so that shots are not pulled off the target the nose is on.
+priv const SWITCH_MARGIN: f64 = 1.5 * DEGREE
+priv const SCAN_STEPS: u32 = 6
+
+/// Everything that can be shot at, drones first.
+pub fn World.targets(w: World) -> Vec<collide.Of> {
+    let out: Vec<collide.Of> = []
+    for i in 0..w.drones.len() { if w.drones[i].health.is_alive() { out.push(.Drone(i.to_u32())) } }
+    for craft in w.crafts { if craft.is_target() && !craft.ship.piloted { out.push(.Ship(craft.ship.id)) } }
+    out
+}
+
+/// Nothing if it is gone or cannot be shot at.
+pub fn World.target(w: World, of: collide.Of) -> Option<Target> {
+    match of {
+        .Ship(id) => {
+            let .Some(i) = w.find(id) else { return .None }
+            let craft = w.crafts[i]
+            if !craft.is_target() { return .None }
+            .Some(Target { position: craft.ship.position, velocity: craft.ship.velocity, relation: craft.relation })
+        }
+        .Drone(i) => {
+            let drone = w.drones[i]
+            if !drone.health.is_alive() { return .None }
+            .Some(Target { position: drone.position, velocity: drone.velocity, relation: .Hostile })
+        }
+        .Station(_) | .Gate(_) | .Rock(_) | .Lump(_) => .None
+    }
+}
+
+/// One step of a craft's tracker.
+priv fn track(mut w: World, i: u64) {
+    let .Some(tracker) = w.crafts[i].tracker else { return }
+    if w.crafts[i].gun is .None { return }
+    if tracker.target is .Some(of) {
+        if w.target(of) is .None { tracker = Tracker {} }
+    }
+    if tracker.target is .None { tracker = Tracker {} }
+    if tracker.wait == 0 {
+        tracker.wait = SCAN_STEPS
+        w.scan(w.crafts[i], mut tracker)
+    }
+    tracker.wait -= 1
+    let far = CONVERGENCE
+    if tracker.target is .Some(of) {
+        if w.target(of) is .Some(target) { far = w.crafts[i].ship.position.distance(target.position).to_f64().max(60.0) }
+    }
+    w.crafts[i].convergence = far
+    w.crafts[i].tracker = .Some(tracker)
+}
+
+priv fn World.scan(w: World, craft: Craft, mut tracker: Tracker) {
+    let best: Option<collide.Of> = .None
+    let least = PICK_ANGLE
+    let old = tracker.target
+    if old is .Some(of) {
+        if w.target(of) is .Some(target) {
+            let angle = nose_angle(craft, target, if tracker.locked { RANGE_BY_HAND } else { RANGE_AUTOMATIC })
+            if tracker.locked && angle < KEEP_ANGLE { return }
+            tracker.locked = false
+            if angle < PICK_ANGLE && target.relation == .Hostile {
+                best = old
+                least = angle - SWITCH_MARGIN
+            }
+        }
+    }
+    for of in w.targets() {
+        if old == .Some(of) || of == .Ship(craft.ship.id) { continue }
+        let .Some(target) = w.target(of) else { continue }
+        if target.relation != .Hostile { continue }
+        let angle = nose_angle(craft, target, RANGE_AUTOMATIC)
+        if angle < least {
+            best = .Some(of)
+            least = angle
+        }
+    }
+    tracker.target = best
+}
+
+/// Locks the next target in front of the ship, enemies first; called again and again it visits all of them.
+pub fn World.cycle_target(mut w: World, i: u64) {
+    let craft = w.crafts[i]
+    let .Some(tracker) = craft.tracker else { return }
+    let choices: Vec<collide.Of> = []
+    let others: Vec<collide.Of> = []
+    for of in w.targets() {
+        let .Some(target) = w.target(of) else { continue }
+        if of == .Ship(craft.ship.id) || nose_angle(craft, target, RANGE_BY_HAND) >= PICK_ANGLE { continue }
+        if target.relation == .Hostile { choices.push(of) } else { others.push(of) }
+    }
+    choices.append_move(others)
+    if choices.is_empty() { return }
+    let next = if choices.find_index({ of => tracker.target == .Some(of) }) is .Some(k) { (k + 1) % choices.len() } else { 0 }
+    tracker.target = .Some(choices[next])
+    tracker.locked = true
+    w.crafts[i].tracker = .Some(tracker)
+}
+
+/// The angle between the nose and the point that hits the target, or the target itself if the gun does not
+/// reach it. Infinite beyond `reach`.
+priv fn nose_angle(craft: Craft, target: Target, reach: f64) -> f64 {
+    let to = target.position.sub(craft.ship.position)
+    if to.length().to_f64() > reach { return std.f64.INFINITY }
+    let .Some(gun) = craft.gun else { return std.f64.INFINITY }
+    let lead = combat.lead(to, target.velocity.sub(craft.ship.velocity), data.WEAPONS[gun.weapon.tag()])
+    core.angle_between(craft.ahead(), lead ?? to).to_f64()
+}

@@ -1,0 +1,326 @@
+/// The whole galaxy as plain data, and its clock. The user interface and the 3D world read it and change it
+/// only through the functions of `Galaxy`; what they should hear about is in `events`.
+///
+/// Ships have two names. An `id: u32` is never used twice: orders, missions, events and everybody outside of
+/// this package use it. A slot, the place in `ships`, is what the rules pass around; it is good as long as the
+/// ship lives.
+namespace sim
+
+@derive(Eq, core.Saved)
+pub struct Galaxy {
+    pub seed: i64
+    pub difficulty: Difficulty = .Normal
+    /// Simulated seconds since the game began.
+    pub time: f64 = 0.0
+    pub credits: i64
+    /// The ship the player flies.
+    pub player: u32 = 0
+    /// What the player is called. A `Ship.pilot` is somebody on the payroll instead.
+    pub name: str = ""
+    /// Where the player docked last: the place the insurance brings them back to.
+    pub last_station: Option<u64> = .None
+
+    pub sectors: Vec<Sector> = []
+    pub stations: Vec<Station> = []
+    /// By slot. Those in `free` are empty; `fleet` has the others in the order they were built.
+    pub ships: Vec<Ship> = []
+    pub fleet: Vec<u64> = []
+    free: Vec<u64> = []
+
+    /// By `Faction.tag()`.
+    pub factions: Vec<Standing> = []
+    /// By `Faction.tag()`: a bit for everyone it shoots at, up to a second old. Empty before the first step.
+    enemies: Vec<u32> = []
+    /// Destroyed faction ships waiting for a shipyard.
+    pub rebuilds: Vec<Rebuild> = []
+    /// Pilots looking for work.
+    pub recruits: Vec<Recruit> = []
+    pub missions: Vec<Mission> = []
+    /// The mission whose target the HUD points at.
+    pub tracked: Option<u32> = .None
+
+    /// The company's last bookings, newest last, and sums for every five minutes.
+    pub ledger: Vec<Booking> = []
+    buckets: Vec<Bucket> = []
+    pub stats: Stats = Stats {}
+    /// Average prices by `Ware.tag()`, see `price_history`.
+    prices: Vec<Vec<i64>> = []
+
+    /// What happened since the owner cleared the list.
+    pub events: Vec<Event> = []
+
+    rng: core.Rng
+    next_id: u32 = 1
+    /// Ships waiting for a trade.
+    searches: Vec<Search> = []
+    /// When each `Job` is due.
+    due: Vec<f64>
+    price_cursor: u64 = 0
+    /// How many ships and stations are due, and whose turn it is.
+    ship_credit: f64 = 0.0
+    ship_cursor: u64 = 0
+    station_credit: f64 = 0.0
+    station_cursor: u64 = 0
+    tables: Tables = Tables {}
+}
+
+/// How often pirates find the company's ships worth it.
+@derive(Copy, Eq, Show, core.Saved)
+pub enum Difficulty { Easy, Normal, Hard }
+
+/// What the owner of the galaxy may want to show, or act on.
+@derive(Eq, Show, core.Saved)
+pub enum Event {
+    /// A line for the player's log.
+    Message { about: Topic, text: str }
+    CreditsChanged { by: i64, reason: str }
+    /// It is no longer in the galaxy.
+    ShipDestroyed { ship: u32 }
+    ShipUndocked { ship: u32 }
+    OrdersChanged { ship: u32 }
+    StationBuilt { station: u64 }
+}
+
+@derive(Copy, Eq, Show, std.EnumTag, core.Saved)
+pub enum Topic { Trade, Combat, Company, Mission, Info }
+
+/// Counted since the start of the game.
+@derive(Eq, core.Saved)
+pub struct Stats {
+    pub ships_lost: i64 = 0
+    pub fighters_lost: i64 = 0
+    pub freighters_lost: i64 = 0
+    pub miners_lost: i64 = 0
+    pub escorts_lost: i64 = 0
+    pub ships_built: i64 = 0
+    /// Losses no yard could replace, made good from outside.
+    pub ships_chartered: i64 = 0
+    pub stations_founded: i64 = 0
+    pub sectors_captured: i64 = 0
+    /// Credits.
+    pub trade_volume: i64 = 0
+    pub player_kills: i64 = 0
+    pub player_deaths: i64 = 0
+    pub missions_done: i64 = 0
+    /// Pay days in a row without money.
+    pub unpaid: i64 = 0
+}
+
+/// What follows from the rest of the galaxy. Not saved but worked out again.
+@derive(Eq)
+priv struct Tables {
+    routes: Routes = Routes {}
+    /// By `Ware.tag()`: who sells and who buys it.
+    sellers: Vec<Vec<Counter>> = []
+    buyers: Vec<Vec<Counter>> = []
+    /// The slot of the ship with an id, or `NO_SLOT`.
+    slots: Vec<u32> = []
+}
+
+priv const NO_SLOT: u32 = std.u32.MAX
+
+/// A shelf of a station.
+@derive(Copy, Eq)
+priv struct Counter { station: u64, shelf: u64 }
+
+impl core.Saved for Tables {
+    fn to_json(_x: Self, mut out: [u8], mut at: u64) { std.json.put(mut out, mut at, "null") }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.json.skip_value_at(bytes, mut at, 0)?
+        Tables {}
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Self fails { std.json.Bad } { core.Saved.from_json(bytes, mut at)? }
+    fn absent() -> Self fails { std.json.Bad } { Tables {} }
+}
+
+// --- Time ------------------------------------------------------------------------------------------------
+
+/// Longest slice of time worked out in one go. Fights need short steps.
+priv const MAX_STEP: f64 = 2.0
+/// Every ship is looked at this often, and every station; spread evenly over the ticks.
+priv const SHIP_INTERVAL: f64 = 0.5
+priv const STATION_INTERVAL: f64 = 2.0
+
+/// Work that is done now and then.
+@derive(Copy, Eq, std.EnumTag)
+priv enum Job {
+    Expansion, Diplomacy, Wars, Company, Regrowth, Prices, Offers, Factions, Missions, Hostility, Recruits, Wages, Fleets
+}
+
+priv const JOBS: u64 = 13
+
+/// With the seconds between runs. Rare ones first, so that a frequent one cannot starve them.
+priv const SLOW_JOBS: [(Job, f64); 9] = [
+    (.Expansion, 1800.0), (.Diplomacy, 1500.0), (.Wars, 60.0), (.Company, 60.0), (.Regrowth, 60.0),
+    (.Prices, PRICE_INTERVAL / 19.0), (.Offers, 13.0), (.Factions, 5.0), (.Missions, 1.0),
+]
+
+/// Lets time pass: a tick of the game, or any longer stretch.
+pub fn Galaxy.advance(mut g: Galaxy, seconds: f64) {
+    let left = seconds
+    while left > MAX_STEP {
+        step(mut g, MAX_STEP)
+        left -= MAX_STEP
+    }
+    if left > 0.0 { step(mut g, left) }
+}
+
+priv fn step(mut g: Galaxy, seconds: f64) {
+    g.time += seconds
+    if g.enemies.is_empty() || due(mut g, .Hostility, 1.0) { refresh_hostility(mut g) }
+
+    let stations = g.stations.len()
+    g.station_credit = (g.station_credit + stations.to_f64() * seconds / STATION_INTERVAL).min(stations.to_f64())
+    while g.station_credit >= 1.0 {
+        g.station_credit -= 1.0
+        if g.station_cursor >= g.stations.len() { g.station_cursor = 0 }
+        g.station_cursor += 1
+        update_station(mut g, g.station_cursor - 1)
+    }
+
+    let ships = g.fleet.len().to_f64()
+    g.ship_credit = (g.ship_credit + ships * seconds / SHIP_INTERVAL).min(ships)
+    while g.ship_credit >= 1.0 && !g.fleet.is_empty() {
+        g.ship_credit -= 1.0
+        if g.ship_cursor >= g.fleet.len() { g.ship_cursor = 0 }
+        g.ship_cursor += 1
+        update_ship(mut g, g.fleet[g.ship_cursor - 1])
+    }
+
+    search_trades(mut g, std.num.max(1, (seconds * 60.0).round().to_i64()))
+
+    // In real time one kind per tick at most, so that it never adds up to a long one.
+    for (job, interval) in SLOW_JOBS {
+        if due(mut g, job, interval) {
+            run(mut g, job)
+            if seconds < 0.5 { break }
+        }
+    }
+}
+
+priv fn run(mut g: Galaxy, job: Job) {
+    match job {
+        .Expansion => expand(mut g)
+        .Diplomacy => drift_apart(mut g)
+        .Wars => update_wars(mut g)
+        .Company => update_company(mut g)
+        .Regrowth => regrow_fields(mut g)
+        .Prices => log_next_price(mut g)
+        .Offers => add_offer(mut g)
+        .Factions => update_factions(mut g)
+        .Missions => update_missions(mut g)
+        .Hostility | .Recruits | .Wages | .Fleets => {}
+    }
+}
+
+/// Whether it is time for a job again, once per `interval`.
+priv fn due(mut g: Galaxy, job: Job, interval: f64) -> bool {
+    if g.time < g.due[job.tag()] { return false }
+    g.due[job.tag()] = g.time + interval
+    true
+}
+
+priv fn tell(mut g: Galaxy, about: Topic, move text: str) { g.events.push(.Message { about, text }) }
+
+// --- Ships, stations and sectors --------------------------------------------------------------------------
+
+/// The slot of the ship with this id, if it still exists.
+pub fn Galaxy.slot(g: Galaxy, id: u32) -> Option<u64> {
+    let i = id.to_u64()
+    if i >= g.tables.slots.len() || g.tables.slots[i] == NO_SLOT { return .None }
+    .Some(g.tables.slots[i].to_u64())
+}
+
+priv fn slot_of(g: Galaxy, id: Option<u32>) -> Option<u64> { if id is .Some(i) { g.slot(i) } else { .None } }
+
+/// The ship the player flies. There always is one: the insurance sees to that.
+pub fn Galaxy.player_slot(g: Galaxy) -> Option<u64> { g.slot(g.player) }
+
+/// The slots of a faction's ships, oldest first.
+pub fn Galaxy.ships_of(g: Galaxy, faction: data.Faction) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for slot in g.fleet { if g.ships[slot].owner == faction { out.push(slot) } }
+    out
+}
+
+priv fn is_player(g: Galaxy, ship: u64) -> bool { g.ships[ship].id == g.player }
+
+priv fn take_id(mut g: Galaxy) -> u32 {
+    g.next_id += 1
+    g.next_id - 1
+}
+
+pub fn Galaxy.add_sector(mut g: Galaxy, move sector: Sector) -> u64 {
+    let _ = take_id(mut g)
+    g.sectors.push(sector)
+    g.sectors.len() - 1
+}
+
+/// Call this after changing gates or the security of a sector.
+pub fn Galaxy.update_routes(mut g: Galaxy) { g.tables.routes = routes_of(g.sectors) }
+
+/// A running station with half-full shelves.
+pub fn Galaxy.add_station(mut g: Galaxy, kind: data.StationType, move name: str, place: Place, owner: data.Faction) -> u64 {
+    let _ = take_id(mut g)
+    let station = g.stations.len()
+    g.stations.push(Station { name, kind, sector: place.sector, position: place.position, owner, clock: g.time })
+    g.sectors[place.sector].stations.push(station)
+    open_market(mut g, station)
+    station
+}
+
+/// Its id. An empty name becomes the class and the id.
+pub fn Galaxy.add_ship(mut g: Galaxy, class: data.ShipClass, place: Place, owner: data.Faction, move name: str) -> u32 {
+    let slot = place_ship(mut g, class, place, owner)
+    if !name.is_empty() { g.ships[slot].name = name }
+    g.ships[slot].id
+}
+
+/// The slot of a new ship.
+priv fn place_ship(mut g: Galaxy, class: data.ShipClass, place: Place, owner: data.Faction) -> u64 {
+    let id = take_id(mut g)
+    let ship = Ship {
+        id, class, owner, name: "${class.name()} $id", sector: place.sector, position: place.position, clock: g.time
+    }
+    let slot = g.free.try_pop() ?? g.ships.len()
+    if slot < g.ships.len() { g.ships[slot] = ship } else { g.ships.push(ship) }
+    g.fleet.push(slot)
+    g.sectors[place.sector].ships.push(slot)
+    list_slot(mut g.tables, id, slot)
+    slot
+}
+
+priv fn list_slot(mut t: Tables, id: u32, slot: u64) {
+    while t.slots.len() <= id.to_u64() { t.slots.push(NO_SLOT) }
+    t.slots[id.to_u64()] = slot.to_u32()
+}
+
+/// Takes a ship out of the galaxy and hands it over; its slot is free for another one.
+priv fn take_ship(mut g: Galaxy, ship: u64) -> Ship {
+    drop_deal(mut g, ship)
+    let gone = Ship { id: 0, name: "", class: .Skiff, owner: .Player, sector: 0, position: math.Vec3.ZERO, clock: 0.0 }
+    let taken = std.mem.replace(mut g.ships[ship], move gone)
+    g.tables.slots[taken.id.to_u64()] = NO_SLOT
+    // As short as the list that a loaded game makes.
+    let used = g.tables.slots.len()
+    while used > 0 && g.tables.slots[used - 1] == NO_SLOT { used -= 1 }
+    g.tables.slots.truncate(used)
+    g.free.push(ship)
+    g.sectors[taken.sector].ships.retain { slot => slot != ship }
+    if g.fleet.find_index({ slot => slot == ship }) is .Some(place) {
+        let _ = g.fleet.try_remove(place)
+        if place < g.ship_cursor { g.ship_cursor -= 1 }
+    }
+    taken
+}
+
+/// Files a ship under another sector.
+pub fn Galaxy.move_to_sector(mut g: Galaxy, ship: u64, sector: u64) {
+    let from = g.ships[ship].sector
+    if from != sector {
+        g.sectors[from].ships.retain { slot => slot != ship }
+        g.sectors[sector].ships.push(ship)
+        g.ships[ship].sector = sector
+    }
+    if g.ships[ship].owner == .Player { g.sectors[sector].known = true }
+}

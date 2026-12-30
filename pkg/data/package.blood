@@ -1,0 +1,5 @@
+/// The game's tables: ship classes and what they can do, wares, station types and factions. Pure.
+Package {
+    name: "data"
+    deps: [Dep { name: "core" }, Dep { name: "math", source: .Blood }]
+}

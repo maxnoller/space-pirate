@@ -1,0 +1,95 @@
+namespace core
+
+priv fn some_vector(mut rng: Rng, size: f64) -> math.Vec3 { vec3(rng.range(-size, size), rng.range(-size, size), rng.range(-size, size)) }
+
+test "scalars" {
+    assert move_toward(1.0, 5.0, 3.0) == 4.0 && move_toward(1.0, -5.0, 3.0) == -2.0 && move_toward(1.0, 2.0, 3.0) == 2.0
+    assert (round_to(2.349, 0.1) - 2.3).abs() < 1.0e-12 && round_to(-7.0, 5.0) == -5.0
+    assert [sign(3.0), sign(-0.1), sign(0.0)] == [1.0, -1.0, 0.0]
+    // The short way leads over the seam.
+    assert (rotate_toward(3.0, -3.0, 0.1) - 3.1).abs() < 1.0e-12
+    assert (rotate_toward(-3.0, 3.0, 0.1) + 3.1).abs() < 1.0e-12
+    assert (rotate_toward(0.2, 0.25, 0.1) - 0.25).abs() < 1.0e-12
+}
+
+test "turning by an angle turns by that angle, and lengths blend" {
+    let rng = Rng.new(21)
+    for _ in 0..500 {
+        let a = some_vector(mut rng, 9.0)
+        let b = some_vector(mut rng, 9.0)
+        let t = rng.unit().to_f32()
+        let c = slerp(a, b, t)
+        let whole = angle_between(a, b)
+        assert (angle_between(a, c) - whole * t).abs() < 2.0e-3
+        assert (angle_between(c, b) - whole * (1.0 - t)).abs() < 2.0e-3
+        assert (c.length() - std.f32.lerp(a.length(), b.length(), t)).abs() < 1.0e-4
+    }
+    // Without an axis to turn around it goes straight.
+    assert slerp(math.Vec3.X, math.Vec3.X.scale(3.0), 0.5) == math.Vec3.X.scale(2.0)
+}
+
+test "steps end at the goal and lengths at their limit" {
+    let goal = vec3(3.0, 4.0, 0.0)
+    assert is_near(approach(math.Vec3.ZERO, goal, 2.5), vec3(1.5, 2.0, 0.0))
+    assert approach(math.Vec3.ZERO, goal, 5.5) == goal
+    assert is_near(limit_length(goal, 1.0), vec3(0.6, 0.8, 0.0)) && limit_length(goal, 5.1) == goal
+    assert limit_length(math.Vec3.ZERO, 1.0) == math.Vec3.ZERO
+}
+
+test "the nearest point of a segment is between its ends" {
+    let (a, b) = (vec3(-1.0, 0.0, 0.0), vec3(1.0, 0.0, 0.0))
+    assert closest_on_segment(vec3(0.25, 7.0, 0.0), a, b) == vec3(0.25, 0.0, 0.0)
+    assert closest_on_segment(vec3(-9.0, 7.0, 0.0), a, b) == a && closest_on_segment(vec3(9.0, 7.0, 0.0), a, b) == b
+    assert closest_on_segment(b, a, a) == a
+}
+
+test "rotations as axes and as four numbers are the same" {
+    let rng = Rng.new(4)
+    for _ in 0..500 {
+        let q = turned(math.Quat.IDENTITY, some_vector(mut rng, 1.8))
+        let v = some_vector(mut rng, 50.0)
+        let m = q.to_mat3()
+        assert m.mul_vec3(v).distance(q.mul_vec3(v)) < 1.0e-3
+        assert quat_of(m).mul_vec3(v).distance(q.mul_vec3(v)) < 1.0e-3
+        assert to_local(m, m.mul_vec3(v)).distance(v) < 1.0e-3
+        let bent = orthonormalized(math.Mat3 { x_axis: m.x_axis.scale(1.1), y_axis: m.y_axis.add(m.x_axis.scale(0.02)), z_axis: m.z_axis })
+        assert bent.y_axis.distance(m.y_axis) < 1.0e-5 && bent.z_axis.distance(m.z_axis) < 1.0e-5
+    }
+}
+
+test "looking somewhere points the nose there" {
+    let rng = Rng.new(6)
+    for _ in 0..200 {
+        let way = some_vector(mut rng, 5.0)
+        let m = look_rotation(way, math.Vec3.Y).to_mat3()
+        assert m.z_axis.neg().distance(way.normalize_or_zero()) < 1.0e-4
+        assert m.x_axis.y.abs() < 1.0e-4 && m.y_axis.y > 0.0
+    }
+}
+
+test "a body turns around its center" {
+    let center = vec3(0.0, 2.0, -5.0)
+    let (position, rotation) = (vec3(10.0, 0.0, 0.0), math.Quat.IDENTITY)
+    for _ in 0..600 {
+        let (p, r) = moved(position, rotation, center, math.Vec3.ZERO, vec3(0.01, 0.02, -0.01))
+        position = p
+        rotation = r
+    }
+    assert (rotation.length() - 1.0).abs() < 1.0e-5
+    assert position.add(rotation.mul_vec3(center)).distance(vec3(10.0, 2.0, -5.0)) < 1.0e-2
+    let turn = math.Vec3.Y.scale(0.5)
+    assert turned(math.Quat.IDENTITY, turn).to_mat3().z_axis.distance(vec3((0.5f64).sin(), 0.0, (0.5f64).cos())) < 1.0e-6
+}
+
+test "a pose and its inverse cancel out" {
+    let rng = Rng.new(8)
+    for _ in 0..100 {
+        let outer = Pose.new(some_vector(mut rng, 100.0), turned(math.Quat.IDENTITY, some_vector(mut rng, 1.5)))
+        let inner = Pose.new(some_vector(mut rng, 100.0), turned(math.Quat.IDENTITY, some_vector(mut rng, 1.5)))
+        let v = some_vector(mut rng, 100.0)
+        assert outer.local_point(outer.point(v)).distance(v) < 1.0e-3
+        assert outer.then(inner).point(v).distance(outer.point(inner.point(v))) < 1.0e-3
+        assert outer.local(outer.then(inner)).position.distance(inner.position) < 1.0e-3
+        assert outer.direction(math.Vec3.NEG_Z).distance(outer.ahead()) < 1.0e-6
+    }
+}

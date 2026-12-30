@@ -1,0 +1,130 @@
+/// Pilots alone in a small piece of space, without the session around them.
+namespace ai
+
+priv const DT: f64 = 1.0 / 60.0
+/// Steps between two looks of a pilot, like in a session.
+priv const LOOK: u64 = 3
+
+priv struct Stage { w: world.World, g: sim.Galaxy, crew: Vec<Pilot>, tasks: Vec<sim.Task>, reports: Vec<(u32, Report)> = [] }
+
+priv fn open_stage() -> Stage needs { std.sys.Fs } fails { std.sys.IoError, shapes.Malformed } {
+    let library = shapes.Library.open(std.sys.Fs.read("pkg/shapes/testdata/shapes.bin")?)?
+    Stage { w: world.World.new(library, 3), g: sim.Galaxy.new(sim.NewGame { seed: 1 }), crew: [], tasks: [] }
+}
+
+/// A ship with a pilot, both in the galaxy and in the world.
+priv fn Stage.add(mut s: Stage, class: data.ShipClass, faction: data.Faction, position: math.Vec3, task: sim.Task) -> u32 {
+    let id = s.g.add_ship(class, sim.Place { sector: 0, position }, faction, "Crew")
+    let i = s.w.add_craft(world.NewCraft { id, class, faction, position })
+    if s.g.slot(id) is .Some(slot) { s.crew.push(Pilot.new(s.w.crafts[i], s.g.ships[slot])) }
+    s.tasks.push(task)
+    id
+}
+
+priv fn Stage.step(mut s: Stage, n: u64) {
+    s.w.events.clear()
+    s.w.steer(DT)
+    if n % LOOK == 0 {
+        for k in 0..s.crew.len() {
+            if s.crew[k].update(mut s.w, s.g, s.tasks[k], DT * LOOK.to_f64()) is .Some(what) { s.reports.push((s.crew[k].ship, what)) }
+        }
+    }
+    s.w.act(DT)
+}
+
+/// Seconds until `done`, at most `limit`.
+priv fn Stage.run(mut s: Stage, limit: f64, done: Stage -> bool) -> Option<f64> {
+    for n in 0..(limit / DT).to_u64() {
+        s.step(n)
+        if done(s) { return .Some(n.to_f64() * DT) }
+    }
+    .None
+}
+
+priv fn Stage.position(s: Stage, id: u32) -> math.Vec3 { if s.w.find(id) is .Some(i) { s.w.crafts[i].ship.position } else { math.Vec3.ZERO } }
+
+test "every class flies where it is told, and stops there" {
+    provide { std.sys.Host } {
+        for class in data.SHIP_CLASSES {
+            let s = open_stage()?
+            let goal = core.vec3(900.0, 200.0, 1500.0)
+            let id = s.add(class, .Meridian, math.Vec3.ZERO, .Goto { position: goal, follow: .None })
+            assert s.run(120.0, { now => now.reports.contains((now.crew[0].ship, Report.Arrived)) }) is .Some(_)
+            assert s.position(id).distance(goal) < 600.0
+        }
+    }
+}
+
+test "a pilot flies around a station that is in the way" {
+    provide { std.sys.Host } {
+        let s = open_stage()?
+        s.w.add_station(0, .TradeHub, core.vec3(0.0, 0.0, -2500.0))
+        let goal = core.vec3(0.0, 0.0, -5000.0)
+        let id = s.add(.Mule, .Meridian, math.Vec3.ZERO, .Goto { position: goal, follow: .None })
+        let crashed = false
+        for n in 0..180 * 60 {
+            s.step(n)
+            crashed = crashed || s.w.events.any({ e => e is .Ship(event) && event.what is .Crash(_) })
+            if !s.reports.is_empty() { break }
+        }
+        assert !crashed && s.position(id).distance(goal) < 700.0
+    }
+}
+
+test "a pilot docks at the port it asked for" {
+    provide { std.sys.Host } {
+        for class in [data.ShipClass.Jackal, .Mule] {
+            let s = open_stage()?
+            let place = core.vec3(0.0, 0.0, -3000.0)
+            s.w.add_station(4, .TradeHub, place)
+            let id = s.add(class, .Meridian, math.Vec3.ZERO, .Dock { station: 4, position: place, landing: false })
+            assert s.run(240.0, { now => now.reports.any({ r => r.1 is .Docked { .. } }) }) is .Some(_)
+            let .Docked { station, port } = s.reports[s.reports.len() - 1].1 else { assert false; return }
+            assert station == 4 && s.w.stations[0].port_of(id) == .Some(port)
+            let .Some(i) = s.w.find(id) else { assert false; return }
+            assert s.position(id).distance(s.w.stations[0].ports[port].berth(s.w.crafts[i].half)) < 30.0
+            // Heavy ships come in faster than they mean to; the berth holds them.
+            assert s.w.crafts[i].ship.speed() < 35.0
+        }
+    }
+}
+
+test "a pilot flies through the gate" {
+    provide { std.sys.Host } {
+        let s = open_stage()?
+        let place = core.vec3(0.0, 0.0, -4000.0)
+        s.w.add_gate(7, place)
+        let _ = s.add(.Tern, .FreeHaulers, core.vec3(600.0, 100.0, 0.0), .Gate { to: 7, position: place })
+        assert s.run(120.0, { now => now.reports.any({ r => r.1 == Report.Crossed(7) }) }) is .Some(_)
+    }
+}
+
+test "a warship attacks its target, everybody else runs from an attacker" {
+    provide { std.sys.Host } {
+        let s = open_stage()?
+        let prey = s.add(.Mule, .Meridian, core.vec3(0.0, 0.0, -1500.0), .Idle)
+        let hunter = s.add(.Jackal, .RedWake, math.Vec3.ZERO, .Attack { ship: prey, position: core.vec3(0.0, 0.0, -1500.0) })
+        let start = s.position(prey)
+        assert s.run(60.0, { now => now.w.events.any({ e => e is .Hit { target: .Ship(_), .. } }) }) is .Some(_)
+        assert s.crew[1].mood == .Fighting && s.crew[1].enemy == .Some(prey) && s.crew[1].is_armed()
+        s.crew[0].provoke(mut s.w, hunter)
+        let _ = s.run(5.0, { _ => false })
+        assert s.crew[0].mood == .Fleeing && !s.crew[0].is_armed()
+        assert s.position(prey).distance(start) > 100.0
+    }
+}
+
+test "enemies find each other, others leave each other alone" {
+    provide { std.sys.Host } {
+        let s = open_stage()?
+        let _ = s.add(.Jackal, .RedWake, math.Vec3.ZERO, .Idle)
+        let _ = s.add(.Jackal, .Meridian, core.vec3(0.0, 0.0, -1200.0), .Idle)
+        let _ = s.run(3.0, { _ => false })
+        for pilot in s.crew { assert pilot.mood == .Fighting }
+        let quiet = open_stage()?
+        let _ = quiet.add(.Jackal, .FreeHaulers, math.Vec3.ZERO, .Idle)
+        let _ = quiet.add(.Jackal, .Meridian, core.vec3(0.0, 0.0, -1200.0), .Idle)
+        let _ = quiet.run(3.0, { _ => false })
+        for pilot in quiet.crew { assert pilot.mood == .Working }
+    }
+}

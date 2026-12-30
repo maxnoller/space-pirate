@@ -1,0 +1,101 @@
+namespace core
+
+/// Random numbers (PCG32) that a saved game can hold: the state is one plain number, and the same seed gives the
+/// same galaxy. Changing what a function here draws changes every galaxy, also those that players have saved.
+@derive(Copy, Eq, Saved)
+pub struct Rng {
+    /// Where the sequence stands. Saving this and setting it again continues the sequence.
+    pub state: u64
+}
+
+/// Picks one of PCG's sequences; any odd number does.
+priv const INCREMENT: u64 = 2885390081777926815
+
+@overflow(wrap)
+pub fn Rng.new(seed: i64) -> Rng {
+    let rng = Rng { state: 0 }
+    let _ = rng.next()
+    rng.state += seed.to_u64()
+    let _ = rng.next()
+    rng
+}
+
+/// 32 random bits.
+@overflow(wrap)
+pub fn Rng.next(mut rng: Rng) -> u32 {
+    let old = rng.state
+    rng.state = old * 6364136223846793005 + INCREMENT
+    (((old >> 18) ^ old) >> 27).to_u32().rotate_right((old >> 59).to_u32())
+}
+
+/// 0..n. For the small `n` of a game the remainder is even enough.
+pub fn Rng.below(mut rng: Rng, n: u64) -> u64 { rng.next().to_u64() % n }
+
+/// Both ends are possible results.
+@overflow(wrap)
+pub fn Rng.range_i32(mut rng: Rng, from: i32, to: i32) -> i32 {
+    if from == to { return from }
+    let low = std.num.min(from, to)
+    let bound = std.num.max(from, to).to_u32() - low.to_u32() + 1
+    if bound == 0 { return low + rng.next().to_i32() }
+    // Values below this would make small results more likely.
+    let threshold = (0u32 - bound) % bound
+    let r = rng.next()
+    while r < threshold { r = rng.next() }
+    low + (r % bound).to_i32()
+}
+
+/// 0..=1, as fine as an `f32`.
+pub fn Rng.unit(mut rng: Rng) -> f64 { rng.fraction().to_f64() }
+
+/// Between `from` and `to`, as fine as an `f32`.
+pub fn Rng.range(mut rng: Rng, from: f64, to: f64) -> f64 {
+    let low = from.to_f32()
+    (rng.fraction() * (to.to_f32() - low) + low).to_f64()
+}
+
+priv fn Rng.fraction(mut rng: Rng) -> f32 {
+    let zeros = rng.next()
+    if zeros == 0 { return 0.0 }
+    // One number gives the leading digits, the count of zero bits in the other the exponent.
+    let digits = (rng.next() | 0x8000_0001).to_f32()
+    digits * std.f32.from_bits((127 - 32 - zeros.leading_zeros()) << 23)
+}
+
+pub fn Rng.shuffle<T: std.Copy>(mut rng: Rng, mut items: [T]) {
+    let i = items.len()
+    while i >= 2 {
+        let j = rng.below(i)
+        i -= 1
+        let last = items[i]
+        items[i] = items[j]
+        items[j] = last
+    }
+}
+
+/// A random choice that everybody who knows the numbers can repeat (MurmurHash3). Saved games rely on it as they do on
+/// `Rng`: it says where the ore is.
+@overflow(wrap)
+pub fn hash(numbers: [i64]) -> u32 {
+    let h = START
+    for n in numbers {
+        // 64 bits to 32.
+        let v = n.to_u64()
+        v = ~v + (v << 18)
+        v = (v ^ (v >> 31)) * 21
+        v ^= v >> 11
+        v += v << 6
+        h = murmur((v ^ (v >> 22)).to_u32(), h)
+    }
+    h = (h ^ (h >> 16)) * 0x85eb_ca6b
+    h = (h ^ (h >> 13)) * 0xc2b2_ae35
+    h ^ (h >> 16)
+}
+
+priv const START: u32 = 0x4516_f40e
+
+@overflow(wrap)
+priv fn murmur(x: u32, seed: u32) -> u32 {
+    let h = seed ^ ((x * 0xcc9e_2d51).rotate_left(15) * 0x1b87_3593)
+    h.rotate_left(13) * 5 + 0xe654_6b64
+}

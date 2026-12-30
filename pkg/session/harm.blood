@@ -1,0 +1,125 @@
+/// What happens to ships in the world, told to the galaxy.
+namespace session
+
+/// Armed ships this close come to help their faction, metres.
+priv const HELP_RANGE: f32 = 4500.0
+
+/// Damage from an impact that changed the velocity by so many m/s.
+priv fn crash_damage(change: f64) -> f64 {
+    let over = (change - 8.0).max(0.0)
+    over * over * 0.012
+}
+
+/// Acts on the hits, crashes and finds among the world's events, from number `seen` on.
+priv fn settle_damage(mut s: Session, seen: u64) {
+    for k in seen..s.world.events.len() {
+        if s.world.events[k] is .Hit { target: .Ship(id), by, harm, amount } {
+            if harm != .None { settle_hit(mut s, id, by, amount) }
+        } else if s.world.events[k] is .Ship(flight.Event { ship, what: .Crash(change) }) {
+            crash(mut s, ship, change)
+        } else if s.world.events[k] is .Rock(.Collected { ship, ware, units, .. }) {
+            stow_ore(mut s, ship, ware, units)
+        }
+    }
+}
+
+/// A ship has picked up ore.
+priv fn stow_ore(mut s: Session, ship: u32, ware: data.Ware, units: i64) {
+    let taken = s.galaxy.report_collected(ship, ware, units)
+    if ship != s.player.ship { return }
+    notice(mut s, if taken > 0 { "Picked up ${ware.units(taken)}" } else { "Cargo hold full, ${ware.name()} lost" })
+}
+
+priv fn crash(mut s: Session, id: u32, change: f64) {
+    let .Some(i) = s.world.find(id) else { return }
+    if s.world.crafts[i].held { return }
+    let health = s.world.crafts[i].health
+    let damage = crash_damage(change)
+    if id == s.player.ship {
+        if s.world.crafts[i].ship.is_travelling() {
+            damage = damage.min((health.max_hull + health.max_shield) * 0.6)
+            end_travel(mut s, i, "collision", flight.Brake { hard: true })
+        }
+        if damage <= 0.5 { return }
+    } else {
+        // Computer pilots get off lightly: a dented hull must not ruin the economy.
+        damage = (damage * 0.25).min(health.max_hull * 0.3)
+    }
+    s.world.crafts[i].health.attacker = .None
+    if s.world.crafts[i].health.damage(damage) != .None { settle_hit(mut s, id, .None, damage) }
+}
+
+/// A ship has lost some of its shield or hull.
+priv fn settle_hit(mut s: Session, id: u32, by: Option<u32>, amount: f64) {
+    let .Some(i) = s.world.find(id) else { return }
+    let craft = s.world.crafts[i]
+    s.galaxy.report_damage(id, craft.health.hull_share(), craft.health.shield_share(), by)
+    let shooter = if by is .Some(other) { s.world.find(other) } else { Option<u64>.None }
+    if id == s.player.ship {
+        let from = if shooter is .Some(k) { s.world.crafts[k].ship.position } else { craft.ship.position }
+        s.news.push(.Hurt { from, share: amount / craft.health.max_hull.max(1.0), on_shield: craft.health.shield > 0.0 })
+        end_travel(mut s, i, "hit", flight.Brake {})
+    } else if shooter is .Some(_) {
+        s.world.stop_travel(i, flight.Brake {})
+    }
+    if shooter is .Some(k) { alarm(mut s, i, k) }
+    if s.world.crafts[i].health.is_alive() { return }
+    let ship = s.world.crafts[i].ship
+    if id == s.player.ship {
+        lose_ship(mut s, i, by)
+    } else {
+        s.news.push(.Exploded { position: ship.position, velocity: ship.velocity.scale(0.4), size: (s.world.crafts[i].half / 6.0).clamp(0.9, 4.0) })
+        remove(mut s, id)
+        s.galaxy.report_destroyed(id, by)
+    }
+}
+
+/// The victim reacts, and armed ships of its faction come to help.
+priv fn alarm(mut s: Session, victim: u64, attacker: u64) {
+    let id = s.world.crafts[victim].ship.id
+    let place = s.world.crafts[victim].ship.position
+    let faction = s.world.crafts[victim].faction
+    let by = s.world.crafts[attacker].ship.id
+    let is_feud = s.world.crafts[attacker].faction == faction
+    for pilot in mut s.crew {
+        if pilot.ship != id {
+            if is_feud || !pilot.is_armed() || pilot.mood == .Fighting { continue }
+            let .Some(i) = s.world.find(pilot.ship) else { continue }
+            if s.world.crafts[i].faction != faction || s.world.crafts[i].ship.position.distance(place) >= HELP_RANGE { continue }
+        }
+        pilot.provoke(mut s.world, by)
+    }
+}
+
+/// The player's ship is gone.
+priv fn lose_ship(mut s: Session, i: u64, by: Option<u32>) {
+    let id = s.player.ship
+    let ship = s.world.crafts[i].ship
+    s.player.position = ship.position
+    s.news.push(.Exploded { position: ship.position, velocity: ship.velocity.scale(0.3), size: 1.8 })
+    s.news.push(.Died { killer: name_of(s, by) })
+    s.player.is_dead = true
+    s.player.respawn = RESPAWN_DELAY
+    s.player.autopilot = .None
+    s.player.destination = .None
+    s.player.detour = .None
+    s.player.docking = .None
+    remove(mut s, id)
+    s.galaxy.report_destroyed(id, by)
+}
+
+/// "Name (Faction)", or nothing.
+priv fn name_of(s: Session, id: Option<u32>) -> str {
+    let .Some(ship) = id else { return "" }
+    let .Some(slot) = s.galaxy.slot(ship) else { return "" }
+    "${s.galaxy.ships[slot].name} (${s.galaxy.ships[slot].owner.name()})"
+}
+
+/// The galaxy ended a ship on its own.
+priv fn vanish(mut s: Session, id: u32) {
+    let .Some(i) = s.world.find(id) else { return }
+    if id == s.player.ship { return }
+    let ship = s.world.crafts[i].ship
+    s.news.push(.Exploded { position: ship.position, velocity: ship.velocity.scale(0.4), size: (s.world.crafts[i].half / 6.0).clamp(0.9, 4.0) })
+    remove(mut s, id)
+}

@@ -1,0 +1,84 @@
+/// Light, sky, a planet, the place of a station, and rocks. `game` starts from the same light and planet in its sectors.
+namespace scenery
+
+/// Seen from the start.
+pub const STATION: math.Vec3 = math.Vec3.new(-330.0, 70.0, -900.0)
+
+pub fn environment() -> engine.Environment {
+    let sun = math.Vec3.new(1.0, 0.35, 0.15).normalize_or_zero()
+    engine.Environment {
+        sun: engine.Light { direction: sun, color: math.Vec3.new(1.0, 0.8903, 0.7484).scale(2.2) },
+        fill: engine.Light { direction: sun.scale(-1.0).sub(math.Vec3.new(0.0, 0.4, 0.0)).normalize_or_zero(), color: math.Vec3.new(0.1703, 0.2633, 0.6038).scale(0.22) },
+        ambient: math.Vec3.new(0.0176, 0.0227, 0.0395),
+    }
+}
+
+pub fn galaxy() -> engine.Galaxy {
+    let normal = math.Vec3.new(-0.45, 0.726, 0.386).normalize_or_zero()
+    let core_at = math.Vec3.new(0.22, 0.5, -0.8)
+    engine.Galaxy {
+        normal, core: core_at.sub(normal.scale(core_at.dot(normal))).normalize_or_zero(),
+        cool: math.Vec3.new(0.15, -0.35, 0.9).normalize_or_zero(), warm: math.Vec3.new(-0.95, -0.12, 0.2).normalize_or_zero(),
+    }
+}
+
+pub fn planet() -> engine.Planet {
+    let degree = 0.01745329f32
+    engine.Planet {
+        direction: math.Vec3.new(-0.55, 0.12, -0.83).normalize_or_zero(), distance: 75000.0, radius: 22000.0,
+        rotation: math.Quat.from_rotation_y(40.0 * degree).mul(math.Quat.from_rotation_x(18.0 * degree)).mul(math.Quat.from_rotation_z(-12.0 * degree)),
+    }
+}
+
+/// An asteroid that turns in place. `shape`: which of the 8 models.
+@derive(Copy) pub struct Rock { pub object: engine.Object, pub shape: u64, axis: math.Vec3, spin: f32, start: math.Quat }
+
+pub fn Rock.at(r: Rock, time: f32) -> engine.Object { engine.Object { rotation: math.Quat.from_axis_angle(r.axis, r.spin * time).mul(r.start), ..r.object } }
+
+priv fn some_direction(mut rng: core.Rng) -> math.Vec3 {
+    let z = rng.unit().to_f32() * 2.0 - 1.0
+    let (s, c) = std.f32.sin_cos(rng.unit().to_f32() * std.f32.TAU)
+    let r = std.f32.sqrt(1.0 - z * z)
+    math.Vec3.new(r * c, r * s, z)
+}
+
+/// A belt that reaches from close by to several kilometres away. Neighbours in the list share a shape.
+pub fn make_belt(origin: math.DVec3, count: u64) -> Vec<Rock> {
+    let rng = core.Rng.new(7)
+    let out: Vec<Rock> = []
+    while out.len() < count {
+        let near = out.len() % 3 == 0
+        let along = (rng.unit().to_f32() - 0.5) * (if near { 1600.0 } else { 7000.0 })
+        let away = if near { 40.0 + rng.unit().to_f32() * 900.0 } else { 700.0 + rng.unit().to_f32() * 4500.0 }
+        let height = (rng.unit().to_f32() + rng.unit().to_f32() - 1.0) * (if near { 260.0 } else { 700.0 })
+        let at = math.Vec3.new(along * 0.9 + away * 0.25, height - 30.0, -away + along * 0.2)
+        let size = (if near { 3.0 } else { 9.0 }) * std.f32.pow(rng.unit().to_f32() + 0.03, -0.6)
+        // Free space for the ship and the station.
+        if at.length() < size * 1.6 + 30.0 || at.sub(STATION).length() < 330.0 + size { continue }
+        let start = math.Quat.from_axis_angle(some_direction(mut rng), rng.unit().to_f32() * std.f32.TAU)
+        out.push(Rock {
+            object: engine.Object { position: origin.add(math.DVec3.from_f32(at)), rotation: start, scale: size,
+                params: [size, 0.0, 0.0, 0.0] },
+            shape: (out.len() * 5) % 8, axis: some_direction(mut rng), spin: (0.02 + rng.unit().to_f32() * 0.12) * 3.0 / std.f32.sqrt(size), start,
+        })
+    }
+    out.sort_by_key(|x: Rock| -> u64 { x.shape })
+    out
+}
+
+/// The numbers of the shapes.
+pub fn rock_models(mut r: engine.Renderer) -> [u64; 8] {
+    let out: [u64; 8] = [0; 8]
+    for i in 0..8 { out[i] = r.model("rock/$i") }
+    out
+}
+
+/// Draws all of them; `group` is scratch space.
+pub fn draw_belt(mut r: engine.Renderer, rocks: [Rock], shapes: [u64; 8], time: f32, mut group: Vec<engine.Object>) {
+    let k: u64 = 0
+    for shape in 0..8 {
+        group.clear()
+        while k < rocks.len() && rocks[k].shape == shape { group.push(rocks[k].at(time)); k = k + 1 }
+        r.draw(shapes[shape], .Rock, group)
+    }
+}

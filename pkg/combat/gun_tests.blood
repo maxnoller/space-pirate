@@ -1,0 +1,87 @@
+namespace combat
+
+priv const DT: f64 = 1.0 / 60.0
+
+/// Works the gun for a while and gives the number of shots.
+priv fn work(mut g: Gun, pulled: bool, seconds: f64, mut told: Vec<GunEvent>) -> u64 {
+    let shots: u64 = 0
+    for _ in 0..(seconds / DT).round().to_i64() {
+        if g.pull(pulled, DT, mut told) is .Some(power) {
+            g.shoot(g.next, 2, power, mut told)
+            shots += 1
+        }
+        g.cool(DT, mut told)
+    }
+    shots
+}
+
+test "a gun keeps its rate and changes barrels" {
+    for weapon in data.WEAPON_TYPES {
+        let info = data.WEAPONS[weapon.tag()]
+        if info.charge is .Some(_) { continue }
+        let gun = Gun.new(weapon)
+        let told: Vec<GunEvent> = []
+        let seconds = (90.0 / info.heat_per_shot / info.rounds_per_second).min(3.0)
+        let shots = work(mut gun, true, seconds, mut told)
+        assert (shots.to_f64() - seconds * info.rounds_per_second).abs() <= 1.5
+        let barrels = [barrel for event in told if event is .Fired { barrel, .. }]
+        for i in 1..barrels.len() { assert barrels[i] != barrels[i - 1] }
+    }
+}
+
+test "a gun that is too hot has to cool first" {
+    let gun = Gun.new(.WingGuns)
+    let told: Vec<GunEvent> = []
+    for _ in 0..60 { if !gun.overheated { let _ = work(mut gun, true, 1.0, mut told) } }
+    assert gun.overheated && told.contains(.Overheated)
+    let _ = work(mut gun, false, 0.1, mut told)
+    told.clear()
+    assert work(mut gun, true, 0.1, mut told) == 0 && told.contains(.DryFired)
+    let _ = work(mut gun, false, 10.0, mut told)
+    assert !gun.overheated && gun.heat == 0.0 && told.contains(.Cooled)
+    assert work(mut gun, true, 0.1, mut told) > 0
+}
+
+test "the cannon charges while the trigger is held, and fires when it is let go" {
+    let gun = Gun.new(.PlasmaCannon)
+    let .Some(charge) = data.WEAPONS[data.Weapon.PlasmaCannon.tag()].charge else { assert false; return }
+    let told: Vec<GunEvent> = []
+    assert work(mut gun, true, charge.time * 2.0, mut told) == 0 && gun.charge == 1.0
+    assert work(mut gun, false, DT, mut told) == 1
+    assert told.contains(.ChargeStarted) && told.contains(.Fired { barrel: 0, power: 1.0 })
+    assert gun.readiness() < 0.1
+    let _ = work(mut gun, false, 10.0, mut told)
+    assert gun.readiness() == 1.0 && told.contains(.Rearmed)
+    // Too short a pull does nothing.
+    assert work(mut gun, true, DT, mut told) == 0 && work(mut gun, false, DT, mut told) == 0
+    assert told.contains(.ChargeCancelled) && gun.charge == 0.0
+}
+
+test "shots stray evenly within the spread" {
+    let rng = core.Rng.new(2)
+    for weapon in data.WEAPON_TYPES {
+        let spread = data.WEAPONS[weapon.tag()].spread_deg * DEGREE
+        let middle = math.Vec3.ZERO
+        for _ in 0..500 {
+            let shot = Gun.new(weapon).stray(math.Vec3.NEG_Z, math.Mat3.IDENTITY, mut rng)
+            assert core.angle_between(shot, math.Vec3.NEG_Z).to_f64() <= spread + 1.0e-3
+            middle = middle.add(shot.scale(1.0 / 500.0))
+        }
+        assert core.angle_between(middle, math.Vec3.NEG_Z).to_f64() <= spread * 0.15 + 1.0e-3
+    }
+}
+
+test "a turret turns no faster than it can, stops at its limits, and gets there" {
+    let turret = Turret {}
+    let aim = core.vec3(1.0, 0.5, 0.2).normalize_or_zero()
+    let still = core.Pose {}
+    for _ in 0..240 {
+        let before = turret
+        turret.turn(aim, DT)
+        assert (turret.yaw - before.yaw).abs() <= TURN * DT + 1.0e-9 && (turret.pitch - before.pitch).abs() <= TURN * DT + 1.0e-9
+    }
+    assert bears(turret.barrel(still, still).ahead(), aim)
+    assert turret.barrel(still, still).ahead().distance(aim) < 1.0e-3
+    for _ in 0..240 { turret.turn(math.Vec3.NEG_Y, DT) }
+    assert turret.pitch == LOWEST && !bears(turret.barrel(still, still).ahead(), math.Vec3.NEG_Y)
+}

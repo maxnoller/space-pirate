@@ -1,0 +1,599 @@
+/// game [--packs DIR] [--sounds DIR] [--shaders DIR] [--mode windowed|borderless|exclusive] [--size W H]
+///      [--present vsync|mailbox|immediate] [--limit FPS] [--mute]
+///      [--demo SECONDS OUT.png]   without a window: flies by itself and takes a picture
+///      [--scene NAME]             what the demo shows: range, station, dock, docked, gate, jump, travel, death,
+///                                fleet, stations, belt, mining, cannon, breaking
+///      [--every]                  the demo draws every picture and does not wait for meshes, like the game
+///      [--cockpit] [--perf] [--validate]   the last: Vulkan's validation layer watches
+///      [--fly]                    straight into a new game, without the main menu
+///      [--data DIR]               settings and saved games are here instead of the user's folder
+///      [--set PAGE/NAME=VALUE]    a setting for this run only, as in settings.toml: --set display/fov_chase=80
+///      [--script FILE]            without a window, played by a list of events: see `tools/script.blood`
+///      [--show]                   the script plays in a window, in real time
+///      [--watch]                  measures the run: see `tools/watch.blood`
+/// game --version                  which game and which SDL
+/// game --album DIR ...            pictures of the menus: see `tools/album.blood`
+namespace game
+
+pub struct Options {
+    packs: str
+    sounds: str
+    shaders: str
+    icon: str
+    window: engine.WindowSettings = engine.WindowSettings {}
+    demo: f64 = 0.0
+    out: str = ""
+    scene: str = ""
+    cockpit: bool = false
+    fly: bool = false
+    script: str = ""
+    data: str = ""
+    sets: Vec<str> = []
+    /// The command line says something about the window: the settings do not.
+    own_window: bool = false
+    mute: bool = false
+    validate: bool = false
+    perf: bool = false
+    show: bool = false
+    watch: bool = false
+    every: bool = false
+}
+
+priv fn read_options(args: [str], move files: Files) -> Options fails { std.Malformed, std.Overflow } {
+    let o = Options { packs: files.packs, sounds: files.sounds, shaders: files.shaders, icon: files.icon }
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--cockpit" { o.cockpit = true; i = i + 1; continue }
+        if a == "--validate" { o.validate = true; i = i + 1; continue }
+        if a == "--fly" { o.fly = true; i = i + 1; continue }
+        if a == "--every" { o.every = true; i = i + 1; continue }
+        if a == "--perf" { o.perf = true; i = i + 1; continue }
+        if a == "--show" { o.show = true; i = i + 1; continue }
+        if a == "--watch" { o.watch = true; i = i + 1; continue }
+        if a == "--mute" { o.mute = true; i = i + 1; continue }
+        if i + 1 >= args.len() { fail std.Malformed { at: i } }
+        let v = args[i + 1]
+        i = i + 2
+        if a == "--mode" || a == "--present" || a == "--limit" || a == "--size" { o.own_window = true }
+        if a == "--packs" { o.packs = v.clone() }
+        else if a == "--sounds" { o.sounds = v.clone() }
+        else if a == "--shaders" { o.shaders = v.clone() }
+        else if a == "--script" { o.script = v.clone() }
+        else if a == "--data" { o.data = v.clone() }
+        else if a == "--set" { o.sets.push(v.clone()) }
+        else if a == "--scene" { o.scene = v.clone() }
+        else if a == "--mode" { o.window.mode = if v == "borderless" { .Borderless } else if v == "exclusive" { .Exclusive } else { .Windowed } }
+        else if a == "--present" { o.window.present = if v == "mailbox" { .Mailbox } else if v == "immediate" { .Immediate } else { .Vsync } }
+        else if a == "--limit" { o.window.frame_limit = std.num.parse_u32(v)? }
+        else if (a == "--size" || a == "--demo") && i < args.len() {
+            if a == "--size" { o.window.width = std.num.parse_u32(v)?; o.window.height = std.num.parse_u32(args[i])? }
+            else { o.demo = std.num.parse_u64(v)?.to_f64(); o.out = args[i].clone() }
+            i = i + 1
+        } else { fail std.Malformed { at: i } }
+    }
+    o
+}
+
+/// What the motors of a gamepad do, 0..1.
+@derive(Copy) pub struct Shock { pub strong: f32, pub weak: f32, pub seconds: f32 }
+
+/// The running game and what the player sees and feels of it.
+pub struct Flight {
+    pub session: session.Session
+    pub controls: session.Controls = session.Controls {}
+    pub camera: CameraRig = CameraRig {}
+    exhaust: Exhaust = Exhaust {}
+    steps: engine.Steps = engine.Steps {}
+    pub hud: Hud
+    effects: Effects
+    sky: Sky
+    sky_is_new: bool = true
+    /// The meshes of the last sector are to go.
+    new_sector: bool = false
+    /// Of every class, `[class.tag()]`.
+    jets: Vec<Vec<Jet>>
+    /// The player's ship as it was last shown; it stays when the ship is lost.
+    seen: flight.View = flight.View {}
+    /// How much of the screen is covered, and whether by the rush of a jump.
+    cover: f32 = 0.0
+    tunnel: bool = false
+    /// Seconds since the ship went to the dock.
+    docked: f64 = 0.0
+    dock_lamp: Option<(math.DVec3, f32)> = .None
+    /// Since somebody last took it.
+    shock: Option<Shock> = .None
+    /// What a player who is reading a page of the game should know of; `true` if it is no reason to worry.
+    reports: Vec<(str, bool)> = []
+    /// The station the ship has just come into.
+    landed: Option<u64> = .None
+    /// Where a demo looks from.
+    staged: Option<Shot> = .None
+    time: f64 = 0.0
+}
+
+/// `bytes`: of `shapes.bin`.
+pub fn Flight.new(move galaxy: sim.Galaxy, bytes: [u8]) -> Flight fails { shapes.Malformed } {
+    let models = shapes.read(bytes)?
+    let jets: Vec<Vec<Jet>> = []
+    for class in data.SHIP_CLASSES {
+        let (name, scale) = shapes.ship_model(class)
+        let own: Vec<Jet> = []
+        if models.find({ m => m.name == name }) is .Some(m) {
+            for node in m.all("RCS_") {
+                let place = m.place(node)
+                own.push(Jet { at: place.position.scale(scale), way: place.basis.z_axis.neg().normalize_or_zero() })
+            }
+        }
+        jets.push(own)
+    }
+    let s = session.Session.new(galaxy, shapes.Library.open(bytes)?)
+    let sky = sky_of(s.galaxy.sectors[s.sector].look, s.sector == 0)
+    let f = Flight { jets, sky, hud: Hud.new(), effects: Effects.new(), session: move s }
+    f.sit_down()
+    f
+}
+
+pub fn new_galaxy() -> sim.Galaxy { sim.Galaxy.new(sim.NewGame { seed: 5 }) }
+
+/// The camera and the instruments get to know the ship the player sits in.
+pub fn Flight.sit_down(mut f: Flight) {
+    f.camera.reset()
+    f.camera.directed = .None
+    f.camera.glide = 0.0
+    f.exhaust.reset()
+    let w = f.session.world
+    let .Some(i) = w.find(f.session.player.ship) else { return }
+    let shape = w.shapes.ships[w.crafts[i].class.tag()]
+    f.camera.eye = shape.eye
+    f.camera.distance = std.f32.max(1.0, shape.high.sub(shape.low).length() / 14.0)
+    f.seen = w.crafts[i].ship.view(1.0)
+}
+
+/// Keys that do something once.
+pub fn Flight.keys(mut f: Flight, i: engine.Input, a: engine.Actions) {
+    if a.pressed(i, TOGGLE_FLIGHT_ASSIST) { f.session.toggle_flight_assist() }
+    if a.pressed(i, FULL_STOP) { f.session.full_stop() }
+    if a.pressed(i, TRAVEL_DRIVE) { f.session.toggle_travel() }
+    if a.pressed(i, AUTOPILOT) { f.session.toggle_autopilot() }
+    if a.pressed(i, DOCK) { f.session.press_dock() }
+    if a.pressed(i, CYCLE_TARGET) { f.session.cycle_target() }
+    if a.pressed(i, CYCLE_AIM_ASSIST) {
+        f.session.player.assist = match f.session.player.assist { .Off => .Low, .Low => .High, .High => .Off }
+        f.hud.say("AIM ASSIST: ${match f.session.player.assist { .Off => "OFF", .Low => "LOW", .High => "HIGH" }}")
+    }
+    if a.pressed(i, TOGGLE_CAMERA) { f.camera.toggle(); f.hud.say(if f.camera.mode == .Chase { "CHASE VIEW" } else { "COCKPIT VIEW" }) }
+    if a.pressed(i, TOGGLE_PERF) { f.hud.perf.toggle() }
+    if a.pressed(i, ZOOM_IN) { f.camera.zoom_by(1.0 / 1.12) }
+    if a.pressed(i, ZOOM_OUT) { f.camera.zoom_by(1.12) }
+}
+
+/// Steps the simulation by `passed` seconds. `scripted`: the demo's hands instead of the player's. While the player
+/// is `reading`, nobody has the controls, but the autopilot goes on.
+pub fn Flight.step(mut f: Flight, i: engine.Input, mut a: engine.Actions, captured: bool, reading: bool, passed: f64, scripted: Option<session.Hands>) {
+    for _ in 0u32..f.steps.advance(passed) {
+        if reading { f.session.step(.None, engine.STEP); continue }
+        if f.session.world.find(f.session.player.ship) is .Some(k) { if f.session.world.crafts[k].ship.boost_locked { a.release(BOOST) } }
+        let hands = f.controls.hands(held_keys(i, a, captured), engine.STEP)
+        if scripted is .Some(h) { hands = h }
+        f.session.step(.Some(hands), engine.STEP)
+    }
+}
+
+/// Shows and plays what happened since the last picture.
+pub fn Flight.hear(mut f: Flight, mut scene: Scene, mut rocks: Rocks, mut n: Noises, mut s: engine.Sounds) {
+    let own = f.session.player.ship
+    let events = std.mem.replace(mut f.session.world.events, [])
+    for e in events {
+        match e {
+            .Ship(told) => { if told.ship == own { f.hear_ship(told.what) } }
+            .Gun { ship, cannon, what } => {
+                if what is .Fired { barrel, .. } {
+                    f.effects.shot(f.session.world, ship, cannon, barrel)
+                    if ship != own { if f.session.world.find(ship) is .Some(k) { n.other_gun(mut s, f.session.world.crafts[k].ship.position, f.seen.position) } }
+                }
+                if ship == own {
+                    n.own_gun(mut s, cannon, what)
+                    if what is .Fired { power, .. } { f.shock = .Some(if cannon { Shock { strong: 0.8 * power.to_f32(), weak: 0.5, seconds: 0.22 } } else { Shock { strong: 0.0, weak: 0.22, seconds: 0.06 } }) }
+                    if what == .Overheated { f.hud.say("GUNS OVERHEATED") }
+                }
+            }
+            .Impact(i) => { f.effects.impact_of(i); n.impact(mut s, i) }
+            .Hit { target, by, harm, .. } => f.hear_hit(target, by == .Some(own), harm, mut n, mut s)
+            .Drill { point, normal, .. } => f.effects.impact(point, normal, math.Vec3.ZERO, math.Vec3.new(1.0, 0.7, 0.35))
+            .Rock(what) => rocks.tell(mut f.effects, mut n, mut s, what)
+        }
+    }
+    let news = std.mem.replace(mut f.session.news, [])
+    for e in news {
+        match e {
+            .Notice(text) => f.hud.say(text)
+            .NoStation { within } => f.hud.say("NO STATION WITHIN ${f.hud.contacts.units.distance(within.to_f32()).upper()}")
+            .SectorEntered(k) => {
+                f.sky = sky_of(f.session.galaxy.sectors[k].look, k == 0)
+                f.sky_is_new = true
+                f.effects.clear()
+                scene.clear()
+                f.new_sector = true
+                f.hud.arrive(f.session.galaxy.sectors[k])
+            }
+            .Boarded => { f.sit_down(); f.controls.let_go() }
+            .AutopilotOn => f.controls.let_go()
+            .Docked(station) => { f.landed = .Some(station); f.controls.let_go() }
+            .Launched => {}
+            .Hurt { from, share, on_shield } => {
+                f.camera.jolt(std.f32.clamp((share * 6.0).to_f32(), 0.05, 0.5))
+                f.hud.hurt(from, f.seen.position, f.camera.last, on_shield)
+                f.reports.push(("Your ship is under fire.", false))
+            }
+            .Died { killer } => {
+                f.hud.die(killer)
+                // Back a little from where the camera was, to see what is left.
+                let camera = f.camera.last
+                f.camera.directed = .Some(Shot { position: camera.position.add(math.DVec3.from_f32(camera.rotation.mul_vec3(math.Vec3.new(0.0, 4.0, 14.0)))), rotation: camera.rotation })
+                f.camera.glide = 2.5
+            }
+            .Exploded { position, velocity, size } => { f.effects.explosion(position, velocity, size.to_f32()); n.explosion(mut s, position, 13.0) }
+            .Jumped { ship, way, position, velocity, size } => {
+                let (color, life) = if ship == own { (math.Vec3.new(0.45, 0.75, 1.0).scale(3.0), 0.4f32) }
+                    else if way == .Arrived { (math.Vec3.new(0.4, 0.7, 1.0).scale(3.0), 0.5f32) } else { (math.Vec3.new(0.4, 0.7, 1.0).scale(4.0), 0.45f32) }
+                f.effects.flare(position, velocity, color, size.to_f32(), life)
+            }
+        }
+    }
+    for e in f.session.galaxy.events {
+        f.hud.log(e)
+        if e is .Message { text, .. } { f.reports.push((text.clone(), true)) }
+    }
+    f.session.clear_events()
+}
+
+/// What the own ship did, for the pilot to read and feel.
+priv fn Flight.hear_ship(mut f: Flight, what: flight.What) {
+    match what {
+        .FlightAssist(on) => f.hud.say(if on { "FLIGHT ASSIST ON" } else { "FLIGHT ASSIST OFF" })
+        .FullStop(on) => { if on { f.hud.say("FULL STOP") } }
+        .Travel(t) => { if t == .Active { f.hud.say("TRAVEL DRIVE") } }
+        .Crash(speed) => {
+            f.camera.jolt(std.f32.clamp((speed / 60.0).to_f32(), 0.1, 1.0))
+            let hard = std.f32.clamp((speed / 80.0).to_f32(), 0.2, 1.0)
+            f.shock = .Some(Shock { strong: hard, weak: hard, seconds: 0.3 })
+        }
+    }
+}
+
+priv fn Flight.hear_hit(mut f: Flight, target: collide.Of, by_player: bool, harm: combat.Harm, mut n: Noises, mut s: engine.Sounds) {
+    if harm == .None { return }
+    let left: f64 = 0.0
+    match target {
+        .Drone(k) => {
+            let drone = f.session.world.drones[k.to_u64()]
+            left = drone.health.hull_share()
+            if harm == .Killed { f.effects.explosion(drone.position, drone.velocity.scale(0.5), 1.0); n.explosion(mut s, drone.position, 11.0) }
+        }
+        .Ship(id) => { if f.session.world.find(id) is .Some(k) { left = f.session.world.crafts[k].health.hull_share() } }
+        .Station(_) | .Gate(_) | .Rock(_) | .Lump(_) => return
+    }
+    if !by_player { return }
+    f.hud.hit(harm == .Killed)
+    n.hit(mut s, harm == .Killed, left.to_f32())
+    if harm == .Killed { f.hud.say("TARGET DESTROYED") }
+}
+
+/// Whether the player's guns fire, and whether the cannon is fully charged.
+priv fn Flight.guns(f: Flight) -> (bool, bool) {
+    let .Some(i) = f.session.world.find(f.session.player.ship) else { return (false, false) }
+    let craft = f.session.world.crafts[i]
+    let firing = if craft.gun is .Some(gun) { craft.fire && !gun.overheated && !craft.held } else { false }
+    (firing, if craft.cannon is .Some(cannon) { cannon.charge >= 1.0 } else { false })
+}
+
+/// Where the camera looks at a ship of that half length from, that stands at `at` in a port.
+fn dock_view(at: math.Vec3, p: world.Port, size: f32, port: u64, sway: f32) -> math.Vec3 {
+    let (out, up) = (p.out(), p.pose.basis.y_axis)
+    let side = out.cross(up).scale(if port % 2 == 0 { 1.0 } else { -1.0 })
+    let (wide, high) = if p.large { (21.0f32, 10.0f32) } else { (10.0f32, 4.5f32) }
+    at.add(out.scale((size * 2.4 + 8.0) * (1.0 + sway))).add(side.scale(wide * (0.75 - sway))).add(up.scale(high * 0.8))
+}
+
+/// Where the ship stands at the dock, seen from the side of the hangar.
+priv fn Flight.watch_dock(mut f: Flight, mut r: engine.Renderer, dt: f64) {
+    let s = f.session
+    let (station, port, shown) = match s.player.docking {
+        .Docked { station, port } => (station, port, true)
+        .Capture { station, port, time, .. } => (station, port, time > 0.4)
+        .None | .Granted { .. } => (0u64, 0u64, false)
+    }
+    if !shown {
+        f.docked = 0.0
+        if f.camera.glide == 1.4 { f.camera.directed = .None }
+        return
+    }
+    f.docked = f.docked + dt
+    let .Some(i) = s.world.find(s.player.ship) else { return }
+    let .Some(k) = s.world.find_station(station) else { return }
+    let p = s.world.stations[k].ports[port]
+    let size = s.world.crafts[i].half.to_f32()
+    let up = p.pose.basis.y_axis
+    let from = dock_view(f.seen.position, p, size, port, std.f64.sin(f.docked * 0.12).to_f32() * 0.25)
+    let at = f.seen.position.sub(p.out().scale(size * 0.4))
+    f.camera.directed = .Some(Shot { position: place_of(from), rotation: core.look_rotation(at.sub(from), up) })
+    f.camera.glide = 1.4
+    f.dock_lamp = .Some((place_of(from.add(up.scale(2.0))), size * 7.0 + 20.0))
+}
+
+/// Everything in the picture.
+pub fn Flight.draw(mut f: Flight, mut r: engine.Renderer, mut scene: Scene, mut rocks: Rocks, looking: bool, captured: bool, dt: f32) {
+    f.time = f.time + dt.to_f64()
+    let fraction = f.steps.fraction()
+    let own = f.session.world.find(f.session.player.ship)
+    let nozzles: Vec<Nozzle> = []
+    let (boosting, travelling, throttle) = (false, false, 0.0f32)
+    if own is .Some(i) {
+        let craft = f.session.world.crafts[i]
+        f.seen = craft.ship.view(fraction)
+        nozzles = nozzles_of(craft.class, f.session.world.shapes.ships[craft.class.tag()])
+        boosting = craft.ship.is_boosting
+        travelling = craft.ship.travel == .Active
+        throttle = if craft.ship.flight_assist { std.f32.max(craft.ship.throttle.to_f32(), 0.0) } else { 0.0 }
+    }
+    let v = f.seen
+    let output = if own is .Some(_) { v.engine_output.to_f32() } else { 0.0 }
+    let position = place_of(v.position)
+    f.dock_lamp = .None
+    f.watch_dock(mut r, dt.to_f64())
+    let camera = f.camera.update(Followed {
+        id: f.session.player.ship, position, rotation: v.rotation, spin: v.spin, felt_accel: v.felt_accel, speed: v.velocity.length(), engine_output: output, boosting, travelling }, f.session.world.space, dt)
+    let first = if nozzles.is_empty() { math.Vec3.ZERO } else { nozzles[0].at }
+    f.exhaust.update(output, throttle, boosting, position.add(math.DVec3.from_f32(v.rotation.mul_vec3(first))), dt)
+    if f.sky_is_new { r.set_sky(f.sky.env, f.sky.turn); f.sky_is_new = false }
+    r.begin(camera, .Some(f.sky.planet), f.time.to_f32())
+    scene.draw(mut r, f.session, fraction, f.exhaust.model_glow(), dt)
+    rocks.draw(mut r, f.session.world, fraction, dt)
+    if f.dock_lamp is .Some((at, range)) { r.lamp(at, range, math.Vec3.new(1.0, 0.8469, 0.6376).scale(6.0), 0.6) }
+    if own is .Some(i) {
+        let craft = f.session.world.crafts[i]
+        f.effects.draw_guns(mut r, f.session.world, craft, v, dt)
+        if !craft.held {
+            f.exhaust.draw(mut r, position, v.rotation, nozzles)
+            f.effects.draw_jets(mut r, f.jets[craft.class.tag()], craft.ship, v, dt)
+        }
+        f.effects.draw_speed(mut r, craft.ship, v.velocity, dt)
+    }
+    f.effects.draw(mut r, f.session.world, fraction, dt)
+
+    let c = std.mem.replace(mut r.canvas, engine.Canvas {})
+    f.hud.draw(mut c, r, f.session, scene, f.controls, f.camera, Shown { fraction, own: v.clone(), looking, captured }, dt)
+    if f.hud.opacity < 1.0 { c.dim(f.hud.opacity) }
+    f.draw_cover(mut c, r.width().to_f32(), r.height().to_f32(), dt)
+    r.canvas = move c
+}
+
+/// The screen darkens before a jump and a new ship, and clears again afterwards.
+priv fn Flight.draw_cover(mut f: Flight, mut c: engine.Canvas, w: f32, h: f32, dt: f32) {
+    if f.session.cover is .Some(cover) {
+        f.cover = std.f32.clamp((1.0 - cover.left / cover.duration).to_f32(), f.cover, 1.0)
+        f.tunnel = cover.change is .Jump(_)
+    } else if f.cover > 0.0 {
+        f.cover = std.f32.max(f.cover - dt / 0.7, 0.0)
+    }
+    if f.cover > 0.0 { c.cover(w, h, f.cover, if f.tunnel && f.camera.rush > 0.0 { 1.0 } else { 0.0 }, f.time.to_f32()) }
+}
+
+/// Flies until the window is closed or the demo is over.
+priv fn play(o: Options, mut f: Flight, mut r: engine.Renderer, mut window: engine.Window, jobs: std.sync.Channel<engine.Job>, done: std.sync.Channel<engine.Loaded>, line: std.sync.Channel<Vec<engine.SoundCommand>>,
+    parcels: std.sync.Channel<ui.Parcel>, receipts: std.sync.Channel<ui.Receipt>, errands: std.sync.Channel<Errand>, outcomes: std.sync.Channel<Outcome>, start: u64)
+    needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { engine.GpuError, std.sys.IoError, std.Malformed, image.Error } {
+    let sounds = engine.Sounds {}
+    let loader = engine.Loader {}
+    for name in ["marlin", "models", "rocks"] { loader.pack(jobs, "${o.packs}/$name.pack") }
+    let noises = Noises.new(o.sounds, mut loader, jobs, mut sounds)
+    let scene = Scene.new(mut r, f.session.world.shapes)
+    let rocks = Rocks.new(mut r, errands)
+    f.stage(o.scene)
+    if o.perf { f.hud.perf.toggle() }
+    if o.cockpit { f.camera.mode = .Cockpit; f.camera.blend = 0.0 }
+    let folder = if o.data != "" { o.data.clone() } else { std.path.join(std.sys.config_dir() ?? ".", "space-pirate") }
+    let shell = Shell.new(folder, o.sounds, if o.own_window { .Some(o.window) } else { .None }, std.sys.Fs.read("${o.packs}/shapes.bin")?, f.session.world.shapes, mut r, mut loader, jobs, mut sounds)
+    for wish in o.sets { if !shell.menus.settings.lend(wish) { std.sys.Stdio.eprintln("no such setting or value: $wish") } }
+    if o.demo == 0.0 { if o.fly { shell.fly_at_once() } else { shell.open() } }
+    let script = Script {}
+    if o.script != "" { script = Script.read(std.sys.Fs.read_text(o.script)?)?; shell.menus.u.watch = true }
+    let input = engine.Input {}
+    let pacer = engine.Pacer {}
+    let last = engine.now()
+    let work = engine.thread_time()
+    let ready = false
+    let told: u64 = 0
+    let watch = Watch { start }
+    r.laps.is_on = o.watch
+    // A script without a window has its own clock and draws only what it is asked for.
+    let blind = o.script != "" && !o.show
+    // Nobody holds the controls: a menu or a page is open.
+    let aside = true
+    loop {
+        // What went down here is nothing to do with what follows there.
+        if aside != (shell.menus.is_open() || shell.is_reading()) { aside = !aside; input.spend() }
+        input.openers = shell.menus.actions.openers()
+        r.laps.lap("the rest")
+        pacer.wait(if o.demo > 0.0 { 0 } else { shell.frame_limit() })
+        r.laps.lap(PACING)
+        window.poll(mut input)
+        r.laps.lap("window and input")
+        if input.quit { break }
+        let time = engine.now()
+        watch.frame(mut r.laps, shell.state(f), input.focused)
+        // The demo runs on its own clock, so that its pictures are always the same.
+        let passed = if o.demo > 0.0 || blind { 1.0 / 30.0 } else { std.f64.min((time - last).to_f64() / 1.0e9, 0.25) }
+        let worked = engine.thread_time()
+        f.hud.perf.count(r, (time - last).to_f32() / 1.0e9, worked - work, match window.settings.present { .Vsync => "vsync", .Mailbox => "mailbox", .Immediate => "no sync" }, shell.preset())
+        work = worked
+        last = time
+        loader.poll(jobs, done, mut r, mut sounds)
+        while told < loader.problems.len() { std.sys.Stdio.eprintln(loader.problems[told]); told = told + 1 }
+        if !ready && loader.waiting == 0 {
+            ready = true
+            std.sys.Stdio.eprintln("ready to fly after ${(time - start) / 1000000} ms")
+        }
+        // A demo has no menus to do it, but `--set` counts there too.
+        if o.demo > 0.0 { shell.follow_settings(mut f, mut rocks, mut r, mut window, mut sounds) }
+        // A demo does not start before everything is there.
+        if o.demo > 0.0 && !ready { engine.sdl.Sdl.delay(2); continue }
+        // Behind a menu or the loading screen the helpers go on.
+        if shell.flying || o.demo > 0.0 {
+            r.laps.lap("loading")
+            if f.new_sector { f.new_sector = false; rocks.clear(mut r) }
+            rocks.update(mut r, mut f.session.world, errands, outcomes)
+            // Frames of a script that nobody sees still take in what was made.
+            if blind { r.finish_shapes()? }
+        }
+        r.laps.lap("rocks")
+        let acts: Vec<Act> = []
+        if o.demo == 0.0 {
+            if blind { shell.draws = false }
+            acts = script.play(mut input, shell.menus.u, shell.state(f), if shell.menus.is_loading() { 0.0 } else { passed })
+            for act in acts { if act is .Picture(_) { shell.draws = true } }
+            if shell.frame(mut f, mut scene, mut rocks, mut noises, mut r, mut window, mut sounds, input, loader, passed.to_f32())? {
+                r.laps.lap("menu")
+                if o.mute { sounds.set_master(0.0) }
+                sounds.send(line)
+                if shell.quits || perform(acts, r, window, shell, mut f)? { break }
+                continue
+            }
+            if !input.focused || shell.is_reading() { window.capture(false) }
+            else if !window.captured && input.typed(.Mouse(engine.MOUSE_LEFT)) { window.capture(true); f.controls.let_go() }
+        }
+        let captured = window.captured
+        let reading = shell.is_reading()
+        shell.menus.actions.update(input)
+        if captured && !shell.menus.actions.held(input, FREE_LOOK) { f.controls.move_mouse(input.motion, (r.height().to_f32() * f.hud.circle).to_f64()) }
+
+        shell.name_keys(mut f, input)
+        if !reading { f.keys(input, shell.menus.actions) }
+        // The demo waits for the helpers, so that its pictures are always the same.
+        if o.demo > 0.0 && !o.every {
+            r.finish_shapes()?
+            if rocks.waiting > 0 || rocks.is_behind() { engine.sdl.Sdl.delay(1); continue }
+        }
+        f.step(input, mut shell.menus.actions, captured, reading, passed, if o.demo > 0.0 { .Some(f.act(o.scene, f.time)) } else { .None })
+        r.laps.lap("steps")
+        f.hear(mut scene, mut rocks, mut noises, mut sounds)
+        let looking = !reading && shell.menus.actions.held(input, FREE_LOOK)
+        f.camera.look(looking, if captured { input.motion } else { math.Vec2.ZERO },
+            if reading { math.Vec2.ZERO } else { math.Vec2.new(shell.menus.actions.axis(input, YAW_RIGHT, YAW_LEFT), shell.menus.actions.axis(input, PITCH_DOWN, PITCH_UP)) }, passed.to_f32())
+        let over = o.demo > 0.0 && f.time + passed >= o.demo
+        f.draw(mut r, mut scene, mut rocks, looking, captured || o.demo > 0.0, passed.to_f32())
+        if reading { shell.page(mut f, mut r, mut window, input, passed.to_f32()) } else { shell.help_over(mut r, input) }
+        r.laps.lap("drawing")
+        let (firing, full) = f.guns()
+        noises.update(mut sounds, firing, full, passed.to_f32())
+        f.exhaust.sound(mut sounds, noises.hum, !f.session.player.is_dead)
+        sounds.listen(r.view.camera.position, r.view.camera.rotation)
+        sounds.send(line)
+        r.laps.lap("sounds")
+        if o.demo == 0.0 && shell.draws || over || o.every { r.end(o.demo > 0.0)?; watch.card(r.timing.card) }
+        if over { break }
+        if o.demo == 0.0 {
+            shell.fly(mut f, r, mut window, input, parcels, receipts, reading, passed)
+            r.laps.lap("menu keys and saving")
+            if perform(acts, r, window, shell, mut f)? { break }
+        }
+    }
+    watch.report()
+    if o.demo == 0.0 { shell.close(mut f, r, receipts) }
+    if script.complaints > 0 { fail engine.GpuError { what: "the script complained ${script.complaints} times" } }
+}
+
+priv fn run(o: Options, start: u64) needs { engine.sdl.Sdl, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { engine.GpuError, std.sys.IoError, image.Error, shapes.Malformed } {
+    let shown = o.demo == 0.0 && (o.script == "" || o.show)
+    if !engine.sdl.Sdl.init(if shown { engine.sdl.INIT_VIDEO | engine.sdl.INIT_GAMEPAD } else { engine.sdl.INIT_VIDEO }) { fail engine.failure("There is no screen to open a window on") }
+    defer engine.sdl.Sdl.quit()
+    let window = if shown { engine.Window.open(c"Space Pirate", o.window)? } else { engine.Window.none() }
+    if shown { show_icon(window, o.icon) }
+    let gpu = engine.Gpu.open(window.handle, o.validate, if shown { 8.0 } else { 1.0 }) catch { engine.GpuError { what } => { fail engine.GpuError { what: no_card_text(what) } } }
+    if shown { window.apply(o.window, .Some(gpu)) }
+    let f = Flight.new(new_galaxy(), std.sys.Fs.read("${o.packs}/shapes.bin")?)?
+    let font = std.sys.Fs.read("${o.packs}/font.sdf")?
+    let r = engine.Renderer.new(gpu, o.shaders, font, engine.Quality {}, scenery.environment(), scenery.galaxy(), o.window.width, o.window.height)?
+    let into = r.load_into()
+    let jobs: std.sync.Channel<engine.Job> = std.sync.Channel.new(0)
+    let done: std.sync.Channel<engine.Loaded> = std.sync.Channel.new(0)
+    let line: std.sync.Channel<Vec<engine.SoundCommand>> = std.sync.Channel.new(0)
+    let parcels: std.sync.Channel<ui.Parcel> = std.sync.Channel.new(0)
+    let receipts: std.sync.Channel<ui.Receipt> = std.sync.Channel.new(0)
+    let errands: std.sync.Channel<Errand> = std.sync.Channel.new(0)
+    let outcomes: std.sync.Channel<Outcome> = std.sync.Channel.new(0)
+    let trouble = scope {
+        let three = fork { run_errands(errands, outcomes) }
+        let four = fork { run_errands(errands, outcomes) }
+        let mixing = fork { engine.run_sound(line, shown) }
+        let one = fork { engine.run_loader(jobs, done, into) }
+        let two = fork { engine.run_loader(jobs, done, into) }
+        let writing = fork { run_writer(parcels, receipts) }
+        let trouble: Option<str> = .None
+        play(o, mut f, mut r, mut window, jobs, done, line, parcels, receipts, errands, outcomes, start) catch {
+            engine.GpuError { what } => { trouble = .Some(what) }
+            std.sys.IoError { path, .. } => { trouble = .Some("$path cannot be read or written") }
+            std.Malformed { .. } => { trouble = .Some("the script cannot be read") }
+            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { trouble = .Some("a picture cannot be written") }
+        }
+        jobs.close()
+        errands.close()
+        line.close()
+        parcels.close()
+        one.join_ok()
+        two.join_ok()
+        three.join_ok()
+        four.join_ok()
+        mixing.join_ok()
+        writing.join_ok()
+        trouble
+    }
+    jobs.release()
+    done.release()
+    line.release()
+    parcels.release()
+    receipts.release()
+    errands.release()
+    outcomes.release()
+    if trouble is .None && o.out != "" { std.sys.Fs.write(o.out, image.png_encode(r.picture()?)?)? }
+    engine.Renderer.close(move r)
+    engine.Window.close(move window)
+    if trouble is .Some(what) { fail engine.GpuError { what } }
+}
+
+/// Without it the window has the desktop's own picture.
+priv fn show_icon(window: engine.Window, path: str) needs { engine.sdl.Sdl, std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return }
+    let p = image.decode(bytes, image.Caps.default()) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return }
+    window.set_icon(p.w, p.h, p.pixels)
+}
+
+/// The end of a game that could not go on. A player who started it with the mouse sees no terminal.
+priv fn give_up(o: Options, why: str) -> u8 needs { engine.sdl.Sdl, std.sys.Stdio } {
+    std.sys.Stdio.eprintln(why)
+    if o.demo == 0.0 && o.script == "" { let _ = engine.alarm(c"Space Pirate cannot go on", why) }
+    1
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, engine.sdl.Sdl, std.tasks.PoolTasks } {
+        let start = engine.now()
+        let args = std.os.args()
+        let files = Files.beside(engine.own_folder())
+        let sdl = engine.sdl_version()
+        if args.len() > 0 && args[0] == "--version" { std.sys.Stdio.write_out("Space Pirate ${VERSION.to_str() ?? "?"}, SDL ${sdl.0}.${sdl.1}.${sdl.2}\n") catch { std.sys.IoError { .. } => return 1 }; return 0 }
+        if args.len() > 0 && args[0] == "--album" { return album(args.slice(1, args.len()), files) }
+        let o = read_options(args, files) catch { _ => { std.sys.Stdio.eprintln("unknown option; see the top of apps/game/main.blood"); return 2 } }
+        if sdl.0 == 3 && sdl.1 < 4 { return give_up(o, old_sdl_text(sdl)) }
+        let missing = Files { packs: o.packs.clone(), sounds: o.sounds.clone(), shaders: o.shaders.clone(), icon: "" }.missing()
+        if !missing.is_empty() { return give_up(o, missing_text(missing)) }
+        engine.introduce(c"Space Pirate", VERSION, c"space-pirate")
+        run(o, start) catch {
+            engine.GpuError { what } => return give_up(o, what)
+            std.sys.IoError { path, .. } => return give_up(o, "$path cannot be read or written.")
+            shapes.Malformed { .. } | image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return give_up(o, "One of the game's files is damaged. Unpack it again.")
+        }
+        0
+    }
+}

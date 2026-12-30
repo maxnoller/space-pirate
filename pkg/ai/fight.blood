@@ -1,0 +1,193 @@
+namespace ai
+
+@derive(Copy)
+priv struct Fight {
+    mode: Mode = .Chase
+    /// Seconds left of the mode.
+    time: f64 = 0.0
+    /// Seconds until it may jink again.
+    evade_wait: f64 = 0.0
+    /// Above 0 it shoots, below it lets the guns cool.
+    burst: f64 = 0.0
+    /// 0..=1: how well it has got used to the way the target flies.
+    settled: f64 = 0.0
+    enemy_velocity: math.Vec3 = math.Vec3.ZERO
+    /// Where it breaks away to.
+    side: math.Vec3 = math.Vec3.X
+}
+
+@derive(Copy, Eq)
+priv enum Mode {
+    Chase
+    /// Past the target instead of into it.
+    Break
+    /// Out of the line of fire.
+    Evade
+}
+
+/// Guns turn this far off the nose.
+priv const GIMBAL_ANGLE: f64 = 6.0 * std.f64.PI / 180.0
+
+/// Keeps behind the enemy at gun distance.
+priv fn fight(mut p: Pilot, mut w: world.World, i: u64, dt: f64) {
+    let .Some(k) = enemy_of(p, w) else {
+        p.mood = .Working
+        return
+    }
+    let half = w.crafts[i].half
+    let basis = w.crafts[i].ship.basis()
+    let ahead = basis.z_axis.neg()
+    let velocity = w.crafts[i].ship.velocity
+    let other_half = w.crafts[k].half
+    let other_velocity = w.crafts[k].ship.velocity
+    let to = w.crafts[k].ship.position.sub(w.crafts[i].ship.position)
+    let distance = to.length().to_f64()
+    let toward = to.scale(1.0 / distance.max(0.01).to_f32())
+    let closing = velocity.sub(other_velocity).dot(toward).to_f64()
+
+    // Break off before ramming; jink when the enemy has the range.
+    if p.fight.mode != .Break && distance < half + other_half + 60.0 + closing.max(0.0) * 1.1 {
+        p.fight.mode = .Break
+        p.fight.time = w.rng.range(1.6, 2.8)
+        p.fight.side = random_side(mut w.rng, toward)
+    } else if p.fight.mode == .Chase && p.fight.evade_wait <= 0.0 && w.crafts[i].health.since_hit < 0.5 {
+        let under_fire = w.crafts[k].ahead().dot(toward.neg()).to_f64() > 0.9
+        p.fight.evade_wait = std.f64.lerp(7.0, 2.5, p.skill)
+        if under_fire && w.rng.unit() < 0.4 + p.skill * 0.5 {
+            p.fight.mode = .Evade
+            p.fight.time = w.rng.range(0.9, 1.9)
+            p.fight.side = random_side(mut w.rng, basis.z_axis)
+        }
+    }
+    if p.fight.time <= 0.0 { p.fight.mode = .Chase }
+
+    w.crafts[i].command.translation = math.Vec3.ZERO
+    let way = aim(mut p, mut w, i, Prey { to, distance, toward, velocity: other_velocity }, dt)
+    let energy = if w.crafts[i].ship.boost_locked { 0.0 } else { w.crafts[i].ship.boost_energy }
+    if p.fight.mode == .Break {
+        // Out to the side and past the target, then round again.
+        steer(mut w.crafts[i], detour(p.avoid, p.fight.side.add(toward.neg().scale(0.35)).normalize_or_zero()), false, 0.0)
+        w.crafts[i].ship.throttle = 1.0
+        w.crafts[i].command.boost = energy > 25.0
+        return
+    }
+    if p.fight.mode == .Evade {
+        steer(mut w.crafts[i], detour(p.avoid, p.fight.side.add(velocity.normalize_or_zero()).normalize_or_zero()), false, 0.0)
+        w.crafts[i].command.translation = core.vec3(
+            core.sign((p.time * 4.0 + p.phase.to_f64()).sin()), core.sign((p.time * 3.1).cos()), 0.0,
+        )
+        w.crafts[i].ship.throttle = 1.0
+        w.crafts[i].command.boost = energy > 40.0
+        return
+    }
+
+    steer(mut w.crafts[i], detour(p.avoid, way), false, 0.0)
+    // As fast as it can still brake to the target's speed at gun distance.
+    let gap = distance - (280.0 + half * 4.0 + other_half * 3.0)
+    let pace = other_velocity.dot(ahead).to_f64() + (if gap > 0.0 { (2.0 * p.brake * gap).sqrt() } else { gap * 0.3 })
+    let top = w.crafts[i].ship.stats.max_speed_forward
+    w.crafts[i].ship.throttle = (pace / top).clamp(0.18, 1.0)
+    w.crafts[i].command.boost = pace > top * 1.15 && distance > 900.0 && energy > 20.0
+}
+
+/// The enemy as the pilot sees it.
+@derive(Copy)
+priv struct Prey {
+    to: math.Vec3
+    distance: f64
+    /// `to` with length 1.
+    toward: math.Vec3
+    velocity: math.Vec3
+}
+
+/// The place of the enemy in the world.
+priv fn enemy_of(p: Pilot, w: world.World) -> Option<u64> { if p.enemy is .Some(id) { w.find(id) } else { .None } }
+
+/// Points the guns and pulls the trigger. Gives where the nose should go: where a round fired now would meet the
+/// enemy.
+priv fn aim(mut p: Pilot, mut w: world.World, i: u64, prey: Prey, dt: f64) -> math.Vec3 {
+    w.crafts[i].fire = false
+    let .Some(gun) = w.crafts[i].gun else { return prey.toward }
+    let info = data.WEAPONS[gun.weapon.tag()]
+    let basis = w.crafts[i].ship.basis()
+    // The aim wanders, less so the longer the target flies steadily: dodging is worth it, sitting still is not.
+    let dodge = prey.velocity.sub(p.fight.enemy_velocity).length().to_f64() / dt.max(0.001)
+    p.fight.enemy_velocity = prey.velocity
+    p.fight.settled = (p.fight.settled + (if dodge < 45.0 { 0.4 } else { -0.6 }) * dt).clamp(0.0, 1.0)
+    let error = std.f64.lerp(0.013, 0.004, p.skill) * std.f64.lerp(1.0, 0.25, p.fight.settled)
+    let phase = p.phase.to_f64()
+    let lead = combat.lead(prey.to, prey.velocity.sub(w.crafts[i].ship.velocity), info)
+    let best = if lead is .Some(point) { point.normalize_or_zero() } else { prey.toward }
+    let aim = (best.add(basis.x_axis.scale((p.time * 1.7 + phase).sin().to_f32()).scale(error.to_f32()))
+            .add(basis.y_axis.scale((p.time * 2.3 + phase * 2.0).sin().to_f32()).scale(error.to_f32()))).normalize_or_zero()
+    p.fight.burst -= dt
+    if p.fight.burst < -std.f64.lerp(1.1, 0.35, p.skill) { p.fight.burst = std.f64.lerp(0.8, 1.8, p.skill) * w.rng.range(0.7, 1.3) }
+    let in_range = lead is .Some(_) && prey.distance < info.reach() * 0.8
+    // Turrets keep shooting whatever the ship itself is doing.
+    let bears = !w.crafts[i].turrets.is_empty()
+        || core.angle_between(basis.z_axis.neg(), aim).to_f64() < GIMBAL_ANGLE && in_range && p.avoid.time <= 0.0 && p.fight.mode == .Chase
+    w.crafts[i].aim = if bears { .Some(aim) } else { .None }
+    w.crafts[i].fire = bears && in_range && p.fight.burst > 0.0
+    aim
+}
+
+priv fn random_side(mut rng: core.Rng, axis: math.Vec3) -> math.Vec3 {
+    let side = axis.cross(if axis.y.abs() < 0.9 { math.Vec3.Y } else { math.Vec3.X }).normalize_or_zero()
+    math.Quat.from_axis_angle(axis.normalize_or_zero(), (rng.unit() * std.f64.PI * 2.0).to_f32()).mul_vec3(side)
+}
+
+/// Beyond this distance from the middle of a sector there is nothing any more, metres.
+priv const EDGE: f64 = 40_000.0
+
+/// Turns a way that leads out of the sector back along its edge.
+priv fn stay_inside(position: math.Vec3, way: math.Vec3) -> math.Vec3 {
+    let far = position.length().to_f64()
+    if far < EDGE { return way }
+    let out = position.scale(1.0 / far.to_f32())
+    let outward = way.dot(out)
+    if outward < -0.3 { return way }
+    let along = way.sub(out.scale(outward))
+    let side = if along.length().to_f64() > 0.05 { along.normalize_or_zero() } else { out.cross(if out.y.abs() < 0.9 { math.Vec3.Y } else { math.Vec3.X }).normalize_or_zero() }
+    side.sub(out.scale(0.5)).normalize_or_zero()
+}
+
+/// Runs for the nearest station, or just away.
+priv fn flee(mut p: Pilot, mut w: world.World, i: u64) {
+    let .Some(k) = enemy_of(p, w) else {
+        p.mood = .Working
+        return
+    }
+    let position = w.crafts[i].ship.position
+    let basis = w.crafts[i].ship.basis()
+    let ahead = basis.z_axis.neg()
+    let away = position.sub(w.crafts[k].ship.position).normalize_or_zero()
+    let way = away
+    // Nobody gives pirates shelter.
+    if w.crafts[i].faction != .RedWake {
+        if w.nearest_station(position) is .Some(s) {
+            let to = w.stations[s].position.sub(position)
+            if to.length().to_f64() > w.stations[s].radius + 900.0 && to.normalize_or_zero().dot(away).to_f64() > -0.3 {
+                way = away.scale(0.55).add(to.normalize_or_zero()).normalize_or_zero()
+            }
+        }
+    }
+    way = stay_inside(position, way)
+    // Weave a little, slowly: these ships are heavy.
+    let wave = p.time * 0.7 + p.phase.to_f64()
+    let sway = basis.x_axis.scale(wave.sin().to_f32()).add(basis.y_axis.scale((wave * 0.8).cos().to_f32()))
+    way = detour(p.avoid, way.add(sway.scale(0.16)).normalize_or_zero())
+    let distance = position.distance(w.crafts[k].ship.position).to_f64()
+    let travel = w.crafts[i].ship.travel
+    if travel == .Off && w.crafts[i].health.since_hit > 2.5 && distance > 700.0 && ahead.dot(way).to_f64() > 0.9
+        && w.obstacle(i, ahead, 5000.0, .None, math.Vec3.ZERO) is .None {
+        w.engage_travel(i)
+    } else if travel == .Active && distance > 12_000.0 {
+        w.stop_travel(i, flight.Brake {})
+        p.grudge = 0.0
+    }
+    steer(mut w.crafts[i], way, !p.armed, 0.0)
+    w.crafts[i].ship.throttle = 1.0
+    w.crafts[i].command.translation = math.Vec3.ZERO
+    w.crafts[i].command.boost = !w.crafts[i].ship.boost_locked && distance < 3000.0
+    if distance > 6000.0 { p.grudge = p.grudge.min(2.0) }
+}

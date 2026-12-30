@@ -1,0 +1,127 @@
+namespace sim
+
+/// The ways between all sectors: the fewest jumps, avoiding lawless sectors unless that costs two jumps more.
+@derive(Eq)
+priv struct Routes {
+    sectors: u64 = 0
+    /// From one sector (row) to another (column).
+    ways: Vec<Way> = []
+    /// For each sector all that can be reached, itself first.
+    reach: Vec<Vec<u64>> = []
+}
+
+@derive(Copy, Eq)
+priv struct Way {
+    /// The next sector, and the number of jumps.
+    next: u64
+    jumps: i64
+    /// Metres between arriving behind the first gate and reaching the last one.
+    inside: f64
+}
+
+/// The jumps to a sector that cannot be reached: more than any limit.
+priv const UNREACHABLE: i64 = 99
+/// Jumps into a lawless sector count this much extra.
+priv const LAWLESS_DETOUR: f64 = 1.5
+
+priv fn routes_of(sectors: Vec<Sector>) -> Routes {
+    let n = sectors.len()
+    let routes = Routes { sectors: n, ways: Vec.filled(n * n, Way { next: 0, jumps: UNREACHABLE, inside: 0.0 }) }
+    for source in 0..n {
+        let (came, order) = search(sectors, source)
+        routes.ways[source * n + source] = Way { next: source, jumps: 0, inside: 0.0 }
+        for target in order {
+            if target == source { continue }
+            let inside = 0.0f64
+            let jumps: i64 = 1
+            let at = target
+            while came[at] != source {
+                let before = came[at]
+                let enter = gate_between(sectors, before, came[before])
+                inside += enter.distance(gate_between(sectors, before, at)).to_f64()
+                at = before
+                jumps += 1
+            }
+            routes.ways[source * n + target] = Way { next: at, jumps, inside }
+        }
+        routes.reach.push(order)
+    }
+    routes
+}
+
+/// Dijkstra; with so few sectors a plain scan for the cheapest open one will do. Returns the sector before
+/// each one on the way from `source`, and those that were reached in the order they were seen first.
+priv fn search(sectors: Vec<Sector>, source: u64) -> (Vec<u64>, Vec<u64>) {
+    let cost = Vec.filled(sectors.len(), std.f64.INFINITY)
+    let came = Vec.filled(sectors.len(), source)
+    let order: Vec<u64> = [source]
+    let open: Vec<u64> = [source]
+    cost[source] = 0.0
+    while !open.is_empty() {
+        let pick: u64 = 0
+        for i in 1..open.len() { if cost[open[i]] < cost[open[pick]] { pick = i } }
+        let current = open[pick]
+        let _ = open.try_remove(pick)
+        for gate in sectors[current].gates {
+            // From the gate it came in by to this one.
+            let enter = if current == source { gate.position } else { gate_between(sectors, current, came[current]) }
+            let step = 1.0 + enter.distance(gate.position).to_f64() * 1.0e-6
+            if sectors[gate.to].security < 0.15 { step += LAWLESS_DETOUR }
+            if cost[current] + step < cost[gate.to] - 1.0e-9 {
+                cost[gate.to] = cost[current] + step
+                came[gate.to] = current
+                if !order.contains(gate.to) { order.push(gate.to) }
+                if !open.contains(gate.to) { open.push(gate.to) }
+            }
+        }
+    }
+    (came, order)
+}
+
+/// The place in sector `from` where the gate to its neighbour `to` stands.
+priv fn gate_between(sectors: Vec<Sector>, from: u64, to: u64) -> math.Vec3 { sectors[from].gate_to(to) ?? math.Vec3.ZERO }
+
+priv fn way_to(g: Galaxy, from: u64, to: u64) -> Way { g.tables.routes.ways[from * g.tables.routes.sectors + to] }
+priv fn hops(g: Galaxy, from: u64, to: u64) -> i64 { way_to(g, from, to).jumps }
+
+/// The sectors from `from` to `to` including both, or nothing if there is no way. Ships fly this very route.
+pub fn Galaxy.find_route(g: Galaxy, from: u64, to: u64) -> Vec<u64> {
+    if hops(g, from, to) == UNREACHABLE { return [] }
+    let route: Vec<u64> = [from]
+    let at = from
+    while at != to {
+        at = way_to(g, at, to).next
+        route.push(at)
+    }
+    route
+}
+
+/// Jumps between two sectors on that route.
+pub fn Galaxy.jumps(g: Galaxy, from: u64, to: u64) -> Option<i64> {
+    let jumps = hops(g, from, to)
+    if jumps == UNREACHABLE { .None } else { .Some(jumps) }
+}
+
+/// A place in the galaxy.
+@derive(Copy, Eq)
+pub struct Place { pub sector: u64, pub position: math.Vec3 }
+
+/// Seconds a ship class needs from one place to another, without docking.
+pub fn Galaxy.travel_time(g: Galaxy, class: data.ShipClass, from: Place, to: Place) -> f64 {
+    flight_time(g, data.CLASSES[class.tag()].travel_speed, from, to)
+}
+
+/// Charging the travel drive and braking, for each part of a flight.
+priv const LEG_TIME: f64 = 6.0
+priv const JUMP_TIME: f64 = 3.0
+
+/// Infinite if there is no way.
+priv fn flight_time(g: Galaxy, speed: f64, from: Place, to: Place) -> f64 {
+    if from.sector == to.sector { return from.position.distance(to.position).to_f64() / speed + LEG_TIME }
+    let way = way_to(g, from.sector, to.sector)
+    if way.jumps == UNREACHABLE { return std.f64.INFINITY }
+    let last = way_to(g, to.sector, from.sector).next
+    let length = from.position.distance(gate_between(g.sectors, from.sector, way.next)).to_f64() + way.inside +
+        gate_between(g.sectors, to.sector, last).distance(to.position).to_f64()
+    length / speed + way.jumps.to_f64() * (LEG_TIME + JUMP_TIME) + LEG_TIME
+}

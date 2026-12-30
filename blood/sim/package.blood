@@ -1,7 +1,0 @@
-/// The galaxy as plain data: sectors, stations, ships, factions, trade, war and missions. No pictures, no
-/// clock, no files. Compared with the GDScript simulation over hours of simulated time (`parity`).
-Package {
-    name: "sim"
-    deps: [Dep { name: "core" }, Dep { name: "data" }, Dep { name: "math", source: .Blood }]
-    test_deps: [Dep { name: "parity", caps: [.Env, .Fs, .Stdio] }]
-}

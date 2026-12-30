@@ -1,0 +1,123 @@
+namespace collide
+
+/// How two hulls that overlap can be parted.
+@derive(Copy)
+pub struct Contact {
+    /// The shortest way out for the first one, length 1.
+    pub normal: math.Vec3
+    /// How far.
+    pub depth: f32
+    /// Where they touch.
+    pub point: math.Vec3
+}
+
+/// Corners closer than this to the outermost one touch as well.
+priv const FLAT: f32 = 0.02
+
+/// Two convex solids are apart exactly if they are along the normal of a side of one of them, or along a
+/// direction at right angles to an edge of each. `frame` is where `a` is in the frame of `b`, in which the
+/// answer is given. `corners` is room to work in.
+pub fn contact(a: Hull, frame: core.Pose, b: Hull, mut corners: Vec<math.Vec3>) -> Option<Contact> {
+    let reach = a.radius + b.radius
+    if frame.point(a.center).sub(b.center).length_sq() >= reach * reach { return .None }
+    let between = frame.point(a.centroid).sub(b.centroid)
+    corners.clear()
+    for p in a.points { corners.push(frame.point(p)) }
+    let normal = math.Vec3.ZERO
+    let depth = std.f32.INFINITY
+    for plane in b.planes {
+        let out = plane.distance - lowest(corners, plane.normal)
+        if out <= 0.0 { return .None }
+        if out < depth {
+            depth = out
+            normal = plane.normal
+        }
+    }
+    for plane in a.planes {
+        // Seen from `b`, the way out is against this side.
+        let way = frame.direction(plane.normal).neg()
+        let out = plane.distance - way.dot(frame.position) + highest(b.points, way)
+        if out <= 0.0 { return .None }
+        if out < depth {
+            depth = out
+            normal = way
+        }
+    }
+    for edge in a.edges {
+        let along = frame.direction(edge)
+        for other in b.edges {
+            let cross = along.cross(other)
+            let square = cross.length_sq()
+            if square < 1.0e-4 { continue }
+            let way = cross.scale(1.0 / square.sqrt())
+            if way.dot(between) < 0.0 { way = way.neg() }
+            let out = highest(b.points, way) - lowest(corners, way)
+            if out <= 0.0 { return .None }
+            // Sides give steadier contacts than edges.
+            if out < depth * 0.95 - 0.001 {
+                depth = out
+                normal = way
+            }
+        }
+    }
+    .Some(Contact { normal, depth, point: touching(a, frame, corners, b, normal) })
+}
+
+priv fn lowest(points: [math.Vec3], way: math.Vec3) -> f32 {
+    let out = std.f32.INFINITY
+    for p in points { out = out.min(way.dot(p)) }
+    out
+}
+
+priv fn highest(points: [math.Vec3], way: math.Vec3) -> f32 {
+    let out = -std.f32.INFINITY
+    for p in points { out = out.max(way.dot(p)) }
+    out
+}
+
+/// The middle of what the two sides that touch have in common.
+priv fn touching(a: Hull, frame: core.Pose, corners: [math.Vec3], b: Hull, normal: math.Vec3) -> math.Vec3 {
+    let bottom = lowest(corners, normal) + FLAT
+    let top = highest(b.points, normal) - FLAT
+    let of_a = [p for p in corners if normal.dot(p) <= bottom]
+    let of_b = [p for p in b.points if normal.dot(p) >= top]
+    let shared = [p for p in of_a if b.above(p) <= FLAT]
+    for p in of_b {
+        if a.above(frame.local_point(p)) <= FLAT { shared.push(p) }
+    }
+    if shared.is_empty() {
+        // No corner of one is on the other, so edges cross.
+        for i in 0..of_a.len() {
+            for j in i + 1..of_a.len() {
+                if within(b, of_a[i], of_a[j]) is .Some(p) { shared.push(p) }
+            }
+        }
+        for i in 0..of_b.len() {
+            for j in i + 1..of_b.len() {
+                if within(a, frame.local_point(of_b[i]), frame.local_point(of_b[j])) is .Some(p) { shared.push(frame.point(p)) }
+            }
+        }
+    }
+    if shared.is_empty() { middle(of_a) } else { middle(shared) }
+}
+
+/// The middle of the part of a line that is inside a hull, give or take `FLAT`.
+priv fn within(h: Hull, from: math.Vec3, to: math.Vec3) -> Option<math.Vec3> {
+    let way = to.sub(from)
+    let enter: f32 = 0.0
+    let leave: f32 = 1.0
+    for plane in h.planes {
+        let below = plane.distance + FLAT - plane.normal.dot(from)
+        let along = plane.normal.dot(way)
+        if along < 0.0 { enter = enter.max(below / along) }
+        if along > 0.0 { leave = leave.min(below / along) }
+        if along == 0.0 && below < 0.0 || enter > leave { return .None }
+    }
+    .Some(from.add(way.scale((enter + leave) * 0.5)))
+}
+
+priv fn middle(points: [math.Vec3]) -> math.Vec3 {
+    let sum = math.Vec3.ZERO
+    for p in points { sum = sum.add(p) }
+    sum.scale(1.0 / points.len().to_f32())
+}

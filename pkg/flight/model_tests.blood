@@ -1,0 +1,27 @@
+namespace flight
+
+test "the flight computer pushes as hard as it can, then eases off" {
+    let (strong, weak) = (core.vec3(10.0, 10.0, 10.0), core.vec3(5.0, 5.0, 20.0))
+    let far = assist_linear_accel(math.Vec3.ZERO, core.vec3(100.0, -100.0, -100.0), 0.5, strong, weak, 0.01)
+    assert far == core.vec3(10.0, -5.0, -20.0)
+    let near = assist_linear_accel(math.Vec3.ZERO, core.vec3(1.0, 0.0, 0.0), 0.5, strong, weak, 0.01)
+    assert core.is_near(near, core.vec3(2.0, 0.0, 0.0))
+    // Never past the goal within a step.
+    assert core.is_near(assist_linear_accel(math.Vec3.ZERO, core.vec3(0.1, 0.0, 0.0), 0.0, strong, weak, 0.1), core.vec3(1.0, 0.0, 0.0))
+}
+
+test "without flight assist the stick is the thrust" {
+    let (positive, negative) = (core.vec3(1.0, 2.0, 3.0), core.vec3(4.0, 5.0, 6.0))
+    assert raw_thrust_accel(core.vec3(1.0, 1.0, 1.0), positive, negative) == positive
+    assert raw_thrust_accel(core.vec3(-0.5, -0.5, -0.5), positive, negative) == core.vec3(-2.0, -2.5, -3.0)
+}
+
+test "throttle and speed are two words for one thing" {
+    for class in data.SHIP_CLASSES {
+        let stats = class.stats()
+        assert throttle_to_speed(stats, 1.0) == stats.max_speed_forward && throttle_to_speed(stats, -1.0) == -stats.max_speed_reverse
+        for throttle in [-1.0f64, -0.3, 0.0, 0.6, 1.0] { assert (speed_to_throttle(stats, throttle_to_speed(stats, throttle)) - throttle).abs() < 1.0e-9 }
+        assert speed_to_throttle(stats, 9000.0) == 1.0
+        assert target_local_velocity(stats, core.vec3(1.0, 0.0, 0.0), 50.0) == core.vec3(stats.max_speed_lateral, 0.0, -50.0)
+    }
+}

@@ -1,0 +1,117 @@
+namespace flight
+
+priv const DT: f64 = 1.0 / 60.0
+
+priv fn fly(mut ship: Ship, command: Command, seconds: f64) {
+    let events: Vec<Event> = []
+    for _ in 0..(seconds / DT).round().to_i64() { ship.step(command, DT, mut events) }
+}
+
+test "every class reaches its speeds, and stops" {
+    for class in data.SHIP_CLASSES {
+        let ship = Ship.new(1, class)
+        let events: Vec<Event> = []
+        ship.set_throttle(1.0)
+        fly(mut ship, Command {}, 40.0)
+        assert (ship.forward_speed() - ship.stats.max_speed_forward).abs() < 0.5
+        assert ship.position.z < -100.0 && ship.position.x.abs() < 0.01
+        fly(mut ship, Command { translation: core.vec3(1.0, 0.0, 0.0) }, 40.0)
+        assert (ship.local_velocity().x.to_f64() - ship.stats.max_speed_lateral).abs() < 0.5
+        ship.request_full_stop(mut events)
+        fly(mut ship, Command {}, 60.0)
+        assert ship.speed() < 0.1 && !ship.full_stop
+        ship.set_throttle(-1.0)
+        fly(mut ship, Command {}, 40.0)
+        assert (ship.forward_speed() + ship.stats.max_speed_reverse).abs() < 0.5
+    }
+}
+
+test "every class turns as fast as its stats say, and stops turning" {
+    for class in data.SHIP_CLASSES {
+        let ship = Ship.new(1, class)
+        fly(mut ship, Command { rotation: core.vec3(0.0, 1.0, 0.0) }, 10.0)
+        // To the right: around the axis that points down.
+        assert (ship.spin.y + ship.stats.max_rotation_rate().y).abs() < 0.01
+        fly(mut ship, Command {}, 10.0)
+        assert ship.spin.length() < 0.001
+        assert (ship.rotation.length() - 1.0).abs() < 1.0e-5
+    }
+}
+
+test "without flight assist a ship drifts on, and turns without changing its way" {
+    let ship = Ship.new(1, .Marlin)
+    let events: Vec<Event> = []
+    ship.set_throttle(1.0)
+    fly(mut ship, Command {}, 20.0)
+    ship.set_flight_assist(false, mut events)
+    let before = ship.velocity
+    fly(mut ship, Command { rotation: core.vec3(0.0, 1.0, 0.0) }, 3.0)
+    fly(mut ship, Command {}, 3.0)
+    assert ship.velocity.distance(before) < 0.01
+    assert ship.spin.length() > 0.1
+    fly(mut ship, Command { translation: core.vec3(1.0, 0.0, 0.0) }, 600.0)
+    assert ship.speed() < ship.stats.max_speed_absolute + 1.0
+}
+
+test "boost is faster, runs dry, and comes back" {
+    let ship = Ship.new(1, .Marlin)
+    ship.piloted = true
+    ship.set_throttle(1.0)
+    fly(mut ship, Command {}, 20.0)
+    fly(mut ship, Command { boost: true }, 3.0)
+    assert ship.is_boosting && ship.speed() > ship.stats.max_speed_forward * 1.3
+    fly(mut ship, Command { boost: true }, 1.2)
+    assert ship.boost_locked && !ship.is_boosting
+    fly(mut ship, Command {}, 15.0)
+    assert !ship.boost_locked && ship.boost_energy == ship.stats.boost_energy_max
+    assert (ship.speed() - ship.stats.max_speed_forward).abs() < 0.5
+}
+
+test "a pilot's throttle stops at zero before it goes backwards" {
+    let ship = Ship.new(1, .Marlin)
+    ship.piloted = true
+    fly(mut ship, Command { translation: core.vec3(0.0, 0.0, 1.0) }, 1.0)
+    assert ship.throttle > 0.7
+    fly(mut ship, Command { translation: core.vec3(0.0, 0.0, -1.0) }, 5.0)
+    assert ship.throttle == 0.0
+    fly(mut ship, Command {}, 0.1)
+    fly(mut ship, Command { translation: core.vec3(0.0, 0.0, -1.0) }, 1.0)
+    assert ship.throttle < -0.7
+}
+
+test "a ship turns around its center of mass" {
+    let ship = Ship.new(1, .Mule)
+    ship.center_of_mass = core.vec3(0.0, 1.0, 8.0)
+    fly(mut ship, Command { rotation: core.vec3(1.0, 0.0, 0.0) }, 6.0)
+    assert ship.position.length() > 0.5
+    assert ship.position.add(ship.basis().mul_vec3(ship.center_of_mass)).distance(ship.center_of_mass) < 0.05
+}
+
+test "careless hands never break a ship, and the same hands fly the same way" {
+    for class in data.SHIP_CLASSES {
+        let ends: Vec<math.Vec3> = []
+        for _ in 0..2 {
+            let rng = core.Rng.new(class.tag().to_i64())
+            let ship = Ship.new(3, class)
+            ship.piloted = true
+            let events: Vec<Event> = []
+            for _ in 0..120 {
+                let command = Command { translation: some_stick(mut rng), rotation: some_stick(mut rng), boost: rng.unit() < 0.4 }
+                match rng.below(12) {
+                    0 => ship.set_flight_assist(!ship.flight_assist, mut events)
+                    1 => ship.engage_travel(mut events)
+                    2 => ship.stop_travel(Brake { hard: true }, mut events)
+                    3 => ship.request_full_stop(mut events)
+                    _ => {}
+                }
+                fly(mut ship, command, 0.5)
+                assert ship.position.is_finite() && ship.velocity.is_finite() && ship.spin.is_finite()
+                assert ship.speed() <= ship.stats.travel_speed + 1.0
+                assert (ship.rotation.length() - 1.0).abs() < 1.0e-4
+                assert ship.throttle.abs() <= 1.0 && ship.boost_energy >= 0.0 && ship.boost_energy <= ship.stats.boost_energy_max
+            }
+            ends.push(ship.position)
+        }
+        assert ends[0] == ends[1]
+    }
+}

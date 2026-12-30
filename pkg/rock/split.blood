@@ -1,0 +1,237 @@
+/// Breaking a rock into pieces, and the lumps that fly off.
+namespace rock
+
+/// Along which lines a rock breaks. Every piece is what is closest to one of `sites`; the borders between them are
+/// bent by waves. The shader that shows the cracks bends them in the same way.
+pub struct Cracks {
+    pub sites: Vec<math.Vec3> = []
+    pub phase: f64
+}
+
+/// How far the waves bend the borders.
+pub const BEND: f64 = 0.045
+
+/// Where a place is among the straight borders.
+pub fn Cracks.bend(c: Cracks, p: math.Vec3) -> math.Vec3 {
+    let x = p.x.to_f64()
+    let y = p.y.to_f64()
+    let z = p.z.to_f64()
+    let t = c.phase
+    p.add(core.vec3(
+        (y * 3.1 + t).sin() + 0.5 * (z * 7.3 + t * 1.7).sin(),
+        (z * 3.7 + t * 2.3).sin() + 0.5 * (x * 6.7 + t).sin(),
+        (x * 3.3 + t * 0.7).sin() + 0.5 * (y * 7.9 + t * 3.1).sin(),
+    ).scale(BEND.to_f32()))
+}
+
+/// The border to another piece. Outside is where `normal · p > distance`.
+@derive(Copy)
+priv struct Border {
+    normal: math.Vec3
+    distance: f64
+    /// -1 for the neighbour that sees the border from the other side.
+    side: f64
+}
+
+/// Pieces with less rock than this are dust, in cells.
+priv const LEAST: f64 = 30.0
+/// What is further away than this from a border does not see it, in cells.
+priv const NEAR_BORDER: f64 = 4.0
+
+/// The piece around site `index`, or nothing if hardly anything is left there. `finer` divides the cells, so that
+/// a small piece can be dug into again.
+pub fn Volume.piece(v: Volume, cracks: Cracks, index: u64, finer: i64) -> Option<Volume> {
+    let sites = cracks.sites
+    let borders: Vec<Border> = []
+    for k in 0..sites.len() {
+        if k == index { continue }
+        let normal = sites[k].sub(sites[index]).normalize_or_zero()
+        let distance = normal.dot(sites[k].add(sites[index]).scale(0.5)).to_f64()
+        borders.push(Border { normal, distance, side: if k > index { 1.0 } else { -1.0 } })
+    }
+    let (low, high) = v.around(cracks, borders)
+    if high.x < low.x { return .None }
+    let low = low.sub(Spot.all(3))
+    let high = high.add(Spot.all(3))
+    let wide = high.sub(low)
+    let out = Volume {
+        size: Spot { x: wide.x * finer + 1, y: wide.y * finer + 1, z: wide.z * finer + 1 }
+        origin: v.origin.add(low.to_vec3().scale(v.cell.to_f32()))
+        cell: v.cell / finer.to_f64()
+    }
+    v.cut_out(cracks, borders, low, finer, mut out)
+    let _ = out.keep_largest()
+    out.measure()
+    if out.solid > LEAST { .Some(out) } else { .None }
+}
+
+/// The points between which the piece is, looked at coarsely.
+priv fn Volume.around(v: Volume, cracks: Cracks, borders: [Border]) -> (Spot, Spot) {
+    let low = v.size
+    let high = Spot.all(-1)
+    let slack = 2.0 * v.cell
+    for z in 0..(v.size.z + 1) / 2 {
+        for y in 0..(v.size.y + 1) / 2 {
+            for x in 0..(v.size.x + 1) / 2 {
+                let at = Spot { x: x * 2, y: y * 2, z: z * 2 }
+                if v.field[v.at(at.x, at.y, at.z)] >= 1.5 { continue }
+                let p = cracks.bend(v.place(at.x, at.y, at.z))
+                if borders.any({ b => b.normal.dot(p).to_f64() - b.distance > slack }) { continue }
+                low = low.min(at)
+                high = high.max(at)
+            }
+        }
+    }
+    (low, high)
+}
+
+priv fn Volume.cut_out(v: Volume, cracks: Cracks, borders: [Border], low: Spot, finer: i64, mut out: Volume) {
+    let times = finer.to_f64()
+    let step = 1.0 / times
+    let per_cell = 1.0 / out.cell
+    // Broken stone is rough. Both sides of a border get the same bumps, so that they still fit together.
+    let rough = Hills { seed: (cracks.phase * 1000.0).to_i64(), frequency: 0.16, layers: 3 }
+    let skin = v.old_field()
+    let (row, layer) = v.steps()
+    let points = out.size.count()
+    out.field = Vec.with_capacity(points)
+    out.skin = Vec.with_capacity(points)
+    out.shade = Vec.with_capacity(points)
+    for z in 0..out.size.z {
+        let gz = low.z.to_f64() + z.to_f64() * step
+        let iz = gz.floor().to_i64()
+        for y in 0..out.size.y {
+            let gy = low.y.to_f64() + y.to_f64() * step
+            let iy = gy.floor().to_i64()
+            for x in 0..out.size.x {
+                let gx = low.x.to_f64() + x.to_f64() * step
+                let ix = gx.floor().to_i64()
+                if ix < 0 || iy < 0 || iz < 0 || ix >= v.size.x - 1 || iy >= v.size.y - 1 || iz >= v.size.z - 1 {
+                    out.field.push(4.0)
+                    out.skin.push(4.0)
+                    out.shade.push(0)
+                    continue
+                }
+                let i = v.at(ix, iy, iz)
+                let distance = v.field[i].to_f64()
+                let depth = skin[i].to_f64()
+                out.shade.push(v.shade[i])
+                if distance > NEAR_BORDER {
+                    out.field.push((distance * times).to_f32())
+                    out.skin.push((depth * times).to_f32())
+                    continue
+                }
+                if finer > 1 && distance > -NEAR_BORDER {
+                    let u = gx - ix.to_f64()
+                    let w = gy - iy.to_f64()
+                    let t = gz - iz.to_f64()
+                    distance = std.f64.lerp(square(v.field, i, row, u, w), square(v.field, i + layer, row, u, w), t)
+                    depth = std.f64.lerp(square(skin, i, row, u, w), square(skin, i + layer, row, u, w), t)
+                }
+                let p = v.origin.add(core.vec3(gx, gy, gz).scale(v.cell.to_f32()))
+                let (outside, side) = nearest_border(borders, cracks.bend(p))
+                let cut = outside * per_cell
+                if cut > -NEAR_BORDER && cut < NEAR_BORDER {
+                    cut += rough.at(gx.to_f32(), gy.to_f32(), gz.to_f32()).to_f64() * 1.6 * times * side + 0.12 * times
+                }
+                out.field.push((distance * times).max(cut).to_f32())
+                out.skin.push((depth * times).to_f32())
+            }
+        }
+    }
+}
+
+/// Between four points with the same z.
+priv fn square(values: [f32], i: u64, row: u64, u: f64, w: f64) -> f64 {
+    std.f64.lerp(between(values, i, u), between(values, i + row, u), w)
+}
+
+/// How far a place is beyond the border it is furthest beyond, and that border's side.
+priv fn nearest_border(borders: [Border], p: math.Vec3) -> (f64, f64) {
+    let most: f64 = -1000.0
+    let side: f64 = 1.0
+    for b in borders {
+        let outside = b.normal.dot(p).to_f64() - b.distance
+        if outside > most {
+            most = outside
+            side = b.side
+        }
+    }
+    (most, side)
+}
+
+/// Removes every group of rock except the biggest, and says how much that was, in cells.
+fn Volume.keep_largest(mut v: Volume) -> f64 {
+    let group: Vec<u32> = Vec.filled(v.field.len(), 0)
+    let (row, layer) = v.steps()
+    let stack: Vec<u64> = []
+    let groups: u32 = 0
+    let best: u32 = 0
+    let most: u64 = 0
+    for i in 0..v.field.len() {
+        if v.field[i] >= 0.0 || group[i] != 0 { continue }
+        groups += 1
+        group[i] = groups
+        stack.push(i)
+        let size: u64 = 0
+        while stack.try_pop() is .Some(at) {
+            size += 1
+            // The outermost points are never rock, so there always is a next one.
+            for next in [at + 1, at - 1, at + row, at - row, at + layer, at - layer] {
+                if v.field[next] < 0.0 && group[next] == 0 {
+                    group[next] = groups
+                    stack.push(next)
+                }
+            }
+        }
+        if size > most {
+            most = size
+            best = groups
+        }
+    }
+    let removed: f64 = 0.0
+    if groups < 2 { return removed }
+    for i in 0..v.field.len() {
+        if group[i] != 0 && group[i] != best {
+            removed += share(v.field[i].to_f64())
+            v.field[i] = GONE
+        }
+    }
+    v.solid -= removed
+    removed
+}
+
+/// A loose lump, partly weathered: a few flat breaks around a small core.
+pub fn Volume.lump(seed: i64, cells: i64) -> Volume {
+    let rng = core.Rng.new(seed)
+    let noise = Hills { seed, frequency: 1.1, layers: 3 }
+    let sides: Vec<Border> = []
+    for i in 0..9 {
+        let y = 1.0 - 2.0 * (i.to_f64() + 0.5) / 9.0
+        let a = i.to_f64() * 2.39996323 + rng.range(-0.5, 0.5)
+        let r = (1.0 - y * y).sqrt()
+        let way = core.vec3(a.cos() * r, y, a.sin() * r)
+        let off = core.vec3(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), rng.range(-1.0, 1.0))
+        let normal = way.add(off.scale(0.3)).normalize_or_zero()
+        sides.push(Border { normal, distance: rng.range(0.6, 1.05), side: 1.0 })
+    }
+    let size = Spot.all(cells + 1)
+    let cell = 3.2 / (cells - 4).to_f64()
+    let v = Volume { size, cell, origin: size.sub(Spot.all(1)).to_vec3().scale(-0.5).scale(cell.to_f32()) }
+    for z in 0..size.z {
+        for y in 0..size.y {
+            for x in 0..size.x {
+                let p = v.place(x, y, z)
+                let (outside, _) = nearest_border(sides, p)
+                let distance = outside.max(p.length().to_f64() - 1.5) + noise.at(p.x, p.y, p.z).to_f64() * 0.2
+                v.field.push((distance / cell).to_f32())
+                // One side is old skin, the rest is freshly broken.
+                let is_old = p.x + p.y * 0.4 > 0.25
+                v.skin.push(((if is_old { distance } else { distance - 0.4 }) / cell).to_f32())
+                v.shade.push(190)
+            }
+        }
+    }
+    v.measure()
+    v
+}

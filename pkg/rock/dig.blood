@@ -1,0 +1,129 @@
+/// Taking rock away.
+namespace rock
+
+/// A lumpy hole to be dug.
+@derive(Copy)
+pub struct Crater { pub center: math.Vec3, pub radius: f64 }
+
+/// What digging has changed: all points from `low` to `high`, and nothing if `low` is greater.
+@derive(Copy)
+pub struct Dug {
+    pub low: Spot
+    pub high: Spot
+    /// Rock taken away, in cells.
+    pub removed: f64
+}
+
+/// How lumpy holes are.
+priv const ROUGHNESS: f64 = 0.32
+
+/// Digs holes and removes the crumbs that are left floating in them. `seed` is for the lumps.
+pub fn Volume.dig(mut v: Volume, craters: [Crater], seed: i64) -> Dug {
+    let out = Dug { low: v.size, high: Spot.all(-1), removed: 0.0 }
+    if v.skin.is_empty() { v.skin = v.field.clone() }
+    for crater in craters { v.carve(crater, ROUGHNESS, seed, mut out) }
+    if out.high.x < 0 { return out }
+    out.low = out.low.sub(Spot.all(2))
+    out.high = out.high.add(Spot.all(2))
+    out.removed += v.drop_crumbs(out.low, out.high)
+    out
+}
+
+/// The points that may be changed: the outermost ones are never rock.
+priv fn Volume.inner(v: Volume, p: Spot) -> Spot { p.max(Spot.all(1)).min(v.size.sub(Spot.all(2))) }
+
+priv fn Volume.carve(mut v: Volume, crater: Crater, roughness: f64, seed: i64, mut dug: Dug) {
+    let center = crater.center.sub(v.origin).scale(1.0 / v.cell.to_f32())
+    let r = crater.radius / v.cell
+    let reach = math.Vec3.splat((r * (1.0 + roughness * 1.5) + 1.0).to_f32())
+    let from = center.sub(reach)
+    let to = center.add(reach)
+    let low = v.inner(Spot { x: from.x.ceil().to_i64(), y: from.y.ceil().to_i64(), z: from.z.ceil().to_i64() })
+    let high = v.inner(Spot { x: to.x.floor().to_i64(), y: to.y.floor().to_i64(), z: to.z.floor().to_i64() })
+    // Lumps about the size of the hole, but never finer than the grid can show.
+    let frequency = 1.0 / (r * 1.1).max(4.5)
+    let depth = r * roughness * 1.5
+    let lumps = Hills { seed, frequency: 1.0 }
+    let removed: f64 = 0.0
+    let changed = false
+    for z in low.z..high.z + 1 {
+        for y in low.y..high.y + 1 {
+            for x in low.x..high.x + 1 {
+                let i = v.at(x, y, z)
+                let old = v.field[i].to_f64()
+                let bare = r - (Spot { x, y, z }.to_vec3()).distance(center).to_f64()
+                if bare + depth <= old { continue }
+                let n = lumps.at(
+                    (x.to_f64() * frequency).to_f32(), (y.to_f64() * frequency).to_f32(), (z.to_f64() * frequency).to_f32(),
+                )
+                let now = bare + n.to_f64() * depth
+                if now <= old { continue }
+                v.field[i] = now.to_f32()
+                changed = true
+                removed += share(old) - share(now)
+            }
+        }
+    }
+    if !changed { return }
+    v.solid -= removed
+    dug.removed += removed
+    dug.low = dug.low.min(low)
+    dug.high = dug.high.max(high)
+}
+
+/// A crumb that is gone leaves this distance.
+priv const GONE: f32 = 0.6
+
+/// Removes groups of rock that touch nothing outside of the box.
+priv fn Volume.drop_crumbs(mut v: Volume, from: Spot, to: Spot) -> f64 {
+    let low = v.inner(from)
+    let size = v.inner(to).sub(low).add(Spot.all(1))
+    // With a layer of nothing around the box, so that its points need no checks for neighbours.
+    let row = size.x.to_u64() + 2
+    let layer = row * (size.y.to_u64() + 2)
+    let marks: Vec<u8> = Vec.filled(layer * (size.z.to_u64() + 2), NOTHING)
+    let stack: Vec<u64> = []
+    for z in 0..size.z {
+        for y in 0..size.y {
+            let is_edge = z == 0 || z == size.z - 1 || y == 0 || y == size.y - 1
+            let i = v.at(low.x, low.y + y, low.z + z)
+            let k = (z.to_u64() + 1) * layer + (y.to_u64() + 1) * row + 1
+            for x in 0..size.x.to_u64() {
+                if v.field[i + x] >= 0.0 { continue }
+                // Whatever hangs together with the border stays.
+                let stays = is_edge || x == 0 || x == size.x.to_u64() - 1
+                marks[k + x] = if stays { ROCK } else { CRUMB }
+                if stays { stack.push(k + x) }
+            }
+        }
+    }
+    // The whole rock may be in the box; then its biggest part is the rock.
+    if stack.is_empty() { return v.keep_largest() }
+    while stack.try_pop() is .Some(k) {
+        for next in [k + 1, k - 1, k + row, k - row, k + layer, k - layer] {
+            if marks[next] == CRUMB {
+                marks[next] = ROCK
+                stack.push(next)
+            }
+        }
+    }
+    let removed: f64 = 0.0
+    for z in 0..size.z {
+        for y in 0..size.y {
+            let i = v.at(low.x, low.y + y, low.z + z)
+            let k = (z.to_u64() + 1) * layer + (y.to_u64() + 1) * row + 1
+            for x in 0..size.x.to_u64() {
+                if marks[k + x] != CRUMB { continue }
+                removed += share(v.field[i + x].to_f64())
+                v.field[i + x] = GONE
+            }
+        }
+    }
+    v.solid -= removed
+    removed
+}
+
+/// What `drop_crumbs` knows about a point. A crumb is rock of which nobody knows yet that it stays.
+priv const NOTHING: u8 = 0
+priv const CRUMB: u8 = 1
+priv const ROCK: u8 = 2

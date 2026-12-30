@@ -1,0 +1,48 @@
+namespace combat
+
+test "a round fired at the lead point meets the target" {
+    let rng = core.Rng.new(11)
+    let met: u64 = 0
+    for i in 0..500 {
+        let weapon = data.WEAPONS[i % 4]
+        let offset = core.vec3(rng.range(-900.0, 900.0), rng.range(-900.0, 900.0), rng.range(-900.0, 900.0))
+        let velocity = core.vec3(rng.range(-200.0, 200.0), rng.range(-200.0, 200.0), rng.range(-200.0, 200.0))
+        let .Some(point) = lead(offset, velocity, weapon) else { continue }
+        met += 1
+        let time = point.length().to_f64() / weapon.muzzle_speed
+        assert time <= weapon.lifetime + 1.0e-3
+        assert offset.add(velocity.scale(time.to_f32())).distance(point) < 0.1
+    }
+    assert met > 300
+}
+
+test "what is faster than the round cannot be caught" {
+    assert meeting_time(core.vec3(100.0, 0.0, 0.0), core.vec3(50.0, 0.0, 0.0), 40.0) is .None
+    assert meeting_time(core.vec3(100.0, 0.0, 0.0), math.Vec3.ZERO, 50.0) == .Some(2.0)
+    // It comes closer by itself, exactly as fast as the round flies.
+    assert meeting_time(core.vec3(100.0, 0.0, 0.0), core.vec3(-50.0, 0.0, 0.0), 50.0) == .Some(1.0)
+}
+
+test "aim assist corrects small errors, fades, and leaves the rest alone" {
+    let ahead = math.Vec3.NEG_Z
+    for assist in [Assist.Low, .High] {
+        let full = assist.full_angle()
+        let last: f64 = 0.0
+        for step in 0..200 {
+            let error = full * step.to_f64() / 40.0
+            let target = core.vec3(error.sin(), 0.0, -error.cos()).scale(700.0)
+            let shot = assist.direction(ahead, .Some(target))
+            let bent = core.angle_between(ahead, shot).to_f64()
+            assert (shot.length() - 1.0).abs() < 1.0e-5
+            assert bent <= full + 1.0e-3 && bent <= error + 1.0e-3
+            // Two shots with nearly the same error never go to very different places.
+            assert (bent - last).abs() < full * 0.06 + 1.0e-3
+            last = bent
+        }
+        assert last == 0.0
+        let near = core.vec3((full * 0.8).sin(), 0.0, -(full * 0.8).cos())
+        assert assist.holds(ahead, .Some(near)) && assist.direction(ahead, .Some(near)).distance(near) < 1.0e-5
+        assert !assist.holds(ahead, .None) && assist.direction(ahead, .None) == ahead
+    }
+    assert Assist.Off.direction(ahead, .Some(math.Vec3.X)) == ahead
+}

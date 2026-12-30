@@ -1,0 +1,336 @@
+/// Which ships of the sector are in the world, and what they do there.
+namespace session
+
+/// Ships with a pilot in the world at once, at most.
+priv const MOST_BODIES: u64 = 40
+/// Ships closer to the player than this get a body; those further than that lose it. Metres.
+priv const SPAWN_RANGE: f32 = 9000.0
+priv const DESPAWN_RANGE: f32 = 11_000.0
+/// Steps between two looks at who is near.
+priv const LOOK_STEPS: u64 = 15
+/// Pilots decide 30 times a second.
+priv const PILOT_STEPS: u64 = 2
+/// Where the practice drones are, in the first sector.
+priv const TRAINING_SPOT: math.Vec3 = math.Vec3 { x: 2300.0, y: 260.0, z: 1500.0 }
+
+/// Whether it is the sector where games begin.
+pub fn Session.is_home(s: Session) -> bool { s.sector == 0 }
+
+/// Shows another sector around `player.position`, without the player's ship.
+priv fn load_sector(mut s: Session, sector: u64) {
+    for i in 0..s.world.crafts.len() { if !s.world.crafts[i].held { give_back(mut s, i) } }
+    s.crew.clear()
+    s.world.clear()
+    s.sector = sector
+    for gate in s.galaxy.sectors[sector].gates { s.world.add_gate(gate.to, gate.position) }
+    for station in s.galaxy.sectors[sector].stations { show_station(mut s, station) }
+    if s.is_home() { for orbit in world.RANGE { s.world.add_drone(world.Orbit { center: orbit.center.add(TRAINING_SPOT), ..orbit }) } }
+    build_belt(mut s)
+    look_around(mut s)
+    fill_docks(mut s)
+    s.news.push(.SectorEntered(sector))
+}
+
+/// Rocks around the sector's first field.
+priv fn build_belt(mut s: Session) {
+    let sector = s.galaxy.sectors[s.sector]
+    if sector.fields.is_empty() { return }
+    let field = sector.fields[0]
+    let clear: Vec<world.Zone> = [world.Zone { center: math.Vec3.ZERO, radius: 180.0 }, world.Zone { center: TRAINING_SPOT, radius: 220.0 }]
+    for station in s.world.stations { clear.push(world.Zone { center: station.position, radius: station.radius + 450.0 }) }
+    for gate in s.world.gates { clear.push(world.Zone { center: gate.pose.position, radius: 1500.0 }) }
+    // Gas and wrecks are not found in rock.
+    let wares = [f.ware for f in sector.fields if f.ware == .Ore || f.ware == .Ice || f.ware == .Silicates]
+    let plan = if s.is_home() {
+        world.BeltPlan { low: core.vec3(-900.0, -300.0, -1900.0), high: core.vec3(1300.0, 300.0, -100.0), center: field.position, clear, wares }
+    } else {
+        let half = core.vec3(1300.0, 350.0, 1300.0)
+        world.BeltPlan {
+            seed: 1000 + sector.look.seed * 13
+            low: field.position.sub(half)
+            high: field.position.add(half)
+            count: 90
+            center: field.position
+            radii: core.vec3(field.radius * 1.5, 900.0, field.radius)
+            clear, wares
+        }
+    }
+    s.world.add_belt(plan)
+}
+
+priv fn show_station(mut s: Session, station: u64) {
+    let kind = s.galaxy.stations[station].kind
+    let position = s.galaxy.stations[station].position
+    s.world.add_station(station, kind, position)
+}
+
+/// Shows stations that were founded while the player was here, as soon as no ship is in the way.
+priv fn show_new_stations(mut s: Session) {
+    if s.world.stations.len() == s.galaxy.sectors[s.sector].stations.len() { return }
+    for station in s.galaxy.sectors[s.sector].stations {
+        if s.world.find_station(station) is .Some(_) { continue }
+        let position = s.galaxy.stations[station].position
+        let reach = s.world.shapes.stations[s.world.shapes.station(s.galaxy.stations[station].kind)].reach
+        if s.world.crafts.any({ c => c.ship.position.distance(position) < reach + c.half.to_f32() }) { continue }
+        show_station(mut s, station)
+    }
+}
+
+/// The sector's part of a step.
+priv fn run_sector(mut s: Session, dt: f64) {
+    if s.steps % LOOK_STEPS == 0 {
+        show_new_stations(mut s)
+        look_around(mut s)
+    }
+    if own_craft(s) is .Some(i) { s.world.approach(s.world.crafts[i].ship.position, s.world.crafts[i].ahead()) }
+    // Backwards: a pilot may dock or jump away during its own update.
+    let k = s.crew.len()
+    while k > 0 {
+        k -= 1
+        if (s.steps + s.crew[k].phase.to_u64()) % PILOT_STEPS != 0 { continue }
+        let .Some(slot) = s.galaxy.slot(s.crew[k].ship) else { continue }
+        let task = s.galaxy.ships[slot].task
+        if s.crew[k].update(mut s.world, s.galaxy, task, dt * PILOT_STEPS.to_f64()) is .Some(what) { heed_pilot(mut s, k, what) }
+    }
+    for pilot in s.crew {
+        let .Some(i) = s.world.find(pilot.ship) else { continue }
+        // Who shoots at the player counts as an enemy while it does.
+        let attacks = pilot.mood == .Fighting && pilot.enemy == .Some(s.player.ship)
+        s.world.crafts[i].relation = if attacks { .Hostile } else { relation(s.galaxy, s.world.crafts[i].faction) }
+        report(mut s, i, dt)
+    }
+    turn_docked(mut s, dt)
+}
+
+/// How the company stands to a faction.
+priv fn relation(g: sim.Galaxy, faction: data.Faction) -> world.Relation {
+    if faction == .Player { return .Own }
+    if g.is_hostile(.Player, faction) { return .Hostile }
+    if g.relation(.Player, faction) >= 0.5 { .Friendly } else { .Neutral }
+}
+
+/// Finds out who is near, and gives them bodies.
+priv fn look_around(mut s: Session) {
+    let eye = s.player.position
+    let near: Vec<Contact> = []
+    for slot in s.galaxy.sectors[s.sector].ships {
+        let ship = s.galaxy.ships[slot]
+        if ship.id == s.galaxy.player || ship.id == s.player.ship || ship.docked is .Some(_) { continue }
+        near.push(Contact { ship: ship.id, distance: ship.position.distance(eye) })
+    }
+    near.sort_by { (a, b) -> std.Ordering => if a.distance < b.distance { .Less } else if a.distance > b.distance { .Greater } else { .Equal } }
+    s.contacts = [contact.ship for contact in near]
+    near.truncate(MOST_BODIES)
+    // Those out of reach go first, to make room.
+    let k = s.crew.len()
+    while k > 0 {
+        k -= 1
+        let id = s.crew[k].ship
+        let stays = near.any({ c => c.ship == id && c.distance <= DESPAWN_RANGE })
+        if !stays { take_out(mut s, id) }
+    }
+    clear_docks(mut s)
+    for contact in near {
+        if s.crew.len() >= MOST_BODIES || contact.distance >= SPAWN_RANGE { break }
+        if s.world.find(contact.ship) is .None { spawn(mut s, contact.ship) }
+    }
+}
+
+@derive(Copy)
+priv struct Contact { ship: u32, distance: f32 }
+
+/// Gives a ship of the galaxy a body and a pilot.
+priv fn spawn(mut s: Session, id: u32) {
+    let .Some(i) = add_body(mut s, id) else { return }
+    let .Some(slot) = s.galaxy.slot(id) else { return }
+    let half = s.world.crafts[i].half
+    let position = s.galaxy.ships[slot].position
+    let pose = core.Pose.new(position, s.galaxy.ships[slot].rotation)
+    let velocity = core.limit_length(s.galaxy.ships[slot].velocity, s.world.crafts[i].ship.stats.max_speed_forward.to_f32())
+    let launch = 0.0f64
+    for station in mut s.world.stations {
+        if position.distance(station.position).to_f64() >= station.radius + half { continue }
+        // It just left the station: start it from a port.
+        let from = if id % 2 == 1 { s.player.position } else { math.Vec3.ZERO }
+        if station.reserve(id, from, world.is_large(s.world.crafts[i].class)) is .Some(port) {
+            pose = core.Pose { position: station.ports[port].berth(half), basis: station.ports[port].pose.basis }
+            launch = station.way_out(port, half) / ai.LAUNCH_SPEED + 1.0
+            station.release(id)
+        } else {
+            let out = core.vec3(id.to_f64().sin(), 0.3, id.to_f64().cos()).normalize_or_zero()
+            pose = core.Pose.new(station.position.add(out.scale((station.radius + half + 60.0).to_f32())), core.look_rotation(out, math.Vec3.Y))
+            launch = 3.0
+        }
+        velocity = pose.ahead().scale(15.0)
+        break
+    }
+    for gate in s.world.gates {
+        if position.distance(gate.pose.position) >= 200.0 { continue }
+        pose = world.arrival(gate.pose.position, ((id % 5).to_f32() - 2.0) * 28.0)
+        velocity = pose.ahead().scale(90.0)
+        s.news.push(.Jumped { ship: id, way: .Arrived, position: gate.pose.position, velocity: math.Vec3.ZERO, size: gate.opening.to_f64() * 1.6 })
+    }
+    s.world.place(i, pose.position, core.quat_of(pose.basis), velocity)
+    hire(mut s, i, launch)
+}
+
+/// A pilot for a ship in the world.
+priv fn hire(mut s: Session, i: u64, launch: f64) {
+    let id = s.world.crafts[i].ship.id
+    let .Some(slot) = s.galaxy.slot(id) else { return }
+    let pilot = ai.Pilot.new(s.world.crafts[i], s.galaxy.ships[slot])
+    pilot.launch = launch
+    s.crew.push(pilot)
+    s.galaxy.set_in_world(id, true)
+}
+
+/// A craft for a ship of the galaxy.
+priv fn add_body(mut s: Session, id: u32) -> Option<u64> {
+    let .Some(slot) = s.galaxy.slot(id) else { return .None }
+    let ship = s.galaxy.ships[slot]
+    let i = s.world.add_craft(world.NewCraft {
+        id, class: ship.class, faction: ship.owner, position: ship.position, rotation: ship.rotation, hull: ship.hull, shield: ship.shield
+    })
+    s.world.crafts[i].relation = relation(s.galaxy, ship.owner)
+    .Some(i)
+}
+
+/// The galaxy moves a ship again from where it is.
+priv fn give_back(mut s: Session, i: u64) {
+    let ship = s.world.crafts[i].ship
+    s.galaxy.report_motion(ship.id, ship.position, ship.velocity, ship.rotation)
+    s.galaxy.set_in_world(ship.id, false)
+}
+
+/// Takes a ship out of the world, back into the galaxy if it still exists there.
+priv fn take_out(mut s: Session, id: u32) {
+    if s.world.find(id) is .Some(i) { if !s.world.crafts[i].held { give_back(mut s, i) } }
+    remove(mut s, id)
+}
+
+/// Removes a ship's body, its pilot and its reservations.
+priv fn remove(mut s: Session, id: u32) {
+    s.world.remove_craft(id)
+    s.crew.retain { pilot => pilot.ship != id }
+    for station in mut s.world.stations { station.release(id) }
+}
+
+/// What a pilot has done.
+priv fn heed_pilot(mut s: Session, k: u64, what: ai.Report) {
+    let id = s.crew[k].ship
+    match what {
+        .Arrived => s.galaxy.report_task_done(id)
+        .Docked { station, port } => dock_ship(mut s, k, station, port)
+        .Crossed(to) => {
+            if s.world.find(id) is .Some(i) {
+                let ship = s.world.crafts[i].ship
+                let size = if s.world.gate_to(to) is .Some(gate) { gate.opening.to_f64() * 1.2 } else { 0.0 }
+                s.news.push(.Jumped { ship: id, way: .Left, position: ship.position, velocity: math.Vec3.ZERO, size })
+            }
+            remove(mut s, id)
+            s.galaxy.report_gate_jump(id, to)
+            s.galaxy.set_in_world(id, false)
+        }
+    }
+}
+
+// --- Docked ships -----------------------------------------------------------------------------------------
+
+/// Shows some of the ships that are docked already, but keeps a port free at every station.
+priv fn fill_docks(mut s: Session) {
+    for slot in s.galaxy.sectors[s.sector].ships.clone() {
+        let id = s.galaxy.ships[slot].id
+        let .Some(station) = s.galaxy.ships[slot].docked else { continue }
+        if id == s.galaxy.player { continue }
+        let .Some(k) = s.world.find_station(station) else { continue }
+        let large = world.is_large(s.galaxy.ships[slot].class)
+        if s.world.stations[k].count_free(large) <= 1 { continue }
+        let from = core.vec3((id * 37 % 11).to_f64() - 5.0, 0.0, (id * 53 % 13).to_f64() - 6.0).scale(1000.0)
+        let .Some(port) = s.world.stations[k].reserve(id, from, large) else { continue }
+        let .Some(i) = add_body(mut s, id) else { continue }
+        let berth = s.world.stations[k].ports[port].berth(s.world.crafts[i].half)
+        s.world.place(i, berth, core.quat_of(s.world.stations[k].ports[port].pose.basis), math.Vec3.ZERO)
+        park(mut s, i)
+    }
+}
+
+priv fn park(mut s: Session, i: u64) {
+    s.world.shut_down(i)
+    s.world.hold(i, true)
+    s.world.crafts[i].health.invulnerable = true
+}
+
+/// The ship of crew member `k` stands at a port.
+priv fn dock_ship(mut s: Session, k: u64, station: u64, port: u64) {
+    let id = s.crew[k].ship
+    let .Some(i) = s.world.find(id) else { return }
+    s.galaxy.report_docked(id, station)
+    let is_docked = if s.galaxy.slot(id) is .Some(slot) { s.galaxy.ships[slot].docked is .Some(_) } else { false }
+    if !is_docked {
+        // The station turned it away: leave again and see what the galaxy wants next.
+        if s.world.find_station(station) is .Some(at) {
+            s.crew[k].launch = s.world.stations[at].way_out(port, s.world.crafts[i].half) / ai.LAUNCH_SPEED + 1.0
+            s.world.stations[at].release(id)
+        }
+        return
+    }
+    let _ = s.crew.try_remove(k)
+    s.galaxy.set_in_world(id, false)
+    park(mut s, i)
+}
+
+/// Docked ships slowly turn round on the port, so that they leave nose first.
+priv fn turn_docked(mut s: Session, dt: f64) {
+    for k in 0..s.world.stations.len() {
+        for p in 0..s.world.stations[k].ports.len() {
+            let .Some(guest) = s.world.stations[k].ports[p].guest else { continue }
+            let .Some(i) = s.world.find(guest) else { continue }
+            if !s.world.crafts[i].held || guest == s.player.ship && !(s.player.docking is .Docked { .. }) { continue }
+            let goal = s.world.stations[k].ports[p].pose.basis
+            let ship = s.world.crafts[i].ship
+            let angle = core.angle_between(ship.basis().z_axis, goal.z_axis).to_f64()
+            if angle < 0.002 { continue }
+            let from = ship.rotation
+            // Nose to the wall both ways round are the same: choose one, around the port's up axis.
+            if angle > std.f64.PI - 0.05 { from = core.quat_of(math.Mat3.from_axis_angle(goal.y_axis, 0.06).mul(ship.basis())) }
+            let turned = from.slerp(core.quat_of(goal), (0.6 * dt / angle).min(1.0).to_f32())
+            s.world.place(i, ship.position, turned, math.Vec3.ZERO)
+        }
+    }
+}
+
+/// Sees to docked ships that the galaxy sent off, or that nobody can see any more.
+priv fn clear_docks(mut s: Session) {
+    let guests: Vec<u32> = []
+    for station in s.world.stations { for port in station.ports { if port.guest is .Some(id) { guests.push(id) } } }
+    for id in guests {
+        let .Some(i) = s.world.find(id) else { continue }
+        if !s.world.crafts[i].held || id == s.player.ship { continue }
+        let slot = s.galaxy.slot(id)
+        let is_here = if slot is .Some(k) { s.galaxy.ships[k].sector == s.sector } else { false }
+        let is_docked = if slot is .Some(k) { s.galaxy.ships[k].docked is .Some(_) } else { false }
+        if !is_here || is_docked && s.world.crafts[i].ship.position.distance(s.player.position) > DESPAWN_RANGE {
+            remove(mut s, id)
+        } else if !is_docked {
+            send_off(mut s, i)
+        }
+    }
+}
+
+/// Hands a docked ship to a pilot again, as soon as it looks out of the bay.
+priv fn send_off(mut s: Session, i: u64) {
+    let id = s.world.crafts[i].ship.id
+    s.galaxy.set_in_world(id, true)
+    for station in mut s.world.stations {
+        let .Some(port) = station.port_of(id) else { continue }
+        if s.world.crafts[i].ahead().dot(station.ports[port].out()) <= 0.98 { return }
+        let launch = station.way_out(port, s.world.crafts[i].half) / ai.LAUNCH_SPEED + 1.0
+        station.release(id)
+        let .Some(slot) = s.galaxy.slot(id) else { return }
+        s.world.crafts[i].health = combat.Health.of(s.world.crafts[i].class, s.galaxy.ships[slot].hull, s.galaxy.ships[slot].shield)
+        s.world.hold(i, false)
+        s.world.crafts[i].ship.velocity = s.world.crafts[i].ahead().scale(12.0)
+        hire(mut s, i, launch)
+        return
+    }
+}

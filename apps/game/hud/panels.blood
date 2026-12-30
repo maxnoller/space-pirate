@@ -1,0 +1,192 @@
+/// What is written at the edges of the picture: sector, credits, mission, own hull and shield, the target, and
+/// the log.
+namespace game
+
+priv const LOG_LINES: u64 = 5
+priv const LOG_TIME: f32 = 10.0
+priv const TITLE_TIME: f32 = 4.5
+priv const INK: engine.Color = engine.Color { r: 0.93, g: 0.92, b: 0.88, a: 1.0 }
+priv const INK_DIM: engine.Color = engine.Color { r: 0.62, g: 0.66, b: 0.67, a: 1.0 }
+priv const ACCENT: engine.Color = engine.Color { r: 0.52, g: 0.88, b: 0.94, a: 1.0 }
+
+priv struct Line { text: str, color: engine.Color, age: f32 }
+
+pub struct Panels {
+    log: Vec<Line> = []
+    title: str = ""
+    subtitle: str = ""
+    title_left: f32 = 0.0
+    killer: str = ""
+    /// Of the bars, after a hit.
+    flash: f32 = 0.0
+}
+
+/// "12,500 Cr"
+pub fn credits_text(amount: i64) -> str {
+    let rest = amount.abs()
+    let out = ""
+    while rest >= 1000 {
+        let part = rest % 1000
+        out = ",${if part < 10 { "00" } else if part < 100 { "0" } else { "" }}$part$out"
+        rest = rest / 1000
+    }
+    "${if amount < 0 { "-" } else { "" }}$rest$out Cr"
+}
+
+/// What the galaxy tells the player.
+pub fn Hud.log(mut h: Hud, event: sim.Event) {
+    let (text, color) = match event {
+        .Message { about, text } => (text.clone(), match about { .Combat => h.bad(), .Trade => h.warn(), .Mission => h.good(), .Company => HUD_MAIN, .Info => HUD_NEUTRAL })
+        .CreditsChanged { by, reason } => {
+            if by == 0 || reason == "" { return }
+            ("$reason   ${if by > 0 { "+" } else { "" }}${credits_text(by)}", h.warn())
+        }
+        _ => return
+    }
+    h.panels.log.push(Line { text, color, age: 0.0 })
+    if h.panels.log.len() > LOG_LINES { h.panels.log.drop_front(1) }
+}
+
+/// The name of the sector, large, for a moment.
+pub fn Hud.arrive(mut h: Hud, s: sim.Sector) {
+    h.panels.title = s.name.upper()
+    let safety = if s.security >= 0.7 { "Safe" } else if s.security >= 0.4 { "Patrolled" } else if s.security >= 0.15 { "Risky" } else { "Lawless" }
+    h.panels.subtitle = "${s.owner.name()}   $safety"
+    h.panels.title_left = TITLE_TIME
+}
+
+pub fn Hud.die(mut h: Hud, killer: str) { h.panels.killer = killer.clone() }
+
+/// Lines no wider than `width` pixels, at most `most`.
+priv fn wrapped(font: engine.Font, text: str, px: f32, width: f32, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    for word in text.split(" ") {
+        let longer = if line == "" { word.clone() } else { "$line $word" }
+        if line != "" && font.width(longer, px) > width {
+            out.push(line)
+            if out.len() == most { return out }
+            line = word.clone()
+        } else { line = longer }
+    }
+    if line != "" { out.push(line) }
+    out
+}
+
+/// What is left to do, in one line if the numbers say it, else the mission's own words.
+priv fn objective(g: sim.Galaxy, m: sim.Mission) -> str {
+    if m.goal > 1.0 && m.station is .Some(station) && m.ware is .Some(ware) {
+        return "${ware.name()}: ${m.progress.to_i64()} / ${m.goal.to_i64()} to ${g.stations[station].name}"
+    }
+    if m.kind == .Patrol && m.goal > 0.0 {
+        let left = (m.goal - m.progress).to_i64()
+        return "${left / 60}:${if left % 60 < 10 { "0" } else { "" }}${left % 60} left on patrol"
+    }
+    m.text.clone()
+}
+
+priv fn bar(mut c: engine.Canvas, x: f32, y: f32, w: f32, h: f32, share: f64, color: engine.Color) {
+    c.box(x, y, w, h, faded(color, 0.16), 0.0)
+    c.box(x, y, w * std.f64.clamp(share, 0.0, 1.0).to_f32(), h, faded(color, 0.85), 0.0)
+}
+
+/// `flying`: neither docked, nor dead, nor jumping.
+pub fn Hud.draw_panels(mut h: Hud, mut c: engine.Canvas, r: engine.Renderer, s: session.Session, camera: CameraRig, flying: bool, shown: Shown, dt: f32) {
+    let ui = h.ui
+    let middle = h.size.x * 0.5
+    let sector = s.galaxy.sectors[s.sector]
+    let x = 24.0 * ui
+    h.text(mut c, r.font, x, 40.0 * ui, sector.name, 22.0, INK, .Left)
+    h.text(mut c, r.font, x, 62.0 * ui, sector.owner.name(), 14.0, faded(faction_color(h.contacts.vision, sector.owner), 0.85), .Left)
+    h.text(mut c, r.font, x, 88.0 * ui, credits_text(s.galaxy.credits), 17.0, h.warn(), .Left)
+    if s.current_mission() is .Some(id) {
+        if s.galaxy.mission(id) is .Some(m) {
+            h.text(mut c, r.font, x, 122.0 * ui, m.title, 17.0, h.good(), .Left)
+            let y = 141.0 * ui
+            for line in wrapped(r.font, objective(s.galaxy, m), h.letters(15.0), 380.0 * ui, 3) {
+                h.text(mut c, r.font, x, y, line, 15.0, faded(INK, 0.88), .Left)
+                y = y + 20.0 * ui
+            }
+        }
+    }
+
+    let y = h.size.y - 30.0 * ui
+    for i in 0..h.panels.log.len() { h.panels.log[i].age = h.panels.log[i].age + dt }
+    while !h.panels.log.is_empty() && h.panels.log[0].age > LOG_TIME { h.panels.log.drop_front(1) }
+    for i in 0..h.panels.log.len() {
+        let line = h.panels.log[h.panels.log.len() - 1 - i]
+        let a = 1.0 - smooth((line.age - LOG_TIME + 2.0) / 2.0)
+        c.box(x, y - 12.0 * ui, 2.5 * ui, 15.0 * ui, faded(line.color, a), 0.0)
+        h.text(mut c, r.font, 34.0 * ui, y, line.text, 14.0, faded(INK, a * 0.92), .Left)
+        y = y - 21.0 * ui
+    }
+
+    if h.panels.title_left > 0.0 {
+        h.panels.title_left = h.panels.title_left - dt
+        let a = smooth(h.panels.title_left) * smooth((TITLE_TIME - h.panels.title_left) / 0.7)
+        let y = h.size.y * 0.27
+        h.text(mut c, r.font, middle, y, h.panels.title, 42.0, faded(INK, a), .Middle)
+        h.text(mut c, r.font, middle, y + 32.0 * ui, h.panels.subtitle, 18.0, faded(INK_DIM, a), .Middle)
+        c.box(middle - 90.0 * ui, y + 48.0 * ui, 180.0 * ui, std.f32.max(1.5 * ui, 1.0), faded(ACCENT, a * 0.6), 0.0)
+    }
+
+    if s.player.is_dead {
+        h.text(mut c, r.font, middle, h.size.y * 0.4, "SHIP LOST", 44.0, h.bad(), .Middle)
+        if h.panels.killer != "" { h.text(mut c, r.font, middle, h.size.y * 0.4 + 34.0 * ui, "Destroyed by ${h.panels.killer}", 18.0, INK, .Middle) }
+    }
+    if s.player.docking is .Docked { station, .. } {
+        h.text(mut c, r.font, middle, h.size.y * 0.9, "DOCKED AT ${s.galaxy.stations[station].name.upper()}", 20.0, h.good(), .Middle)
+        h.text(mut c, r.font, middle, h.size.y * 0.9 + 24.0 * ui, "${h.dock_key}  LAUNCH     ${h.enter_key}  STATION", 15.0, HUD_MAIN, .Middle)
+    }
+    h.panels.flash = std.f32.max(h.panels.flash - dt * 3.0, 0.0)
+    if !flying { return }
+    let .Some(i) = s.world.find(s.player.ship) else { return }
+    h.own_health(mut c, r.font, s.world.crafts[i].health, camera)
+    h.target_panel(mut c, r.font, s, shown)
+}
+
+priv fn Hud.own_health(h: Hud, mut c: engine.Canvas, font: engine.Font, health: combat.Health, camera: CameraRig) {
+    let ui = h.ui
+    let (w, tall) = (250.0 * ui, 7.0 * ui)
+    let x = h.size.x * 0.5 - w * 0.5
+    // In the cockpit the instruments fill the bottom of the picture.
+    let y = if camera.mode == .Cockpit { 86.0 * ui } else { h.size.y - 134.0 * ui }
+    let hull = health.hull_share()
+    let color = if hull < 0.35 { h.bad() } else if hull < 0.65 { h.warn() } else { h.good() }
+    bar(mut c, x, y, w, tall, health.shield_share(), h.shield())
+    bar(mut c, x, y + 12.0 * ui, w, tall, hull, color)
+    h.text(mut c, font, x - 10.0 * ui, y + 8.0 * ui, "SHIELD", 14.0, faded(h.shield(), 0.8), .Right)
+    h.text(mut c, font, x - 10.0 * ui, y + 21.0 * ui, "HULL", 14.0, faded(color, 0.8), .Right)
+    h.text(mut c, font, x + w + 10.0 * ui, y + 8.0 * ui, "${health.shield.round().to_i32()}", 14.0, faded(h.shield(), 0.8), .Left)
+    h.text(mut c, font, x + w + 10.0 * ui, y + 21.0 * ui, "${health.hull.round().to_i32()}", 14.0, faded(color, 0.8), .Left)
+    if h.panels.flash > 0.0 { c.frame(x - 3.0 * ui, y - 3.0 * ui, w + 6.0 * ui, 25.0 * ui, 1.5 * ui, engine.Color { r: 1.0, g: 1.0, b: 1.0, a: h.panels.flash * 0.6 }) }
+}
+
+/// The selected target in the upper right corner.
+priv fn Hud.target_panel(h: Hud, mut c: engine.Canvas, font: engine.Font, s: session.Session, shown: Shown) {
+    let .Some(of) = h.target(s) else { return }
+    let .Some(target) = s.world.target(of) else { return }
+    let ui = h.ui
+    let (x, y) = (h.size.x - 24.0 * ui, 84.0 * ui)
+    let (name, line) = ("Practice Drone", "Training Range")
+    let (hull, shield) = (0.0f64, Option<f64>.None)
+    match of {
+        .Ship(id) => {
+            if s.galaxy.slot(id) is .Some(slot) {
+                let ship = s.galaxy.ships[slot]
+                name = ship.name.clone()
+                line = "${ship.class.name()}   ${ship.owner.name()}"
+            }
+            if s.world.find(id) is .Some(i) { hull = s.world.crafts[i].health.hull_share(); shield = .Some(s.world.crafts[i].health.shield_share()) }
+        }
+        .Drone(i) => hull = s.world.drones[i.to_u64()].health.hull_share()
+        .Station(_) | .Gate(_) | .Rock(_) | .Lump(_) => return
+    }
+    let color = relation_color(h.contacts.vision, target.relation)
+    h.text(mut c, font, x, y, name, 20.0, color, .Right)
+    h.text(mut c, font, x, y + 20.0 * ui, line, 16.0, faded(INK, 0.85), .Right)
+    let (w, tall, at) = (200.0 * ui, 5.0 * ui, y + 30.0 * ui)
+    if shield is .Some(share) { bar(mut c, x - w, at, w, tall, share, h.shield()); at = at + 9.0 * ui }
+    bar(mut c, x - w, at, w, tall, hull, color)
+    h.text(mut c, font, x, at + 24.0 * ui, h.contacts.units.distance(target.position.distance(shown.own.position)), 16.0, faded(INK, 0.85), .Right)
+}

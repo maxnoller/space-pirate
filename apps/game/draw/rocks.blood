@@ -1,0 +1,602 @@
+/// Rocks, the lumps and the ore that come off them, chips and dust. What is where is in `World`; here are the
+/// meshes, which other threads make, and what flies about for a moment.
+namespace game
+
+/// Work for the helping threads.
+pub enum Errand {
+    /// For the world.
+    World(world.Job)
+    /// The mesh of a rock.
+    Cut { shape: RockShape, stone: rock.Volume }
+    Ball(i64)
+    Lump(u64)
+}
+
+pub enum Outcome {
+    World(world.Answer)
+    Mesh { shape: RockShape, data: engine.MeshData, pieces: Vec<Piece> }
+}
+
+/// Whose mesh it is.
+@derive(Copy, Eq) pub enum RockShape {
+    /// All undamaged rocks of a kind.
+    Kind(world.Kind)
+    /// One rock's alone, by its id.
+    Own(u32)
+    /// Rocks with that seed from far away, and until they are solid.
+    Ball(i64)
+    Lump(u64)
+}
+
+/// The triangles of one chunk.
+@derive(Copy) pub struct Piece { chunk: rock.Spot, run: engine.Run, middle: math.Vec3, radius: f32 }
+
+/// A mesh, or one that is on its way.
+priv struct Mesh {
+    shape: RockShape
+    model: u64
+    pieces: Vec<Piece> = []
+    /// The chunks as models of their own, made when the first rock needs them.
+    parts: Vec<u64> = []
+}
+
+/// A rock as it is shown.
+priv struct ShownRock {
+    id: u32
+    shape: RockShape
+    /// Chunks that were dug into.
+    own: Vec<(rock.Spot, u64)> = []
+    /// Chunks to be made anew.
+    dug: Vec<rock.Spot> = []
+    /// The rock it broke off from.
+    kin: u32
+    velocity: math.Vec3 = math.Vec3.ZERO
+    look: engine.RockLook = engine.RockLook {}
+    object: engine.Object
+    is_gone: bool = false
+}
+
+@derive(Copy) priv struct Chip { at: math.Vec3, velocity: math.Vec3, start: math.Quat, axis: math.Vec3, spin: f32, size: f32, age: f32, life: f32, paint: u64 }
+@derive(Copy) priv struct Cloud { at: math.Vec3, velocity: math.Vec3, size: f32, age: f32, life: f32, opacity: f32, tone: f32, seed: f32 }
+
+priv const MOST_CHIPS: u64 = 900
+priv const MOST_CLOUDS: u64 = 160
+/// Chunks made anew in one picture, about 0.1 ms each.
+priv const MOST_CHUNKS: u64 = 8
+/// Metres.
+priv const LUMPS_SEEN: f32 = 1500.0
+priv const ORE_SEEN: f32 = 900.0
+/// How far off the levels of a ball are, from 5,120 triangles down to 80, for a rock of the size 1.
+priv const BALL_ERRORS: [f32; 4] = [0.014, 0.05, 0.16, 0.3]
+/// Shades of chips; the last is ore.
+priv const PAINTS: [f32; 4] = [0.7, 0.92, 1.14, 1.0]
+
+pub struct Rocks {
+    /// How far away rocks are drawn, in metres.
+    pub far: f32 = 12000.0
+    meshes: Vec<Mesh> = []
+    shown: Vec<ShownRock> = []
+    chips: Vec<Chip> = []
+    next_chip: u64 = 0
+    clouds: Vec<Cloud> = []
+    next_cloud: u64 = 0
+    /// Models of a chip, one for each of `PAINTS`.
+    chip_models: Vec<u64> = []
+    group: Vec<engine.Object> = []
+    /// Jobs on their way.
+    pub waiting: u64 = 0
+    rng: core.Rng = core.Rng.new(23)
+}
+
+// --- Making meshes ----------------------------------------------------------------------------------------
+
+/// Brightness and depth of a corner as `rock.frag` reads them.
+priv fn look_word(l: rock.Look) -> u32 { (l.brightness / 1.25 * 255.0).round().to_u32() | (l.depth * 255.0).round().to_u32() << 8 | 0xFF000000 }
+
+priv fn add_surface(mut m: engine.MeshData, s: rock.Surface) -> engine.Run { m.add(s.points, s.normals, [look_word(l) for l in s.looks], s.corners) }
+
+/// All chunks of a rock, one after the other.
+priv fn cut(stone: rock.Volume) -> (engine.MeshData, Vec<Piece>) {
+    let data = engine.MeshData {}
+    let pieces: Vec<Piece> = []
+    let n = stone.chunks()
+    for z in 0..n.z { for y in 0..n.y { for x in 0..n.x {
+        let chunk = rock.Spot { x, y, z }
+        let surface = stone.surface(chunk)
+        if surface.corners.is_empty() { continue }
+        let run = add_surface(mut data, surface)
+        let (middle, radius) = data.ball(run)
+        pieces.push(Piece { chunk, run, middle, radius })
+    } } }
+    data.set_level(0, engine.Run { first: 0, count: data.count() }, 0.0)
+    (data, pieces)
+}
+
+pub fn Errand.run(move e: Errand) -> Outcome {
+    match move e {
+        .World(job) => .World(job.run())
+        .Cut { shape, stone } => {
+            let (data, pieces) = cut(stone)
+            // Pieces of rocks have no simple outline to use from afar.
+            if shape is .Kind(kind) {
+                let outline = rock.Outline.new(kind.seed)
+                for i in 0..3 {
+                    let run = add_surface(mut data, outline.ball(4 - i))
+                    data.set_level(i + 1, run, BALL_ERRORS[i])
+                }
+            }
+            data.finish()
+            .Mesh { shape, data, pieces }
+        }
+        .Ball(seed) => {
+            let data = engine.MeshData {}
+            let outline = rock.Outline.new(seed)
+            for i in 0..4 {
+                let run = add_surface(mut data, outline.ball(4 - i))
+                data.set_level(i, run, BALL_ERRORS[i])
+            }
+            data.finish()
+            .Mesh { shape: .Ball(seed), data, pieces: [] }
+        }
+        .Lump(k) => {
+            let (data, _) = cut(rock.Volume.lump(k.to_i64() + 1, 18))
+            data.finish()
+            .Mesh { shape: .Lump(k), data, pieces: [] }
+        }
+    }
+}
+
+/// A helping thread. Ends when `errands` is closed.
+pub fn run_errands(errands: std.sync.Channel<Errand>, outcomes: std.sync.Channel<Outcome>) {
+    loop {
+        let e = errands.recv() catch { _ => return }
+        match outcomes.try_send(run_errand(move e)) { .Ok(_) => {}, .Err(_) => return }
+    }
+}
+
+priv fn run_errand(move e: Errand) -> Outcome { e.run() }
+
+/// A jagged stone with 20 hard sides.
+priv fn chip_mesh(paint: u64) -> engine.MeshData {
+    let rng = core.Rng.new(7)
+    let ball = rock.Outline.new(1).ball(0)
+    let points: Vec<math.Vec3> = []
+    for p in ball.points { points.push(p.normalize_or_zero().mul(math.Vec3.new(0.6, 0.4, 0.5)).scale(rng.range(0.65, 1.25).to_f32())) }
+    let stone = if paint == 3 { math.Vec3.new(0.5225, 0.1714, 0.0331) } else { math.Vec3.new(0.1702, 0.1470, 0.1195).scale(PAINTS[paint]) }
+    let color = (stone.x * 255.0).to_u32() | (stone.y * 255.0).to_u32() << 8 | (stone.z * 255.0).to_u32() << 16 | 0xFF000000
+    let data = engine.MeshData { painted: .Some(0.95) }
+    for t in 0..ball.corners.len() / 3 {
+        let (a, b, c) = (points[ball.corners[t * 3]], points[ball.corners[t * 3 + 1]], points[ball.corners[t * 3 + 2]])
+        let normal = b.sub(a).cross(c.sub(a)).normalize_or_zero()
+        let _ = data.add([a, b, c], [normal, normal, normal], [color, color, color], [0, 1, 2])
+    }
+    data.set_level(0, engine.Run { first: 0, count: data.count() }, 0.0)
+    data.finish()
+    data
+}
+
+// --- Keeping up with the world ----------------------------------------------------------------------------
+
+pub fn Rocks.new(mut r: engine.Renderer, errands: std.sync.Channel<Errand>) -> Rocks {
+    let s = Rocks {}
+    for paint in 0..PAINTS.len() {
+        let id = r.new_shape()
+        r.shape(id, chip_mesh(paint))
+        s.chip_models.push(id)
+    }
+    for k in 0..world.LUMP_SHAPES { let _ = s.mesh(mut r, errands, .Lump(k), .Lump(k)) }
+    s
+}
+
+/// Forgets what belonged to the last sector.
+pub fn Rocks.clear(mut s: Rocks, mut r: engine.Renderer) {
+    for rock in s.shown { for (_, id) in rock.own { r.drop_shape(id) } }
+    s.shown.clear()
+    s.chips.clear()
+    s.clouds.clear()
+    let i = s.meshes.len()
+    while i > 0 {
+        i = i - 1
+        if !(s.meshes[i].shape is .Lump(_)) { s.drop_mesh(mut r, i) }
+    }
+}
+
+priv fn Rocks.drop_mesh(mut s: Rocks, mut r: engine.Renderer, i: u64) {
+    for id in s.meshes[i].parts { r.drop_shape(id) }
+    r.drop_shape(s.meshes[i].model)
+    let _ = s.meshes.try_remove(i)
+}
+
+priv fn Rocks.find(s: Rocks, shape: RockShape) -> Option<u64> { s.meshes.find_index({ m => m.shape == shape }) }
+
+/// The place of a mesh in the list. The first time it is ordered.
+priv fn Rocks.mesh(mut s: Rocks, mut r: engine.Renderer, errands: std.sync.Channel<Errand>, shape: RockShape, move errand: Errand) -> u64 {
+    if s.find(shape) is .Some(i) { return i }
+    s.send(errands, move errand)
+    s.meshes.push(Mesh { shape, model: r.new_shape() })
+    s.meshes.len() - 1
+}
+
+priv fn Rocks.send(mut s: Rocks, errands: std.sync.Channel<Errand>, move errand: Errand) {
+    if errands.try_send(move errand) is .Ok(_) { s.waiting = s.waiting + 1 }
+}
+
+/// Once per picture, before `Renderer.begin`: gives work away, takes in what was finished, and makes the meshes fit
+/// the world.
+pub fn Rocks.update(mut s: Rocks, mut r: engine.Renderer, mut w: world.World, errands: std.sync.Channel<Errand>, outcomes: std.sync.Channel<Outcome>) needs { engine.sdl.Sdl } {
+    while w.next_job() is .Some(job) { s.send(errands, .World(job)) }
+    loop {
+        let next = outcomes.try_recv()
+        match move next {
+            .Err(_) => break
+            .Ok(news) => { s.waiting = s.waiting - 1; s.take(mut r, mut w, move news) }
+        }
+    }
+    r.laps.lap("taking in rocks")
+    for far in w.belt.far { let _ = s.mesh(mut r, errands, .Ball(far.plan.kind.seed), .Ball(far.plan.kind.seed)) }
+    for plan in w.belt.waiting { let _ = s.mesh(mut r, errands, .Ball(plan.kind.seed), .Ball(plan.kind.seed)) }
+
+    for i in 0..s.shown.len() { s.shown[i].is_gone = true }
+    // Copying a big rock for the helpers takes a millisecond: only one in each picture.
+    let has_copied = false
+    for stone in w.rocks {
+        let known = s.shown.find_index({ x => x.id == stone.id })
+        if known is .Some(i) { s.shown[i].is_gone = false; continue }
+        let shape: RockShape = if stone.kind is .Some(kind) { if stone.own_shape { .Own(stone.id) } else { .Kind(kind) } } else { .Own(stone.id) }
+        s.shown.push(ShownRock { id: stone.id, kin: w.space.bodies[stone.body].kin, object: engine.Object { position: math.DVec3.ZERO }, shape })
+    }
+    for i in 0..s.shown.len() {
+        if has_copied || s.shown[i].is_gone || s.find(s.shown[i].shape) is .Some(_) { continue }
+        let .Some(k) = w.rock(s.shown[i].id) else { continue }
+        has_copied = true
+        s.shown[i].dug.clear()
+        let _ = s.mesh(mut r, errands, s.shown[i].shape, .Cut { shape: s.shown[i].shape, stone: w.stone(w.rocks[k]).to_owned() })
+        r.laps.lap("copying a rock")
+    }
+    r.laps.lap("comparing rocks")
+    s.dig(mut r, w)
+    r.laps.lap("digging")
+
+    let i = s.shown.len()
+    while i > 0 {
+        i = i - 1
+        if !s.shown[i].is_gone || s.stands_in(r, i) { continue }
+        for (_, id) in s.shown[i].own { r.drop_shape(id) }
+        if s.shown[i].shape is .Own(_) { if s.find(s.shown[i].shape) is .Some(m) { s.drop_mesh(mut r, m) } }
+        let _ = s.shown.try_remove(i)
+    }
+}
+
+/// Whether meshes are still to be ordered or made anew.
+pub fn Rocks.is_behind(s: Rocks) -> bool { s.shown.any({ x => !x.dug.is_empty() || s.find(x.shape) is .None }) }
+
+/// A rock that broke stays in the picture for the moment until the meshes of its pieces are there.
+priv fn Rocks.stands_in(s: Rocks, r: engine.Renderer, i: u64) -> bool {
+    let id = s.shown[i].id
+    s.shown.any({ other => other.kin == id && !other.is_gone && !s.is_ready(r, other) })
+}
+
+priv fn Rocks.is_ready(s: Rocks, r: engine.Renderer, x: ShownRock) -> bool {
+    if s.find(x.shape) is .Some(m) { r.is_there(s.meshes[m].model) } else { false }
+}
+
+priv fn Rocks.take(mut s: Rocks, mut r: engine.Renderer, mut w: world.World, move news: Outcome) {
+    match move news {
+        .World(answer) => w.finish(answer)
+        .Mesh { shape, data, pieces } => {
+            // Nobody waits for it after a jump.
+            let .Some(i) = s.find(shape) else { return }
+            r.shape(s.meshes[i].model, move data)
+            s.meshes[i].pieces = move pieces
+        }
+    }
+}
+
+/// Chunks of a rock were dug into.
+priv fn Rocks.reshaped(mut s: Rocks, id: u32, first: rock.Spot, last: rock.Spot) {
+    let .Some(i) = s.shown.find_index({ x => x.id == id }) else { return }
+    for z in first.z..=last.z { for y in first.y..=last.y { for x in first.x..=last.x {
+        let chunk = rock.Spot { x, y, z }
+        if !s.shown[i].dug.any({ other => other == chunk }) { s.shown[i].dug.push(chunk) }
+    } } }
+}
+
+/// Makes meshes for chunks that were dug into.
+priv fn Rocks.dig(mut s: Rocks, mut r: engine.Renderer, w: world.World) {
+    let left = MOST_CHUNKS
+    for i in 0..s.shown.len() {
+        if s.shown[i].dug.is_empty() || s.shown[i].is_gone || !s.is_ready(r, s.shown[i]) { continue }
+        let .Some(k) = w.rock(s.shown[i].id) else { continue }
+        while left > 0 {
+            let .Some(chunk) = s.shown[i].dug.try_remove(0) else { break }
+            left = left - 1
+            let data = engine.MeshData {}
+            let run = add_surface(mut data, w.stone(w.rocks[k]).surface(chunk))
+            data.set_level(0, run, 0.0)
+            data.finish()
+            let known = s.shown[i].own.find_index({ x => x.0 == chunk })
+            let id = if known is .Some(own) { s.shown[i].own[own].1 } else {
+                let id = r.new_shape()
+                s.shown[i].own.push((chunk, id))
+                id
+            }
+            r.shape(id, move data)
+        }
+        // From now on it is drawn in chunks.
+        if s.find(s.shown[i].shape) is .Some(m) {
+            if s.meshes[m].parts.is_empty() {
+                for p in 0..s.meshes[m].pieces.len() {
+                    let piece = s.meshes[m].pieces[p]
+                    s.meshes[m].parts.push(r.part_of(s.meshes[m].model, piece.run, piece.middle, piece.radius))
+                }
+            }
+        }
+    }
+}
+
+// --- Drawing ----------------------------------------------------------------------------------------------
+
+/// The colour of ore in rock, and whether it is metal.
+priv fn ore_look(ware: data.Ware) -> (math.Vec3, f32) {
+    match ware {
+        .Ore => (light_of(math.Vec3.new(0.68, 0.61, 0.49)), 1.0)
+        .Ice => (light_of(math.Vec3.new(0.66, 0.76, 0.82)), 0.0)
+        .Silicates => (light_of(math.Vec3.new(0.74, 0.72, 0.66)), 0.0)
+        _ => (light_of(math.Vec3.new(0.7, 0.7, 0.5)), 0.0)
+    }
+}
+
+priv fn look_of_vein(vein: Option<world.Vein>) -> engine.RockLook {
+    let .Some(vein) = vein else { return engine.RockLook {} }
+    let (ore, metal) = ore_look(vein.ware)
+    engine.RockLook { amount: (vein.density * 90.0).clamp(0.2, 0.7).to_f32(), ore, metal }
+}
+
+priv fn look_of(stone: world.Rock) -> engine.RockLook {
+    let look = look_of_vein(stone.vein)
+    for w in stone.wounds { look.wounds.push(engine.Wound { place: w.place, normal: w.normal, radius: w.radius.to_f32(), heat: w.heat.to_f32() }) }
+    if stone.open > 0.0 {
+        look.sites = stone.cracks.sites.clone()
+        look.phase = stone.cracks.phase.to_f32()
+        look.bend = rock.BEND.to_f32()
+        look.open = stone.open.to_f32()
+    }
+    look
+}
+
+/// A body `back` seconds before now, smaller by `size`: it shrinks towards its middle. `y`: the look of a rock.
+priv fn object_of(b: collide.Body, size: f64, back: f32) -> engine.Object {
+    let still = b.inverse_mass == 0.0
+    let rotation = if still { b.rotation } else { core.turned(b.rotation, b.spin.scale(back)) }
+    let s = size.clamp(0.0, 1.0)
+    let shrunk = (s * s * (3.0 - 2.0 * s)).max(0.01).to_f32()
+    let position = if still && size >= 1.0 { b.position } else {
+        b.middle().add(b.velocity.scale(back)).sub(rotation.mul_vec3(b.center_of_mass).scale(shrunk))
+    }
+    engine.Object { position: place_of(position), rotation, scale: b.scale * shrunk, params: [b.scale, 0.0, 0.0, 0.0] }
+}
+
+/// `fraction`: how far the picture is between two steps.
+pub fn Rocks.draw(mut s: Rocks, mut r: engine.Renderer, w: world.World, fraction: f32, dt: f32) {
+    let back = (fraction - 1.0) / 60.0
+    for i in 0..s.shown.len() {
+        if s.shown[i].is_gone {
+            s.shown[i].object.position = s.shown[i].object.position.add(place_of(s.shown[i].velocity.scale(dt)))
+        } else if w.rock(s.shown[i].id) is .Some(k) {
+            let body = w.space.bodies[w.rocks[k].body]
+            s.shown[i].object = object_of(body, w.rocks[k].size, back)
+            s.shown[i].velocity = body.velocity
+            s.shown[i].look = look_of(w.rocks[k])
+        }
+        let look = s.shown[i].look
+        let is_plain = look.amount == 0.0 && look.wounds.is_empty() && look.open == 0.0
+        s.shown[i].object.params[1] = if is_plain { 0.0 } else { r.rock(look) }
+    }
+    // Whole ones together, by their mesh.
+    for m in 0..s.meshes.len() {
+        let shape = s.meshes[m].shape
+        if shape is .Lump(_) || !r.is_there(s.meshes[m].model) { continue }
+        s.group.clear()
+        for x in s.shown { if x.own.is_empty() && x.shape == shape { s.group.push(x.object) } }
+        if shape is .Ball(seed) {
+            for x in s.shown { if x.shape is .Kind(kind) { if kind.seed == seed && !s.is_ready(r, x) { s.group.push(x.object) } } }
+            for plan in w.belt.waiting { if plan.kind.seed == seed { s.group.push(planned(plan)) } }
+            for far in w.belt.far {
+                if far.plan.kind.seed != seed || far.is_real || w.belt.waiting.any({ p => p.position == far.plan.position }) { continue }
+                if place_of(far.plan.position).sub(r.view.camera.position).length().to_f32() < s.far { s.group.push(planned(far.plan)) }
+            }
+        }
+        if !s.group.is_empty() { r.draw(s.meshes[m].model, .Rock, s.group) }
+    }
+    for i in 0..s.shown.len() { if !s.shown[i].own.is_empty() { s.draw_in_chunks(mut r, i) } }
+    s.draw_loose(mut r, w, back)
+    s.draw_debris(mut r, dt)
+}
+
+priv fn planned(p: world.RockPlan) -> engine.Object {
+    engine.Object { position: place_of(p.position), rotation: p.rotation, scale: p.size.to_f32(), params: [p.size.to_f32(), 0.0, 0.0, 0.0] }
+}
+
+/// A rock that was dug into: its own chunks, and the rest from the mesh it had before.
+priv fn Rocks.draw_in_chunks(mut s: Rocks, mut r: engine.Renderer, i: u64) {
+    let x = s.shown[i]
+    let .Some(m) = s.find(x.shape) else { return }
+    for (_, id) in x.own { if r.is_there(id) { r.draw(id, .Rock, [x.object]) } }
+    for p in 0..s.meshes[m].parts.len() {
+        let chunk = s.meshes[m].pieces[p].chunk
+        if x.own.any({ own => own.0 == chunk && r.is_there(own.1) }) { continue }
+        r.draw(s.meshes[m].parts[p], .Rock, [x.object])
+    }
+}
+
+/// Lumps and ore.
+priv fn Rocks.draw_loose(mut s: Rocks, mut r: engine.Renderer, w: world.World, back: f32) {
+    let eye = r.view.camera.position
+    for k in 0..world.LUMP_SHAPES {
+        let .Some(m) = s.find(.Lump(k)) else { continue }
+        s.group.clear()
+        for lump in w.lumps {
+            if lump.shape != k { continue }
+            let object = object_of(w.space.bodies[lump.body], lump.size, back)
+            if object.position.sub(eye).length().to_f32() > LUMPS_SEEN { continue }
+            let look = look_of_vein(lump.vein)
+            // Lumps of one shape differ in their grain.
+            look.origin = math.Vec3.new((lump.id * 7 % 31).to_f32(), (lump.id * 13 % 29).to_f32(), (lump.id * 5 % 23).to_f32()).scale(0.17)
+            object.params = [lump.radius.to_f32() * 2.0, r.rock(look), 0.0, 0.0]
+            s.group.push(object)
+        }
+        for i in 0..w.ore.len() {
+            let ore = w.ore[i]
+            if i % world.LUMP_SHAPES != k || place_of(ore.position).sub(eye).length().to_f32() > ORE_SEEN { continue }
+            let (color, metal) = ore_look(ore.ware)
+            let look = r.rock(engine.RockLook { ore: color, amount: 1.0, glow: 0.35, metal })
+            s.group.push(engine.Object {
+                position: place_of(ore.position.add(ore.velocity.scale(back))), rotation: ore.rotation
+                scale: 0.55 + 0.12 * ore.units.to_f32().sqrt(), params: [1.5, look, 0.0, 0.0]
+            })
+        }
+        if !s.group.is_empty() { r.draw(s.meshes[m].model, .Rock, s.group) }
+    }
+}
+
+// --- Chips and dust ---------------------------------------------------------------------------------------
+
+priv fn Rocks.between(mut s: Rocks, low: f64, high: f64) -> f32 { s.rng.range(low, high).to_f32() }
+
+/// Any direction.
+priv fn Rocks.anywhere(mut s: Rocks) -> math.Vec3 {
+    let z = s.rng.range(-1.0, 1.0)
+    let a = s.rng.unit() * std.f64.TAU
+    let r = (1.0 - z * z).max(0.0).sqrt()
+    core.vec3(r * a.cos(), r * a.sin(), z)
+}
+
+/// How a handful of chips flies off.
+@derive(Copy) priv struct Throw {
+    count: u32
+    size: f32
+    speed: f32
+    /// 0: a narrow jet, 1: half around, 2: everywhere.
+    spread: f32
+    /// They start this far around the point.
+    scatter: f32 = 0.0
+    /// The share of ore among them.
+    ore: f64 = 0.0
+}
+
+priv fn Rocks.chip(mut s: Rocks, at: math.Vec3, normal: math.Vec3, velocity: math.Vec3, t: Throw) {
+    for _ in 0u32..t.count {
+        let way = normal.add(s.anywhere().scale(t.spread)).normalize_or_zero()
+        let k = s.between(0.0, 1.0)
+        let life = s.between(1.2, 3.4)
+        // Small chips fly fastest.
+        let speed = t.speed * s.between(0.25, 1.0) * (1.3 - 0.8 * k)
+        let own = velocity.add(way.scale(speed))
+        let aside = s.anywhere().scale(t.scatter * s.between(0.0, 1.0))
+        let start = core.turned(math.Quat.IDENTITY, s.anywhere().scale(s.between(0.0, std.f64.PI)))
+        let paint = if s.rng.unit() < t.ore { 3u64 } else { s.rng.below(3) }
+        let c = Chip {
+            at: at.add(aside), velocity: own, start, axis: math.Vec3.new(own.y + 0.13, own.z + 0.31, own.x + 0.17).normalize_or_zero()
+            spin: s.between(-9.0, 9.0), size: t.size * (0.25 + 0.75 * k * k * k), age: 0.0, life, paint
+        }
+        if s.chips.len() < MOST_CHIPS { s.chips.push(c) } else { s.chips[s.next_chip % MOST_CHIPS] = c; s.next_chip = s.next_chip + 1 }
+    }
+}
+
+priv fn Rocks.cloud(mut s: Rocks, at: math.Vec3, velocity: math.Vec3, size: f32, life: f32, opacity: f32) {
+    let p = Cloud { tone: s.between(0.8, 1.1), seed: s.between(0.0, 1.0), age: 0.0, at, velocity, size, life, opacity }
+    if s.clouds.len() < MOST_CLOUDS { s.clouds.push(p) } else { s.clouds[s.next_cloud % MOST_CLOUDS] = p; s.next_cloud = s.next_cloud + 1 }
+}
+
+priv fn Rocks.draw_debris(mut s: Rocks, mut r: engine.Renderer, dt: f32) {
+    for i in 0..s.chips.len() { s.chips[i].age = s.chips[i].age + dt }
+    s.chips.retain({ c => c.age < c.life })
+    for paint in 0..s.chip_models.len() {
+        s.group.clear()
+        for c in s.chips {
+            if c.paint != paint { continue }
+            s.group.push(engine.Object {
+                position: place_of(c.at.add(c.velocity.scale(c.age))), rotation: math.Quat.from_axis_angle(c.axis, c.spin * c.age).mul(c.start)
+                scale: c.size * (1.0 - soft(0.65, 1.0, c.age / c.life)), params: [0.0, 0.0, 0.0, 0.0]
+            })
+        }
+        if !s.group.is_empty() { r.draw(s.chip_models[paint], .Solid, s.group) }
+    }
+    for i in 0..s.clouds.len() { s.clouds[i].age = s.clouds[i].age + dt }
+    s.clouds.retain({ p => p.age < p.life })
+    for p in s.clouds {
+        let progress = p.age / p.life
+        // Thin gas: it shoots out and then hangs.
+        let at = p.at.add(p.velocity.scale(p.life * (1.0 - std.f32.exp(-2.2 * progress)) / 2.2))
+        r.puff(place_of(at), p.size * 0.5 * (0.3 + 0.7 * (1.0 - std.f32.exp(-4.0 * progress))), p.opacity, p.tone, p.seed, progress)
+    }
+}
+
+/// Shows and plays what a rock did.
+pub fn Rocks.tell(mut s: Rocks, mut e: Effects, mut n: Noises, mut sounds: engine.Sounds, what: world.RockEvent) {
+    match what {
+        .Reshaped { rock: id, first, last } => s.reshaped(id, first, last)
+        .Struck { point, normal, velocity, size, power, ore } => {
+            let metres = size.to_f32()
+            let share = if ore { 0.35 } else { 0.0 }
+            if power is .Some(power) {
+                for _ in 0..(2.0 + 3.0 * power).to_u64() { s.chip(point, normal, velocity, Throw { count: 14, size: metres * 0.16, speed: 42.0, spread: 0.9, scatter: metres * 0.6, ore: share }) }
+                for _ in 0..(5.0 + 5.0 * power).to_u64() {
+                    let side = normal.add(s.anywhere().scale(0.9)).normalize_or_zero()
+                    let away = side.scale(s.between(5.0, 16.0))
+                    let wide = metres * s.between(2.2, 4.0)
+                    s.cloud(point.add(side.scale(metres * 0.5)), velocity.add(away), wide, s.between(2.0, 4.2), 0.55)
+                }
+                for _ in 0..(14.0 * power).to_u64() {
+                    let away = normal.add(s.anywhere().scale(0.8)).scale(s.between(20.0, 70.0))
+                    e.spark(point, velocity.add(away), math.Vec3.new(1.0, 0.45, 0.15).scale(4.0), s.between(0.5, 1.4))
+                }
+                n.stone(mut sounds, .Crack, point, 3.0 * power.to_f32(), 1.25 - 0.3 * power.to_f32())
+                return
+            }
+            s.chip(point, normal, velocity, Throw { count: 7, size: metres * 0.34, speed: 26.0, spread: 0.75, scatter: metres * 0.4, ore: share })
+            let away = normal.scale(s.between(4.0, 9.0))
+            let wide = metres * s.between(4.0, 6.5)
+            s.cloud(point.add(normal.scale(metres * 0.5)), velocity.add(away), wide, s.between(0.9, 1.7), 0.5)
+            for _ in 0..3 {
+                let away = normal.add(s.anywhere().scale(0.6)).scale(s.between(30.0, 80.0))
+                e.spark(point, velocity.add(away), math.Vec3.new(1.0, 0.7, 0.4).scale(3.0), s.between(0.1, 0.3))
+            }
+        }
+        .Chipped { point, normal, velocity, size } => s.chip(point, normal, velocity, Throw { count: 4, size: size.to_f32() * 0.25, speed: 18.0, spread: 0.9 })
+        .Breaking { position, radius, .. } => n.stone(mut sounds, .Split, position, 5.0, (1.5 - radius * 0.015).clamp(0.75, 1.4).to_f32())
+        .Vented { point, way, velocity, radius } => {
+            let metres = radius.to_f32()
+            let away = way.scale(s.between(3.0, 9.0))
+            s.cloud(point, velocity.add(away), metres * s.between(0.35, 0.7), 1.6, 0.4)
+            s.chip(point, way, velocity, Throw { count: 3, size: metres * 0.02 + 0.1, speed: 14.0, spread: 0.8, scatter: metres * 0.05 })
+        }
+        .Broke { position, velocity, radius, pieces, ore } => {
+            // A small one flies apart completely, with a sound of its own.
+            let strength: f64 = if pieces == 0 { 0.75 } else { 1.0 }
+            let metres = radius.to_f32()
+            for _ in 0..(5.0 * strength).to_u64() {
+                s.chip(position, math.Vec3.Y, velocity, Throw { count: 14, size: std.f32.clamp(metres * 0.05, 0.3, 1.6), speed: 16.0 + metres * 0.7, spread: 3.0, scatter: metres * 0.8, ore: if ore { 0.35 } else { 0.0 } })
+            }
+            for _ in 0..(16.0 * strength).to_u64() {
+                let way = s.anywhere()
+                let from = position.add(way.scale(metres * s.between(0.2, 0.9)))
+                let away = way.scale(s.between(2.0, 6.0 + radius * 0.25))
+                let wide = metres * s.between(0.7, 1.35)
+                s.cloud(from, velocity.add(away), wide, s.between(2.5, 5.5), 0.5)
+            }
+            if pieces == 0 { n.stone(mut sounds, .Burst, position, 4.0, (1.25 - radius * 0.04).clamp(0.8, 1.3).to_f32()) }
+        }
+        .Crumbled { position, velocity, radius, ore } => {
+            let metres = radius.to_f32()
+            s.chip(position, math.Vec3.Y, velocity, Throw { count: 12, size: metres * 0.5, speed: 9.0, spread: 3.0, scatter: metres * 0.6, ore: if ore { 0.4 } else { 0.0 } })
+            for _ in 0..3 {
+                let away = s.anywhere().scale(4.0)
+                let wide = metres * s.between(3.0, 5.0)
+                s.cloud(position, velocity.add(away), wide, s.between(1.0, 2.2), 0.5)
+            }
+            n.stone(mut sounds, .Crumble, position, -4.0, 1.0)
+        }
+        .Collected { position, .. } => n.stone(mut sounds, .Collect, position, -4.0, 1.0)
+    }
+}

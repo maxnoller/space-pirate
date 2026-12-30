@@ -1,0 +1,353 @@
+/// Every sentence that the galaxy says, once: with one unit and with many, with odd names and with names missing.
+namespace sim
+
+/// What was said and booked since the last time.
+priv fn said(mut g: Galaxy) -> Vec<str> {
+    let out: Vec<str> = []
+    for event in g.events {
+        match event {
+            .Message { text, .. } => out.push(text.clone())
+            .CreditsChanged { reason, .. } => out.push(reason.clone())
+            _ => {}
+        }
+    }
+    g.events = []
+    for text in out { assert core.fault_in(text) == "" }
+    out
+}
+
+/// Forgets what was said.
+priv fn hush(mut g: Galaxy) { g.events = [] }
+
+test "orders in words" {
+    let g = peaceful_galaxy()
+    let ship = company_ship(mut g, .Burrow, hub_of(g))
+    let id = g.ships[ship].id
+    g.ships[ship].name = "O'Neill & Sons"
+    let ringworks = g.stations.find_index({ s => s.name == "Ringworks" }) ?? 0
+    let hub = hub_of(g)
+    let position = math.Vec3.ZERO
+    let mine = Order.Mine { sector: 2, ware: .Some(.Ore), station: .None, max_jumps: 3 }
+    let texts: [(Order, str); 19] = [
+        (.Hold, "Hold position")
+        (.Move { sector: 2, position }, "Fly to The Shoals")
+        (.Dock { station: hub }, "Dock at Lantern Station")
+        (.Trade { ware: .HullParts, amount: 1, from: .Some(hub), to: .Some(ringworks) }, "Trade run: Hull Parts from Lantern Station to Ringworks")
+        (.Trade { ware: .HullParts, amount: 1, from: .None, to: .Some(ringworks) }, "Trade run: Hull Parts to Ringworks")
+        (.Trade { ware: .Ore, amount: 9, from: .Some(hub), to: .None }, "Trade run: Ore from Lantern Station")
+        (.AutoTrade(Route {}), "Trade automatically")
+        (.Supply { station: ringworks, route: Route {} }, "Supply Ringworks")
+        (mine, "Mine Ore in The Shoals")
+        (.Mine { sector: 2, ware: .None, station: .None, max_jumps: 3 }, "Mine in The Shoals")
+        (.Mine { sector: 2, ware: .Some(.Ice), station: .Some(ringworks), max_jumps: 3 }, "Mine Ice in The Shoals for Ringworks")
+        (.Patrol { sector: 0, home: 0, fleet: false }, "Patrol in Cinder Reach")
+        (.Escort { ship: .Some(id), any: false }, "Escort O'Neill & Sons")
+        (.Escort { ship: .None, any: true }, "Escort a lost ship")
+        (.Attack { ship: id }, "Attack O'Neill & Sons")
+        (.Attack { ship: 999_999 }, "Attack a lost ship")
+        (.Raid { home: 0, wing: 1 }, "Raid")
+        (.WaitFor { ship: g.player, until: .None }, "Wait for Marlin")
+        (.WaitFor { ship: 999_999, until: .None }, "Wait for a lost ship")
+    ]
+    for (order, text) in texts {
+        assert g.order_text(order) == text
+        assert core.fault_in(text) == ""
+    }
+
+    assert g.ship_status(id) == "Docked at Lantern Station"
+    assert g.ship_status(999_999) == "Lost"
+    g.ships[ship].docked = .None
+    let doing: [(Task, str); 9] = [
+        (.Dock { station: ringworks, position, landing: false }, "Flying to Ringworks")
+        (.Gate { to: 2, position }, "Heading for the gate to The Shoals")
+        (.Attack { ship: g.player, position }, "Attacking Marlin")
+        (.Attack { ship: 999_999, position }, "Attacking a target")
+        (.Flee { station: .None, gate: .None, position }, "Fleeing")
+        (.Mine { position }, "Mining")
+        (.Goto { position, follow: .Some(id) }, "Escorting")
+        (.Goto { position, follow: .None }, "In flight")
+        (.Idle, "Waiting")
+    ]
+    for (task, text) in doing {
+        g.ships[ship].task = task
+        assert g.ship_status(id) == text && core.fault_in(text) == ""
+    }
+    g.ships[ship].plan.searching = true
+    assert g.ship_status(id) == "Looking for a trade"
+}
+
+test "trade and the company in words" {
+    let g = peaceful_galaxy()
+    let hub = hub_of(g)
+    let yard = station_of(g, .Shipyard, .None)
+    let ship = company_ship(mut g, .Mule, hub)
+    let id = g.ships[ship].id
+    g.rename_ship(id, "  The\nWidow's \"Son\"  ")?
+    assert g.ships[ship].name == "TheWidow's \"Son\""
+    g.ships[ship].name = "7"
+    hush(mut g)
+
+    record_trade(mut g, ship, hub, .Sell, .HullParts, 1, 210)
+    record_trade(mut g, ship, hub, .Sell, .Ore, 1250, 12)
+    assert said(mut g) == ["7 sold 1 unit of Hull Parts at Lantern Station for 210 Cr", "7 sold 1,250 Ore at Lantern Station for 15,000 Cr"]
+    for shelf in mut g.stations[hub].shelves { shelf.stock = shelf.capacity * 0.5 }
+    let goods = g.stations[hub].shelves.find({ shelf => g.stations[hub].sells(shelf.ware) && g.stations[hub].buys(shelf.ware) })
+    assert goods is .Some(_)
+    let .Some(shelf) = goods else { return }
+    let name = shelf.ware.name()
+    buy(mut g, ship, shelf.ware, 1)?
+    buy(mut g, ship, shelf.ware, 2)?
+    sell(mut g, ship, shelf.ware, 1)?
+    let texts = said(mut g)
+    assert texts[0] == "Bought 1 unit of $name" && texts[1] == "Bought 2 $name"
+    assert texts.contains("Sold 1 unit of $name")
+
+    let bought = g.buy_ship(yard, .Tern)?
+    assert said(mut g) == ["Bought Tern $bought", "Tern $bought is ready at ${g.stations[yard].name}"]
+    let other = g.slot(bought) ?? 0
+    g.ships[other].hull = 0.5
+    g.repair_ship(bought)?
+    g.sell_ship(bought)?
+    assert said(mut g) == ["Repaired Tern $bought", "Sold Tern $bought"]
+
+    g.advance(10.0)
+    g.ships[ship].pilot = ""
+    hush(mut g)
+    g.hire_pilot(id, .None)?
+    let pilot = g.ships[ship].pilot.clone()
+    assert said(mut g) == ["Hired $pilot"]
+    pay_wages(mut g)
+    assert said(mut g) == ["Pilot wages"]
+    let credits = g.credits
+    g.credits = 0
+    for _ in 0..3 { pay_wages(mut g) }
+    let unpaid = "You cannot pay your pilots"
+    assert said(mut g) == [unpaid.clone(), unpaid.clone(), unpaid, "$pilot has quit"]
+    g.credits = credits
+
+    g.ships[ship].cargo = [data.Amount { ware: .Veil, units: 1 }]
+    let tries: u64 = 0
+    while !g.ships[ship].cargo.is_empty() && tries < 200 {
+        customs(mut g, ship, hub)
+        tries += 1
+    }
+    assert said(mut g) == ["Customs seized 1 unit of Veil aboard 7", "Fine for smuggling"]
+}
+
+test "stations in words" {
+    let g = peaceful_galaxy()
+    let hub = hub_of(g)
+    let place = Place { sector: 0, position: core.vec3(0.0, 9000.0, 0.0) }
+    hush(mut g)
+    let site = g.build_station(.Refinery, place)?
+    let name = g.stations[site].name.clone()
+    assert said(mut g) == ["Founded $name", "Construction of $name has begun in Cinder Reach"]
+    g.transfer_station_credits(site, 1)?
+    g.transfer_station_credits(site, -1)?
+    assert said(mut g) == ["Transfer to $name", "Transfer from $name"]
+    for shelf in mut g.stations[site].shelves { shelf.stock = shelf.capacity }
+    g.stations[site].credits = 0
+    construct(mut g, site)
+    assert said(mut g) == ["$name has all its materials and is being assembled"]
+    g.time += 100_000.0
+    construct(mut g, site)
+    let texts = said(mut g)
+    assert texts.len() == 2 && texts[0].starts_with("$name needs working capital: transfer about ") && texts[0].ends_with(",000 Cr")
+    assert texts[1] == "$name is finished in Cinder Reach"
+    g.stations[site].credits = 10_000_000
+    update_company(mut g)
+    assert said(mut g)[0] == "Income of $name"
+
+    let ship = company_ship(mut g, .Mule, hub)
+    g.ships[ship].deal = .Some(Deal { ware: .Silicates, amount: 1, from: .Some(hub), to: .None })
+    set_stock(mut g, hub, .Silicates, 0.0)
+    let _ = run_deal(mut g, ship)
+    assert said(mut g) == ["${g.ships[ship].name} could not buy Silicates at Lantern Station"]
+}
+
+test "fights in words" {
+    let g = peaceful_galaxy()
+    let hub = hub_of(g)
+    let own = g.player_slot() ?? 0
+    let pirate = ship_at(mut g, .Jackal, 2, math.Vec3.ZERO, .RedWake, .Hold)
+    let freighter = ship_at(mut g, .Mule, 2, math.Vec3.ZERO, .Player, .Hold)
+    let second = ship_at(mut g, .Mule, 2, math.Vec3.ZERO, .Player, .Hold)
+    let (a, b, c) = (g.ships[pirate].id, g.ships[freighter].id, g.ships[second].id)
+    hush(mut g)
+    react(mut g, freighter, pirate)
+    destroy(mut g, freighter, .Some(pirate))
+    destroy(mut g, second, .None)
+    assert said(mut g) == ["Mule $b is under attack in The Shoals", "Mule $b was destroyed in The Shoals by Jackal $a", "Mule $c was destroyed in The Shoals"]
+
+    g.ships[pirate].cargo = [data.Amount { ware: .HullParts, units: 2 }, data.Amount { ware: .Food, units: 6 }]
+    g.ships[pirate].sector = 0
+    destroy(mut g, pirate, .Some(own))
+    let texts = said(mut g)
+    assert texts[0] == "Salvaged 1 unit of Hull Parts, 3 Food Rations" && texts[1] == "Bounty for Jackal $a"
+    assert texts[2].starts_with("Jackal $a destroyed. Bounty: ") && texts[2].contains(",")
+
+    g.last_station = .Some(hub)
+    destroy(mut g, own, .None)
+    let texts = said(mut g)
+    assert texts[0] == "Insurance deductible for Marlin"
+    assert texts[1].starts_with("The insurance replaced Marlin for ") && texts[1].ends_with(" Cr. You are at Lantern Station")
+    g.credits = 0
+    destroy(mut g, g.player_slot() ?? 0, .None)
+    assert said(mut g) == ["Pilots' relief fund", "The insurance could only offer a Skiff. You are at Lantern Station"]
+}
+
+test "factions in words" {
+    let g = peaceful_galaxy()
+    for (faction, now, no_longer, friend) in [
+        (data.Faction.FreeHaulers, "Free Haulers now treat you as an enemy", "Free Haulers no longer treat you as an enemy", "Free Haulers count you among their friends"),
+        (data.Faction.Halcyon, "Halcyon Accord now treats you as an enemy", "Halcyon Accord no longer treats you as an enemy", "Halcyon Accord counts you among its friends"),
+    ] {
+        g.factions[faction.tag()].reputation = 0.0
+        hush(mut g)
+        g.change_reputation(faction, -1.0)
+        assert said(mut g) == [now.clone()]
+        g.settle_fine(faction)?
+        assert said(mut g) == ["Settled charges with ${faction.name()}", no_longer.clone()]
+        g.change_reputation(faction, 1.0)
+        assert said(mut g) == [friend.clone()]
+    }
+    set_relation(mut g, .FreeHaulers, .Korrin, -0.9)
+    set_relation(mut g, .FreeHaulers, .Korrin, 0.0)
+    assert said(mut g) == ["War: Free Haulers and Korrin Hegemony have broken off all contact", "Ceasefire between Free Haulers and Korrin Hegemony"]
+    g.sectors[1].owner = .Korrin
+    capture(mut g, 1, .FreeHaulers)
+    capture(mut g, 1, .Korrin)
+    assert said(mut g) == ["Free Haulers have taken Halden's Ring from Korrin Hegemony", "Korrin Hegemony has taken Halden's Ring from Free Haulers"]
+
+    // Whatever is missing and wherever: the kinds of stations and wares are put in by the galaxy.
+    let seen: Vec<str> = []
+    for ware in [data.Ware.HullParts, .Ice, .WeaponParts, .Medicine, .Fuel] {
+        for i in 0..g.stations.len() {
+            let is_it = g.stations[i].shelves.map({ shelf => shelf.ware }).contains(ware)
+            if is_it { set_stock(mut g, i, ware, 0.0) }
+        }
+        let .Some((_, kind)) = scarcest_ware(g) else { continue }
+        for owner in [data.Faction.FreeHaulers, .Meridian] {
+            let is_or_are = owner.does("is", "are")
+            seen.push("$is_or_are building ${core.with_article(kind.name())}")
+        }
+    }
+    g.time = 4000.0
+    expand(mut g)
+    let texts = said(mut g)
+    assert texts.len() == 1 && texts[0].contains(" building a") && texts[0].contains(": there is a shortage of ")
+    for text in seen { assert core.fault_in(text) == "" }
+
+    let ship = company_ship(mut g, .Mule, hub_of(g))
+    g.ships[ship].docked = .None
+    let host = g.stations.find_index({ s => s.owner == .FreeHaulers }) ?? 0
+    g.factions[data.Faction.FreeHaulers.tag()].reputation = -1.0
+    refresh_hostility(mut g)
+    dock(mut g, ship, host)
+    assert said(mut g) == ["Free Haulers refuse docking"]
+}
+
+test "missions in words" {
+    let g = peaceful_galaxy()
+    let hub = hub_of(g)
+    // Until freighters are under way.
+    for _ in 0..60 { g.advance(10.0) }
+    g.missions.clear()
+    hush(mut g)
+    for _ in 0..40 {
+        for i in 0..g.stations.len() { for shelf in mut g.stations[i].shelves { shelf.stock = shelf.capacity * g.rng.unit() * 0.5 } }
+        // Holds from one unit to many.
+        let hold = g.rng.range(1.0, 30.0) * g.rng.range(1.0, 30.0)
+        offer_delivery(mut g, 0, hold)
+        offer_courier(mut g, 0)
+        offer_patrol(mut g, 0)
+        offer_escort(mut g, 0)
+        g.missions.retain { m => m.kind != .Supply }
+        offer_supply(mut g, 0, hold)
+        for m in g.missions { assert core.fault_in(m.title) == "" && core.fault_in(m.text) == "" }
+    }
+    for kind in [Kind.Deliver, .Courier, .Patrol, .Escort, .Supply] { assert g.missions.any({ m => m.kind == kind }) }
+    for step in [Step.Dock, .Trade, .Fight, .Freighter, .Automate] {
+        let s = story(step)
+        assert core.fault_in(s.title) == "" && core.fault_in(s.text) == ""
+    }
+
+    // With its usual name, with one of its own, and without a pilot.
+    for (name, pilot, title, text) in [
+        ("", "Tova Birk", "Wanted: Tova Birk", "Tova Birk flies the Jackal ID for the Red Wake and was last seen in The Shoals. Destroy the ship."),
+        ("Stray Jackal", "Tova Birk", "Wanted: Tova Birk", "Tova Birk flies the Stray Jackal for the Red Wake and was last seen in The Shoals. Destroy the ship."),
+        ("Nightingale", "Tova Birk", "Wanted: Tova Birk", "Tova Birk flies the Jackal Nightingale for the Red Wake and was last seen in The Shoals. Destroy the ship."),
+        ("", "", "Wanted: Jackal ID", "The Jackal ID flies for the Red Wake and was last seen in The Shoals. Destroy the ship."),
+    ] {
+        for pirate in g.ships_of(.RedWake) { let _ = take_ship(mut g, pirate) }
+        g.missions.clear()
+        let ship = ship_at(mut g, .Jackal, 2, math.Vec3.ZERO, .RedWake, .Hold)
+        if name != "" { g.ships[ship].name = name.clone() }
+        g.ships[ship].pilot = pilot.clone()
+        for _ in 0..200 { if g.missions.is_empty() { offer_bounty(mut g, 0) } }
+        let id = g.ships[ship].id
+        assert g.missions[0].title == title.replace("ID", "$id") && g.missions[0].text == text.replace("ID", "$id")
+    }
+
+    // How they end.
+    let ends = g.missions[0].clone()
+    let prey = slot_of(g, ends.ship) ?? 0
+    let name = g.ships[prey].name.clone()
+    hush(mut g)
+    for (kind, is_ours, text) in [
+        (Kind.Bounty, false, "Somebody else got to $name first"), (Kind.Escort, false, "$name was lost"),
+        (Kind.Bounty, true, "Mission complete: Wanted: $name (+1,000 Cr)"),
+    ] {
+        g.missions = [Mission { kind, state: .Active, reward: 1000, client: .None, ..ends.clone() }]
+        let lost = g.ships[prey].clone()
+        missions_after_loss(mut g, lost, if is_ours { g.player_slot() } else { .None })
+        let texts = said(mut g)
+        assert texts[texts.len() - 1] == text
+    }
+    let id = ends.id
+    g.missions = [Mission { state: .Active, client: .None, ..ends.clone() }]
+    g.abandon_mission(id)?
+    assert said(mut g) == ["Mission abandoned: Wanted: $name"]
+    g.missions = [Mission { state: .Active, deadline: .Some(1.0), client: .None, ..ends.clone() }]
+    g.time = 100.0
+    update_missions(mut g)
+    assert said(mut g) == ["Out of time: Wanted: $name"]
+    g.missions = [Mission { kind: .Escort, state: .Active, station: .Some(hub), under_way: 10.0, client: .None, ..ends.clone() }]
+    missions_after_docking(mut g, prey, hub)
+    assert said(mut g) == ["$name made it without you"]
+    g.missions = [Mission { kind: .Supply, state: .Active, station: .Some(hub), client: .None, ..ends.clone() }]
+    supply_missions_end(mut g, hub)
+    assert said(mut g) == ["Lantern Station was finished without your delivery"]
+}
+
+test "refusals in words" {
+    let g = peaceful_galaxy()
+    let hub = hub_of(g)
+    let own = g.player
+    let host = g.stations.find_index({ s => s.owner == .FreeHaulers }) ?? 0
+    let name = g.stations[host].name.clone()
+    g.ships[g.slot(own) ?? 0].docked = .Some(host)
+    let odd = [w for w in data.WARES if !g.stations[host].buys(w)][0]
+    let missing = [w for w in data.WARES if !g.stations[host].sells(w)][0]
+    assert order_problem(g, own, .Trade { ware: missing, amount: 1, from: .Some(host), to: .None }) == "$name does not sell ${missing.name()}"
+    assert order_problem(g, own, .Trade { ware: odd, amount: 1, from: .None, to: .Some(host) }) == "$name does not buy ${odd.name()}"
+    let near = Place { sector: g.stations[host].sector, position: g.stations[host].position }
+    g.sectors[near.sector].known = true
+    assert site_problem(g, .Refinery, near) == "Too close to $name"
+    g.sectors[near.sector].owner = .FreeHaulers
+    g.factions[data.Faction.FreeHaulers.tag()].reputation = -1.0
+    refresh_hostility(mut g)
+    assert site_problem(g, .Refinery, near) == "Free Haulers do not let you build here"
+    assert order_problem(g, own, .Dock { station: host }) == "Free Haulers refuse docking"
+    let yard = station_of(g, .Shipyard, .None)
+    g.stations[yard].owner = .FreeHaulers
+    assert purchase_problem(mut g, yard, .Tern) == "Free Haulers do not deal with you"
+    assert g.ships_for_sale(yard).any({ offer => offer.problem == .Some("Only for friends of Free Haulers") })
+    let _ = hub
+}
+
+/// Why a yard does not sell, or nothing.
+priv fn purchase_problem(mut g: Galaxy, yard: u64, class: data.ShipClass) -> str {
+    let _ = g.buy_ship(yard, class) catch { Refused { why } => { return why } }
+    ""
+}

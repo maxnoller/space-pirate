@@ -1,0 +1,229 @@
+/// What comes off rocks: loose lumps that tumble about, and ore that ships pick up.
+namespace world
+
+/// A lump of rock too small to be dug into. It bursts when shot, and goes after a while.
+pub struct Lump {
+    pub id: u32
+    /// In `space.bodies`: where it is, how it moves, its shape and its size.
+    pub body: u32
+    /// Which of the `LUMP_SHAPES` shapes it has.
+    pub shape: u64
+    pub radius: f64
+    pub vein: Option<Vein>
+    /// It is drawn this much smaller: lumps that go shrink away.
+    pub size: f64 = 1.0
+    age: f64 = 0.0
+    health: f64
+    is_leaving: bool = false
+}
+
+/// A chunk of ore. It is not solid: ships that come close pull it in.
+pub struct Ore {
+    pub ware: data.Ware
+    pub units: i64
+    pub position: math.Vec3
+    pub velocity: math.Vec3
+    pub rotation: math.Quat = math.Quat.IDENTITY
+    pub spin: math.Vec3
+    age: f32 = 0.0
+}
+
+pub const LUMP_SHAPES: u64 = 6
+priv const MOST_LUMPS: u64 = 44
+/// Lumps, and pieces of broken rocks.
+priv const MOST_LOOSE: u64 = 60
+/// Seconds
+priv const LUMP_LIFE: f64 = 75.0
+priv const LUMP_DRAG: f32 = 0.03
+priv const MOST_ORE: u64 = 24
+priv const ORE_LIFE: f32 = 240.0
+/// Ships closer than this pull ore in, and closer than that they have it. Metres.
+priv const PULL_RANGE: f64 = 110.0
+priv const COLLECT_RANGE: f64 = 13.0
+
+fn World.add_lump(mut w: World, position: math.Vec3, velocity: math.Vec3, radius: f64, vein: Option<Vein>) {
+    if radius < 0.3 { return }
+    if w.lumps.len() >= MOST_LUMPS {
+        // Make room for the next ones, but never let everything vanish at once.
+        if w.count_loose() > MOST_LOOSE / 2 { let _ = w.retire_lump() }
+        return
+    }
+    let shape = w.rng.below(LUMP_SHAPES)
+    let id = w.next_id
+    w.next_id += 1
+    let body = loose_body(.Lump(id), w.solids.lumps[shape], radius, 20.0)
+    body.scale = radius.to_f32()
+    body.position = position
+    body.rotation = core.turned(math.Quat.IDENTITY, random_way(mut w.rng).scale((w.rng.unit() * std.f64.PI).to_f32()))
+    body.velocity = velocity
+    body.spin = random_way(mut w.rng).scale((w.rng.range(0.5, 4.0) / radius.sqrt().max(0.6)).to_f32())
+    w.lumps.push(Lump { body: w.space.add(body), health: 6.0 + radius * 14.0, id, shape, radius, vein })
+    w.limit_debris()
+}
+
+/// A round hits a lump.
+priv fn strike_lump(mut w: World, i: u64, round: Round, hit: collide.Hit) {
+    let info = data.WEAPONS[round.weapon.tag()]
+    let power = round.power.to_f64()
+    let push = (if info.blast is .Some(_) { 6000.0 * power } else { 260.0 }) * w.lumps[i].radius.min(1.0)
+    let b = w.lumps[i].body
+    w.space.bodies[b].push(round.way.scale(push.to_f32()), hit.point)
+    let velocity = w.space.bodies[b].velocity
+    w.events.push(.Rock(.Chipped { point: hit.point, normal: hit.normal, size: w.lumps[i].radius, velocity }))
+    w.lumps[i].health -= info.damage * power
+    if w.lumps[i].health > 0.0 { return }
+    let radius = w.lumps[i].radius
+    let position = w.space.bodies[b].middle()
+    w.events.push(.Rock(.Crumbled { ore: w.lumps[i].vein is .Some(_), position, velocity, radius }))
+    if w.lumps[i].vein is .Some(vein) { w.free_ore(vein.ware, 4.19 * radius * radius * radius * vein.density, position, velocity) }
+    w.remove_lump(i)
+}
+
+priv fn World.remove_lump(mut w: World, i: u64) {
+    w.space.remove(w.lumps[i].body)
+    let _ = w.lumps.try_remove(i)
+}
+
+priv fn run_lumps(mut w: World, dt: f64) {
+    let i = w.lumps.len()
+    while i > 0 {
+        i -= 1
+        w.lumps[i].age += dt
+        if w.lumps[i].is_leaving {
+            w.lumps[i].size -= dt / 1.2
+            if w.lumps[i].size <= 0.0 { w.remove_lump(i) }
+        } else if w.lumps[i].age > LUMP_LIFE {
+            w.lumps[i].is_leaving = true
+            w.space.fade(w.lumps[i].body)
+        }
+    }
+}
+
+/// Lumps and pieces that will stay for now.
+fn World.count_loose(w: World) -> u64 {
+    w.lumps.count({ l => !l.is_leaving }) + w.rocks.count({ r => r.kind is .None && r.mood != .Leaving })
+}
+
+/// Sends the oldest away if there are too many.
+fn World.limit_debris(mut w: World) {
+    while w.count_loose() > MOST_LOOSE {
+        if w.retire_lump() { continue }
+        let oldest: Option<u64> = .None
+        let most = -std.f64.INFINITY
+        for i in 0..w.rocks.len() {
+            let r = w.rocks[i]
+            // Small ones first.
+            if r.kind is .None && r.mood == .Whole && r.age - r.radius > most {
+                most = r.age - r.radius
+                oldest = .Some(i)
+            }
+        }
+        let .Some(i) = oldest else { return }
+        w.rocks[i].mood = .Leaving
+        w.rocks[i].is_busy = true
+        w.space.fade(w.rocks[i].body)
+    }
+}
+
+/// Sends the oldest lump away; false if there is none.
+priv fn World.retire_lump(mut w: World) -> bool {
+    let oldest: Option<u64> = .None
+    let most = -1.0
+    for i in 0..w.lumps.len() {
+        if !w.lumps[i].is_leaving && w.lumps[i].age > most {
+            most = w.lumps[i].age
+            oldest = .Some(i)
+        }
+    }
+    let .Some(i) = oldest else { return false }
+    w.lumps[i].is_leaving = true
+    w.space.fade(w.lumps[i].body)
+    true
+}
+
+/// A blast shoves loose things away, except the rock it went off at.
+fn World.push_loose(mut w: World, point: math.Vec3, reach: f64, speed: f64, except: u32) {
+    for lump in w.lumps { shove(mut w.space.bodies[lump.body], lump.radius, point, reach, speed) }
+    for rock in w.rocks { if rock.kind is .None && rock.id != except { shove(mut w.space.bodies[rock.body], rock.radius, point, reach, speed) } }
+}
+
+priv fn shove(mut b: collide.Body, radius: f64, point: math.Vec3, reach: f64, speed: f64) {
+    let off = b.middle().sub(point)
+    let gap = (off.length().to_f64() - radius).max(0.0)
+    if gap >= reach { return }
+    b.velocity = b.velocity.add(off.normalize_or_zero().scale((speed * (1.0 - gap / reach) * (1.5 / radius).min(1.0)).to_f32()))
+}
+
+// --- Ore --------------------------------------------------------------------------------------------------
+
+/// Ore comes loose. Chunks hold whole units; the rest is kept for the next time.
+fn World.free_ore(mut w: World, ware: data.Ware, units: f64, position: math.Vec3, velocity: math.Vec3) {
+    let kind = ware.tag()
+    w.bank[kind] += units
+    let whole = w.bank[kind].floor().to_i64()
+    w.bank[kind] -= whole.to_f64()
+    let count = std.num.min((whole + 3) / 4, 4)
+    for i in 0..count {
+        let share = whole / count + if i < whole % count { 1 } else { 0 }
+        w.add_ore(Ore {
+            units: share
+            velocity: velocity.add(random_way(mut w.rng).scale(w.rng.range(1.5, 5.0).to_f32()))
+            spin: random_way(mut w.rng).scale(w.rng.range(0.4, 1.6).to_f32())
+            ware, position
+        })
+    }
+}
+
+priv fn World.add_ore(mut w: World, move new: Ore) {
+    if w.ore.len() >= MOST_ORE {
+        // Full: into a chunk of the same kind.
+        if w.ore.find_index({ o => o.ware == new.ware }) is .Some(i) {
+            w.ore[i].units += new.units
+            return
+        }
+        let _ = w.ore.try_remove(0)
+    }
+    w.ore.push(new)
+}
+
+priv fn run_ore(mut w: World, dt: f64) {
+    let i = w.ore.len()
+    while i > 0 {
+        i -= 1
+        w.ore[i].age += dt.to_f32()
+        if w.pull_ore(i, dt) is .Some(ship) {
+            w.events.push(.Rock(.Collected { units: w.ore[i].units, ware: w.ore[i].ware, position: w.ore[i].position, ship }))
+            let _ = w.ore.try_remove(i)
+        } else if w.ore[i].age > ORE_LIFE {
+            let _ = w.ore.try_remove(i)
+        }
+    }
+}
+
+/// Moves a chunk for a step, towards the nearest ship if one is close. Gives the ship that has it now.
+priv fn World.pull_ore(mut w: World, i: u64, dt: f64) -> Option<u32> {
+    let position = w.ore[i].position
+    let velocity = w.ore[i].velocity
+    let nearest: Option<u64> = .None
+    let gap = PULL_RANGE
+    for k in 0..w.crafts.len() {
+        let distance = w.crafts[k].ship.position.distance(position).to_f64()
+        if distance < gap && !w.crafts[k].held {
+            gap = distance
+            nearest = .Some(k)
+        }
+    }
+    if nearest is .Some(k) {
+        if gap < COLLECT_RANGE { return .Some(w.crafts[k].ship.id) }
+        // The closer the faster, as seen from the ship.
+        let way = (w.crafts[k].ship.position.sub(position)).scale(1.0 / gap.to_f32())
+        let wanted = w.crafts[k].ship.velocity.add(way.scale(std.f64.lerp(70.0, 12.0, gap / PULL_RANGE).to_f32()))
+        velocity = velocity.lerp(wanted, (dt * std.f64.lerp(9.0, 1.5, gap / PULL_RANGE)).min(1.0).to_f32())
+    } else {
+        velocity = velocity.scale((1.0 - (dt * 0.25).min(1.0)).to_f32())
+    }
+    w.ore[i].velocity = velocity
+    w.ore[i].position = position.add(velocity.scale(dt.to_f32()))
+    w.ore[i].rotation = core.turned(w.ore[i].rotation, w.ore[i].spin.scale(dt.to_f32()))
+    .None
+}

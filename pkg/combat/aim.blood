@@ -1,0 +1,84 @@
+namespace combat
+
+/// Seconds until a round fired now at `speed` meets a target at `offset` that moves with `velocity`, both seen
+/// from the ship that fires. Nothing if it cannot catch it.
+pub fn meeting_time(offset: math.Vec3, velocity: math.Vec3, speed: f64) -> Option<f64> {
+    let a = velocity.length_sq().to_f64() - speed * speed
+    let b = 2.0 * offset.dot(velocity).to_f64()
+    let c = offset.length_sq().to_f64()
+    if a.abs() < 0.001 { return if b < 0.0 { .Some(-c / b) } else { .None } }
+    let square = b * b - 4.0 * a * c
+    if square < 0.0 { return .None }
+    let root = square.sqrt()
+    let one = (-b - root) / (2.0 * a)
+    let other = (-b + root) / (2.0 * a)
+    let (first, last) = if one <= other { (one, other) } else { (other, one) }
+    if first >= 0.0 { .Some(first) } else if last >= 0.0 { .Some(last) } else { .None }
+}
+
+/// The point to aim at, seen from the gun, so that a round of this weapon meets the target. Rounds have the
+/// ship's velocity as well. Nothing if the target is out of reach.
+pub fn lead(offset: math.Vec3, velocity: math.Vec3, weapon: data.WeaponInfo) -> Option<math.Vec3> {
+    let .Some(time) = meeting_time(offset, velocity, weapon.muzzle_speed) else { return .None }
+    if time <= weapon.lifetime { .Some(offset.add(velocity.scale(time.to_f32()))) } else { .None }
+}
+
+/// Bends the shots of a gun towards the point where they meet the target; it never steers the ship.
+@derive(Copy, Eq, Show, std.EnumTag, core.Saved)
+pub enum Assist { Off, Low, High }
+
+priv const DEGREE: f64 = std.f64.PI / 180.0
+
+/// The error in radians that is corrected completely. A shot is never bent further than this.
+pub fn Assist.full_angle(a: Assist) -> f64 {
+    match a {
+        .Off => 0.0
+        .Low => 1.2 * DEGREE
+        .High => 3.0 * DEGREE
+    }
+}
+
+/// Shots further off are left alone. At least twice the full angle, so that they do not race across the target
+/// when the nose crosses the zone in which the correction fades.
+priv fn Assist.cone(a: Assist) -> f64 {
+    match a {
+        .Off => 0.0
+        .Low => 3.0 * DEGREE
+        .High => 7.0 * DEGREE
+    }
+}
+
+/// How far a shot that is `error` radians off gets bent.
+pub fn Assist.bend(a: Assist, error: f64) -> f64 {
+    let full = a.full_angle()
+    let cone = a.cone()
+    if error <= full {
+        error
+    } else if error < cone {
+        full * (1.0 - std.f64.smoothstep(full, cone, error))
+    } else {
+        0.0
+    }
+}
+
+/// Where to fire, length 1: `ahead` is where the gun points and `lead` the point that hits. Random spread
+/// comes after this.
+pub fn Assist.direction(a: Assist, ahead: math.Vec3, lead: Option<math.Vec3>) -> math.Vec3 {
+    if a == .Off { return ahead }
+    let .Some(point) = lead else { return ahead }
+    let aim = point.normalize_or_zero()
+    if aim.length_sq() == 0.0 { return ahead }
+    let error = core.angle_between(ahead, aim).to_f64()
+    let bend = a.bend(error)
+    if bend <= 0.0 { return ahead }
+    if bend >= error { return aim }
+    core.slerp(ahead, aim, (bend / error).to_f32()).normalize_or_zero()
+}
+
+/// Whether the next shot goes exactly to the point that hits.
+pub fn Assist.holds(a: Assist, ahead: math.Vec3, lead: Option<math.Vec3>) -> bool {
+    if a == .Off { return false }
+    let .Some(point) = lead else { return false }
+    let aim = point.normalize_or_zero()
+    aim.length_sq() > 0.0 && core.angle_between(ahead, aim).to_f64() <= a.full_angle()
+}

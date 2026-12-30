@@ -1,0 +1,5 @@
+/// Rocks: their outline, the grid of distances that can be dug into and broken, and the surface of it. Pure.
+Package {
+    name: "rock"
+    deps: [Dep { name: "core" }, Dep { name: "math", source: .Blood }]
+}

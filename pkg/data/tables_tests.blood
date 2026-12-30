@@ -1,0 +1,74 @@
+/// The tables must fit together, whatever numbers are in them.
+namespace data
+
+test "every ware has a price range, a volume and a name of its own" {
+    for w in WARES {
+        assert 0 < w.low() && w.low() < w.average() && w.average() < w.high()
+        assert w.volume() > 0.0
+        assert [other for other in WARES if other.name() == w.name()].len() == 1
+    }
+    // Each step of the chain is worth more.
+    let dearest_raw: i64 = 0
+    for w in WARES { if w.tier() == .Raw { dearest_raw = std.num.max(dearest_raw, w.average()) } }
+    for w in WARES { if w.tier() == .HighTech { assert w.average() > dearest_raw } }
+}
+
+test "somebody makes everything that a station needs" {
+    let made: Vec<Ware> = []
+    for info in STATIONS { for rate in info.produces { made.push(rate.ware) } }
+    for info in STATIONS {
+        for rate in info.consumes {
+            assert rate.units > 0.0
+            // Raw wares are mined.
+            assert made.contains(rate.ware) || rate.ware.tier() == .Raw
+        }
+        for rate in info.produces { assert rate.units > 0.0 && !info.consumes.any({ other => other.ware == rate.ware }) }
+        if info.licence is .Some(licence) { assert licence.fee > 0 && !licence.materials.is_empty() }
+    }
+    assert STATIONS.any({ info => info.yard }) && STATIONS.any({ info => info.trader })
+}
+
+test "ship classes are found by their id, and cost material" {
+    for class in SHIP_CLASSES {
+        assert ShipClass.from_id(class.id()) == .Some(class)
+        let info = CLASSES[class.tag()]
+        assert info.price > 0 && info.hull > 0.0 && info.cargo >= 0.0
+        assert class.build_time() > 90.0
+        for need in class.materials() { assert need.units > 0 }
+        assert info.role != .Miner || info.mining > 0.0
+        assert !class.is_warship() || class.pilot_gun() is .Some(_)
+    }
+    assert ShipClass.from_id("rowing boat") is .None
+}
+
+test "ships fly forward best, and boost beyond that" {
+    for class in SHIP_CLASSES {
+        let s = class.stats()
+        assert s.mass_kg > 1000.0
+        assert s.thrust_forward > s.thrust_reverse && s.thrust_forward > s.thrust_lateral
+        assert s.max_speed_forward > s.max_speed_reverse && s.boost_max_speed > s.max_speed_forward
+        assert s.boost_max_speed <= s.max_speed_absolute && s.travel_speed > s.max_speed_absolute
+    }
+}
+
+test "far ships travel as fast as those the player sees" {
+    for class in SHIP_CLASSES { assert CLASSES[class.tag()].travel_speed == class.stats().travel_speed }
+}
+
+test "weapons reach somewhere and can be told apart" {
+    for weapon in WEAPON_TYPES {
+        let info = WEAPONS[weapon.tag()]
+        assert info.reach() > 500.0 && info.damage > 0.0 && info.rounds_per_second > 0.0
+        assert info.heat_per_shot < 100.0 && info.cooling_per_second > 0.0
+        if info.charge is .Some(c) { assert c.time > 0.0 && c.least > 0.0 && c.least < 1.0 }
+        assert [other for other in WEAPON_TYPES if WEAPONS[other.tag()].name == info.name].len() == 1
+    }
+}
+
+test "relations are between two different factions, once" {
+    for i in 0..RELATIONS.len() {
+        let (a, b, value) = RELATIONS[i]
+        assert a != b && value.abs() <= 1.0
+        for k in 0..i { assert !(RELATIONS[k].0 == a && RELATIONS[k].1 == b) && !(RELATIONS[k].0 == b && RELATIONS[k].1 == a) }
+    }
+}

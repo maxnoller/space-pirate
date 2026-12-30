@@ -1,0 +1,390 @@
+/// Finding and reserving trades. Comparing every seller with every buyer is far too much for one tick, so
+/// ships queue up in `Galaxy.searches` and one ware is searched per tick.
+namespace sim
+
+/// A ship's search for the best run, ware by ware.
+@derive(Eq, core.Saved)
+priv struct Search {
+    ship: u32
+    /// The next one to look at, by `Ware.tag()`, and by how many it goes on.
+    ware: u64
+    step: u64
+    /// The best run so far, and what it earns per second.
+    best: Option<Deal> = .None
+    score: f64 = 0.0
+}
+
+/// Seconds of docking and loading that a run costs on top of flying.
+priv const HANDLING: f64 = 112.0
+/// Seconds between two values of `price_history`, and how many are kept: 24 hours.
+priv const PRICE_INTERVAL: f64 = 300.0
+priv const PRICES_KEPT: u64 = 288
+
+// --- Reservations -----------------------------------------------------------------------------------------
+
+/// Promises the goods and the shelf space of a ship's deal, or takes that back, so that ten freighters do
+/// not chase one load.
+priv fn reserve(mut g: Galaxy, ship: u64, sign: i64) {
+    let .Some(deal) = g.ships[ship].deal else { return }
+    if deal.from is .Some(from) && !deal.delivering && g.stations[from].shelf(deal.ware) is .Some(i) {
+        g.stations[from].shelves[i].leaving = std.num.max(g.stations[from].shelves[i].leaving + sign * deal.amount, 0)
+    }
+    if deal.to is .Some(to) && g.stations[to].shelf(deal.ware) is .Some(i) {
+        g.stations[to].shelves[i].coming = std.num.max(g.stations[to].shelves[i].coming + sign * deal.amount, 0)
+    }
+}
+
+priv fn drop_deal(mut g: Galaxy, ship: u64) {
+    reserve(mut g, ship, -1)
+    g.ships[ship].deal = .None
+}
+
+priv fn make_deal(mut g: Galaxy, ship: u64, deal: Deal) {
+    drop_deal(mut g, ship)
+    g.ships[ship].deal = .Some(deal)
+    reserve(mut g, ship, 1)
+}
+
+// --- Search -----------------------------------------------------------------------------------------------
+
+priv fn queue_search(mut g: Galaxy, ship: u64) {
+    g.ships[ship].plan.searching = true
+    let id = g.ships[ship].id
+    if g.ships[ship].owner == .Player {
+        g.searches.push(Search { ship: id, ware: 0, step: 1 })
+    } else {
+        // A faction's ship looks at every other ware only: half the work, and not everybody finds the same.
+        g.searches.push(Search { ship: id, ware: g.rng.below(2), step: 2 })
+    }
+}
+
+/// Looks at `budget` wares for the ships at the head of the queue.
+priv fn search_trades(mut g: Galaxy, budget: i64) {
+    let left = budget
+    while left > 0 && !g.searches.is_empty() {
+        let search = g.searches[0]
+        let .Some(ship) = g.slot(search.ship) else {
+            g.searches.drop_front(1)
+            continue
+        }
+        if !g.ships[ship].plan.searching || g.ships[ship].orders.is_empty() {
+            g.searches.drop_front(1)
+            continue
+        }
+        left -= 1
+        search_ware(g, ship, mut search)
+        search.ware += search.step
+        if search.ware < data.WARES.len() {
+            g.searches[0] = search
+        } else {
+            g.searches.drop_front(1)
+            g.ships[ship].plan.searching = false
+            trade_found(mut g, ship, search.best)
+        }
+    }
+}
+
+/// A station that a run could start or end at.
+@derive(Copy)
+priv struct Offer {
+    station: u64
+    place: Place
+    price: i64
+    units: i64
+    /// How much one unit moves the price.
+    slope: f64
+}
+
+/// Compares all sellers and buyers of one ware for a ship and keeps the best run in `search`.
+/// This is the most expensive function of the simulation, hence the early exits.
+priv fn search_ware(g: Galaxy, ship: u64, mut search: Search) {
+    let s = g.ships[ship]
+    let ware = data.WARES[search.ware]
+    let (route, only) = match s.orders[0] {
+        .AutoTrade(route) => (route, Option<u64>.None)
+        .Supply { station, route } => (route, Option<u64>.Some(station))
+        _ => (Route {}, Option<u64>.None)
+    }
+    if !route.wares.is_empty() && !route.wares.has(ware) { return }
+    if !ware.is_legal() && !s.owner.is_pirate() && !route.contraband { return }
+    let class = data.CLASSES[s.class.tag()]
+    let hold = (s.cargo_free() / ware.volume()).to_i64()
+    if hold <= 0 { return }
+    let start = Place { sector: s.sector, position: s.position }
+    let home = route.home ?? s.sector
+    let high = ware.high().to_f64()
+    let slope = high - ware.low().to_f64()
+
+    let sellers: Vec<Offer> = []
+    let lowest = std.i64.MAX
+    for counter in g.tables.sellers[ware.tag()] {
+        let station = g.stations[counter.station]
+        if shoots_at(g, s.owner, station.owner) || hops(g, home, station.sector) > route.max_jumps { continue }
+        let shelf = station.shelves[counter.shelf]
+        // What others have reserved counts as gone, so the price is the one this ship will meet.
+        let stock = shelf.stock - shelf.leaving.to_f64()
+        let price = (high - slope * stock.max(0.0) / shelf.capacity).round().to_i64()
+        let units = std.num.min(stock.to_i64(), hold)
+        if s.owner == .Player { units = std.num.min(units, g.credits / price) }
+        if units <= 0 { continue }
+        let place = Place { sector: station.sector, position: station.position }
+        sellers.push(Offer { station: counter.station, place, price, units, slope: slope / shelf.capacity })
+        lowest = std.num.min(lowest, price)
+    }
+    if sellers.is_empty() { return }
+
+    let buyers: Vec<Offer> = []
+    let highest: i64 = 0
+    for counter in g.tables.buyers[ware.tag()] {
+        let station = g.stations[counter.station]
+        if shoots_at(g, s.owner, station.owner) || hops(g, home, station.sector) > route.max_jumps { continue }
+        let shelf = station.shelves[counter.shelf]
+        let stock = shelf.stock + shelf.coming.to_f64()
+        if stock >= shelf.capacity { continue }
+        let price = (high - slope * stock / shelf.capacity).round().to_i64()
+        if price <= lowest && only is .None { continue }
+        let units = std.num.min((shelf.capacity - stock).to_i64(), funds_for(station, shelf) / price)
+        if units <= 0 { continue }
+        let place = Place { sector: station.sector, position: station.position }
+        buyers.push(Offer { station: counter.station, place, price, units, slope: slope / shelf.capacity })
+        highest = std.num.max(highest, price)
+    }
+
+    // Faction freighters leave small change to others, big ones more than small ones.
+    let usual = if s.owner == .Player { 200 } else { 500 + (class.cargo * 1.7).to_i64() }
+    let min_profit = (route.min_profit ?? usual).to_f64()
+    for from in sellers {
+        let is_supply = only is .Some(o) && from.station != o
+        if !is_supply && ((highest - from.price) * from.units).to_f64() / HANDLING <= search.score { continue }
+        let before = HANDLING + flight_time(g, class.travel_speed, start, from.place)
+        for to in buyers {
+            let margin = to.price - from.price
+            let amount = std.num.min(from.units, to.units)
+            let gain = 0.0f64
+            if only is .Some(o) {
+                if is_supply && to.station != o { continue }
+                // The station needs it, even if the run itself earns little.
+                gain = ((std.num.max(margin, 1) + 4) * amount).to_f64()
+            } else {
+                if margin <= 0 { continue }
+                // More would only spoil the price.
+                let spoil = from.slope + to.slope
+                amount = std.num.min(amount, std.num.max((margin.to_f64() / spoil).to_i64(), 1))
+                gain = amount.to_f64() * (margin.to_f64() - amount.to_f64() * 0.5 * spoil)
+                if gain < min_profit { continue }
+            }
+            if gain / before <= search.score || from.station == to.station { continue }
+            let score = gain / (before + flight_time(g, class.travel_speed, from.place, to.place))
+            if score > search.score {
+                search.score = score
+                search.best = .Some(Deal { ware, amount, from: .Some(from.station), to: .Some(to.station) })
+            }
+        }
+    }
+}
+
+/// The station where a ship gets the most per second for a ware in its hold. Stations filled above
+/// `max_fill`, deliveries under way included, are left out.
+priv fn find_buyer(g: Galaxy, ship: u64, ware: data.Ware, max_jumps: i64, max_fill: f64) -> Option<u64> {
+    let s = g.ships[ship]
+    let speed = data.CLASSES[s.class.tag()].travel_speed
+    let start = Place { sector: s.sector, position: s.position }
+    let amount = s.units(ware)
+    let best: Option<u64> = .None
+    let best_score = 0.0f64
+    for counter in g.tables.buyers[ware.tag()] {
+        let station = g.stations[counter.station]
+        if shoots_at(g, s.owner, station.owner) || hops(g, s.sector, station.sector) > max_jumps { continue }
+        let shelf = station.shelves[counter.shelf]
+        if shelf.stock + shelf.coming.to_f64() > shelf.capacity * max_fill { continue }
+        let price = shelf.price()
+        let units = std.num.min(std.num.min(amount, shelf.room() - shelf.coming), funds_for(station, shelf) / price)
+        if units <= 0 { continue }
+        let place = Place { sector: station.sector, position: station.position }
+        let score = (units * price).to_f64() / (HANDLING + flight_time(g, speed, start, place))
+        if score > best_score {
+            best = .Some(counter.station)
+            best_score = score
+        }
+    }
+    best
+}
+
+/// Lists who trades what. Needed whenever a station begins or stops trading a ware.
+priv fn update_markets(mut g: Galaxy) {
+    let sellers: Vec<Vec<Counter>> = []
+    let buyers: Vec<Vec<Counter>> = []
+    for _ in data.WARES {
+        sellers.push([])
+        buyers.push([])
+    }
+    for station in 0..g.stations.len() {
+        let s = g.stations[station]
+        for shelf in 0..s.shelves.len() {
+            let ware = s.shelves[shelf].ware
+            if s.sells(ware) { sellers[ware.tag()].push(Counter { station, shelf }) }
+            if s.buys(ware) { buyers[ware.tag()].push(Counter { station, shelf }) }
+        }
+    }
+    g.tables.sellers = sellers
+    g.tables.buyers = buyers
+}
+
+// --- For the player ---------------------------------------------------------------------------------------
+
+/// A run between two stations the company knows.
+@derive(Eq, Show)
+pub struct Run {
+    pub ware: data.Ware
+    pub from: u64
+    pub to: u64
+    pub amount: i64
+    /// Credits per unit now; the profit counts that a big load moves the price.
+    pub buy_price: i64
+    pub sell_price: i64
+    pub profit: i64
+    /// From where the ship is until the goods are sold.
+    pub seconds: f64
+    pub jumps: i64
+}
+
+pub fn Run.per_hour(r: Run) -> f64 { r.profit.to_f64() / r.seconds * 3600.0 }
+
+@derive(Copy)
+pub struct RunSearch {
+    /// Only this one; otherwise all.
+    pub ware: Option<data.Ware> = .None
+    pub max_jumps: i64 = 4
+    pub limit: u64 = 10
+}
+
+/// The runs with the most profit per hour for a ship, best first. Looks through the whole market: call it
+/// when a screen opens, not every frame.
+pub fn Galaxy.best_trades(g: Galaxy, ship: u64, search: RunSearch) -> Vec<Run> {
+    let s = g.ships[ship]
+    let class = data.CLASSES[s.class.tag()]
+    let start = Place { sector: s.sector, position: s.position }
+    let runs: Vec<Run> = []
+    let worst = 0.0f64
+    for ware in data.WARES {
+        if search.ware is .Some(w) && w != ware { continue }
+        let hold = (class.cargo / ware.volume()).to_i64()
+        for seller in g.tables.sellers[ware.tag()] {
+            let from = g.stations[seller.station]
+            if !is_in_reach(g, from, s.sector, search.max_jumps) { continue }
+            let shelf = from.shelves[seller.shelf]
+            let cost = shelf.price()
+            let have = std.num.min(std.num.min(hold, shelf.units()), g.credits / cost)
+            if have <= 0 { continue }
+            let from_place = place_of(g, seller.station)
+            let fetch = flight_time(g, class.travel_speed, start, from_place) + HANDLING
+            for buyer in g.tables.buyers[ware.tag()] {
+                let to = g.stations[buyer.station]
+                if buyer.station == seller.station || !is_in_reach(g, to, s.sector, search.max_jumps) { continue }
+                let target = to.shelves[buyer.shelf]
+                let price = target.price()
+                if price <= cost { continue }
+                let slope = (ware.high() - ware.low()).to_f64()
+                let slip = slope / shelf.capacity + slope / target.capacity
+                let amount = std.num.min(have, std.num.min(target.room(), funds_for(to, target) / price))
+                amount = std.num.min(amount, std.num.max(((price - cost).to_f64() / slip).to_i64(), 1))
+                let profit = (target.bulk_price(amount, .Sell) - shelf.bulk_price(amount, .Buy)) * amount
+                if profit <= 0 || profit.to_f64() / fetch <= worst { continue }
+                let seconds = fetch + flight_time(g, class.travel_speed, from_place, place_of(g, buyer.station))
+                if profit.to_f64() / seconds <= worst { continue }
+                runs.push(Run {
+                    ware, from: seller.station, to: buyer.station, amount, buy_price: cost, sell_price: price, profit, seconds
+                    jumps: hops(g, from.sector, to.sector)
+                })
+                if runs.len() > search.limit * 4 {
+                    keep_best(mut runs, search.limit)
+                    worst = runs[runs.len() - 1].per_hour() / 3600.0
+                }
+            }
+        }
+    }
+    keep_best(mut runs, search.limit)
+    runs
+}
+
+priv fn is_in_reach(g: Galaxy, station: Station, sector: u64, max_jumps: i64) -> bool {
+    !shoots_at(g, .Player, station.owner) && g.sectors[station.sector].known &&
+        hops(g, sector, station.sector) <= max_jumps
+}
+
+priv fn keep_best(mut runs: Vec<Run>, limit: u64) {
+    runs.sort_by { (a, b) -> Ordering =>
+        let gap = a.per_hour() - b.per_hour()
+        if gap > 0.0 { .Less } else if gap < 0.0 { .Greater } else { .Equal }
+    }
+    runs.truncate(limit)
+}
+
+/// Prices of a ware in all known stations.
+@derive(Eq, Show)
+pub struct PriceRange {
+    pub min: i64 = 0
+    pub max: i64 = 0
+    pub average: i64 = 0
+    /// The station to buy at, and the one to sell at.
+    pub cheapest: Option<u64> = .None
+    pub dearest: Option<u64> = .None
+    pub sellers: u64 = 0
+    pub buyers: u64 = 0
+}
+
+pub fn Galaxy.price_range(g: Galaxy, ware: data.Ware) -> PriceRange {
+    let out = PriceRange {}
+    let sum: i64 = 0
+    let count: i64 = 0
+    let low = std.i64.MAX
+    let high: i64 = 0
+    for i in 0..g.stations.len() {
+        let station = g.stations[i]
+        let .Some(shelf) = station.shelf(ware) else { continue }
+        if !g.sectors[station.sector].known { continue }
+        let price = station.shelves[shelf].price()
+        sum += price
+        out.min = if count == 0 { price } else { std.num.min(out.min, price) }
+        out.max = std.num.max(out.max, price)
+        count += 1
+        if station.sells(ware) {
+            out.sellers += 1
+            if price < low && station.shelves[shelf].units() > 0 {
+                low = price
+                out.cheapest = .Some(i)
+            }
+        }
+        if station.buys(ware) {
+            out.buyers += 1
+            if price > high {
+                high = price
+                out.dearest = .Some(i)
+            }
+        }
+    }
+    if count > 0 { out.average = (sum.to_f64() / count.to_f64()).round().to_i64() }
+    out
+}
+
+/// Average price of a ware over all lawful stations every five minutes, oldest first, 24 hours at most.
+pub fn Galaxy.price_history(g: Galaxy, ware: data.Ware) -> [i64] { g.prices[ware.tag()] }
+
+/// Adds one value for one ware; they take turns, so that no tick has to look at every shelf.
+priv fn log_next_price(mut g: Galaxy) {
+    let ware = data.WARES[g.price_cursor]
+    g.price_cursor = (g.price_cursor + 1) % data.WARES.len()
+    let sum: i64 = 0
+    let count: i64 = 0
+    for station in g.stations {
+        if ware.is_legal() && station.owner.is_pirate() { continue }
+        if station.shelf(ware) is .Some(i) {
+            sum += station.shelves[i].price()
+            count += 1
+        }
+    }
+    if count == 0 { return }
+    let i = ware.tag()
+    g.prices[i].push((sum.to_f64() / count.to_f64()).round().to_i64())
+    if g.prices[i].len() > PRICES_KEPT { g.prices[i].drop_front(1) }
+}

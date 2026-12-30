@@ -1,0 +1,6 @@
+/// The galaxy as plain data: sectors, stations, ships, factions, trade, war and missions. No pictures, no
+/// clock, no files.
+Package {
+    name: "sim"
+    deps: [Dep { name: "core" }, Dep { name: "data" }, Dep { name: "math", source: .Blood }]
+}

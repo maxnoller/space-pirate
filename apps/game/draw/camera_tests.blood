@@ -1,0 +1,180 @@
+/// The camera among things that are solid. How it moves in free space is in `game_tests.blood`.
+namespace game
+
+/// The first thing that point is inside of.
+priv fn buried(space: collide.Space, p: math.Vec3) -> Option<collide.Of> {
+    for b in space.bodies {
+        if b.gone || b.ghost || !blocks(b.of, 100.0, 0) { continue }
+        let solid = space.solids[b.solid]
+        let local = b.pose().local_point(p).scale(1.0 / b.scale)
+        if local.distance(solid.center) > solid.radius { continue }
+        if solid.is_rock() { if solid.stone.sample(local) < 0.0 { return .Some(b.of) } }
+        else if solid.hulls.any({ h => h.above(local) < 0.0 }) { return .Some(b.of) }
+    }
+    .None
+}
+
+/// Nothing solid reaches the camera, or the frame 0.25 m in front of it where the picture begins (16:9, 80°).
+priv fn sees_out(space: collide.Space, view: engine.Camera) -> bool {
+    let at = view.position.to_f32()
+    [(0.0f32, 0.0f32, 0.0f32), (-0.37, -0.21, -0.25), (0.37, -0.21, -0.25), (-0.37, 0.21, -0.25), (0.37, 0.21, -0.25)].all({ p =>
+        buried(space, at.add(view.rotation.mul_vec3(math.Vec3.new(p.0, p.1, p.2)))) is .None
+    })
+}
+
+/// A wall 1 m thick behind the origin, at that distance.
+priv fn walled(far: f32) -> collide.Space {
+    let s = collide.Space.new()
+    let wall = s.add_solid(collide.Solid.new([collide.Hull.box(math.Vec3.new(200.0, 200.0, 1.0), math.Vec3.ZERO)]))
+    let _ = s.add(collide.Body { of: .Station(0), solid: wall, position: math.Vec3.new(0.0, 0.0, far + 0.5) })
+    s
+}
+
+test "a ship backs up against a wall and leaves again" {
+    let s = walled(30.0)
+    let c = CameraRig {}
+    let last = c.update(still(math.DVec3.ZERO, math.Quat.IDENTITY), s, 0.016)
+    assert last.position.sub(math.DVec3.new(0.0, 3.6, 17.0)).length() < 0.01
+    for k in 0..200 {
+        // 20 m/s, until its tail is 1 m from the wall.
+        let z = std.f64.min(k.to_f64() / 3.0, 22.0)
+        let v = c.update(still(math.DVec3.new(0.0, 0.0, z), math.Quat.IDENTITY), s, 1.0 / 60.0)
+        assert v.position.z <= 30.0 - 0.75 && v.position.y > 3.5
+        assert v.position.sub(last.position).length() < 0.5
+        last = v
+    }
+    // The wall goes: the camera takes its time.
+    let free = collide.Space.new()
+    let took: u64 = 0
+    while c.back < 1.0 {
+        let v = c.update(still(math.DVec3.new(0.0, 0.0, 22.0), math.Quat.IDENTITY), free, 1.0 / 60.0)
+        assert v.position.z >= last.position.z && v.position.z - last.position.z < 1.0
+        last = v
+        took += 1
+    }
+    assert took > 60 && took < 200
+}
+
+test "small things that cross do not move the camera, big ships do" {
+    for (of, size, moves) in [(collide.Of.Ship(7), 8.0f32, false), (.Ship(7), 60.0, true), (.Ship(0), 60.0, false), (.Lump(7), 4.0, false), (.Rock(7), 4.0, true), (.Gate(7), 60.0, true)] {
+        let s = collide.Space.new()
+        let solid = s.add_solid(collide.Solid.new([collide.Hull.box(math.Vec3.new(size, 4.0, 2.0), math.Vec3.ZERO)]))
+        let _ = s.add(collide.Body { position: math.Vec3.new(0.0, 3.6, 12.0), of, solid })
+        let c = CameraRig {}
+        let v = c.update(still(math.DVec3.ZERO, math.Quat.IDENTITY), s, 0.016)
+        assert (v.position.z < 11.0) == moves
+        // Nobody minds from the cockpit.
+        c.toggle()
+        for _ in 0..40 { v = c.update(still(math.DVec3.ZERO, math.Quat.IDENTITY), s, 0.016) }
+        assert v.position.to_f32().sub(c.eye).length() < 1.0e-3
+    }
+}
+
+test "the camera has room at every dock, with every ship" {
+    provide { std.sys.Host } {
+        let w = world.World.new(shapes.Library.open(std.sys.Fs.read("pkg/shapes/testdata/shapes.bin")?)?, 1)
+        let wrong: Vec<str> = []
+        for kind in data.STATION_TYPES {
+            w.clear()
+            w.add_station(1, kind, math.Vec3.new(100.0, 0.0, -50.0))
+            for class in data.SHIP_CLASSES {
+                let shape = w.shapes.ships[class.tag()]
+                for k in 0..w.stations[0].ports.len() {
+                    let p = w.stations[0].ports[k]
+                    if p.large != world.is_large(class) { continue }
+                    let berth = p.berth(shape.half_length())
+                    let ship = still(place_of(berth), core.quat_of(p.pose.basis))
+                    let c = CameraRig { distance: std.f32.max(1.0, shape.high.sub(shape.low).length() / 14.0) }
+                    let v = c.update(ship, w.space, 0.016)
+                    let local = p.pose.local_direction(v.position.to_f32().sub(berth))
+                    if !sees_out(w.space, v) { wrong.push("$kind $k $class: the camera is in the station") }
+                    if local.y < shape.high.y { wrong.push("$kind $k $class: the camera is in the ship, ${local.z}") }
+                    // The picture of the ship in its port, over the whole of its sway.
+                    for sway in [-0.25f32, 0.0, 0.25] {
+                        let shot = dock_view(berth, p, shape.half_length().to_f32(), k, sway).sub(berth)
+                        if reach(w.space, 0, berth, shot) < 0.999 { wrong.push("$kind $k $class: something is in front of the dock's picture") }
+                    }
+                }
+            }
+        }
+        assert std.text.join(wrong, "\n") == ""
+    }
+}
+
+/// What helpers would do between the steps.
+priv fn help(mut w: world.World) { while w.next_job() is .Some(job) { w.finish(job.run()) } }
+
+test "a rock that breaks while it is in the way" {
+    provide { std.sys.Host } {
+        let w = world.World.new(shapes.Library.open(std.sys.Fs.read("pkg/shapes/testdata/shapes.bin")?)?, 1)
+        w.add_belt(world.BeltPlan { low: math.Vec3.ZERO, high: math.Vec3.ZERO, center: math.Vec3.ZERO, count: 1, far_count: 0, seed: 9 })
+        help(mut w)
+        w.act(1.0 / 60.0)
+        let size = w.rocks[0].radius.to_f32()
+        assert size > 8.0
+        // The ship is close in front of it, somebody behind it shoots.
+        let hunter = w.add_craft(world.NewCraft { id: 5, class: .Marlin, faction: .Meridian, piloted: true, position: math.Vec3.new(0.0, 0.0, size + 150.0) })
+        let ship = still(math.DVec3.new(0.0, 0.0, -(size + 9.0).to_f64()), math.Quat.IDENTITY)
+        let c = CameraRig { zoom: 3.0, zoom_target: 3.0 }
+        let last = c.update(ship, w.space, 1.0 / 60.0)
+        assert c.back < 0.5
+        let broke = false
+        for _ in 0..900 {
+            w.crafts[hunter].fire = !broke
+            w.steer(1.0 / 60.0)
+            w.act(1.0 / 60.0)
+            help(mut w)
+            if !w.rocks.is_empty() && !broke { w.rocks[0].health = std.f64.min(w.rocks[0].health, 1.0) }
+            if w.events.any({ e => e is .Rock(.Broke { .. }) }) { broke = true }
+            w.events.clear()
+            let v = c.update(ship, w.space, 1.0 / 60.0)
+            assert sees_out(w.space, v)
+            // It never jumps outwards.
+            assert v.position.z - last.position.z < 2.6
+            last = v
+        }
+        assert broke && w.rocks.len() > 1
+        assert c.back > 0.9
+    }
+}
+
+/// So many rocks of 5 to 45 m, close together, and ships of all classes among them.
+priv fn crowd(rocks: u64, ships: u64) -> collide.Space needs { std.sys.Fs } fails { std.sys.IoError, shapes.Malformed } {
+    let s = collide.Space.new()
+    let rng = core.Rng.new(4)
+    let kinds: Vec<u32> = [s.add_solid(collide.Solid.from_rock(rock.Volume.new(rock.Outline.new(1337 + k * 101), 72), 0)) for k in 0i64..3]
+    let library = shapes.Library.open(std.sys.Fs.read("pkg/shapes/testdata/shapes.bin")?)?
+    let hulls: Vec<u32> = [s.add_solid(ship.solid.clone()) for ship in library.ships]
+    for i in 0..rocks + ships {
+        let position = core.vec3(rng.range(-250.0, 250.0), rng.range(-250.0, 250.0), rng.range(-800.0, 100.0))
+        let rotation = math.Quat.from_rotation_y((rng.unit() * 6.0).to_f32()).mul(math.Quat.from_rotation_x((rng.unit() * 6.0).to_f32()))
+        if i < rocks { let _ = s.add(collide.Body { of: .Rock(i.to_u32()), solid: kinds[i % 3], scale: std.f64.lerp(5.0, 45.0, rng.unit().pow(2.6)).to_f32(), position, rotation }) }
+        else { let _ = s.add(collide.Body { of: .Ship(i.to_u32()), solid: hulls[i % hulls.len()], position, rotation }) }
+    }
+    s
+}
+
+test "through a dense field of rocks the picture stays outside of them" {
+    provide { std.sys.Host } {
+        let s = crowd(400, 40)?
+        let c = CameraRig {}
+        let (blocked, jumps, time) = (0u64, 0u64, 0u64)
+        // Slalom at 120 m/s, through whatever is there: the ship is only looked at.
+        for k in 0..900 {
+            let t = k.to_f64() / 60.0
+            let at = math.DVec3.new(40.0 * std.f64.sin(t * 0.9), 25.0 * std.f64.sin(t * 0.6), 100.0 - t * 60.0)
+            let turn = math.Quat.from_rotation_y((-0.55 * std.f64.cos(t * 0.9)).to_f32())
+            if !(buried(s, at.to_f32()) is .None) { c.reset(); continue }
+            let before = c.back
+            let start = std.sys.Clock.now()
+            let v = c.update(still(at, turn), s, 1.0 / 60.0)
+            time += std.sys.Clock.now() - start
+            if c.back < 1.0 { blocked += 1 }
+            if before - c.back > 0.2 { jumps += 1 }
+            assert sees_out(s, v)
+        }
+        std.sys.Stdio.eprintln("camera: 400 rocks, 40 ships: $blocked of 900 pictures closer to the ship, $jumps jumps, ${time.to_f64() / 900000.0} us per picture")
+        // Far more than it takes, also without optimisation.
+        assert blocked > 100 && jumps < 10 && time / 900 < 500_000
+    }
+}

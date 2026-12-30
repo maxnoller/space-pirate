@@ -1,0 +1,10 @@
+/// What the tests of the world share.
+namespace world
+
+priv const DT: f64 = 1.0 / 60.0
+
+priv fn empty_space() -> World needs { std.sys.Fs } fails { std.sys.IoError, shapes.Malformed } {
+    World.new(shapes.Library.open(std.sys.Fs.read("pkg/shapes/testdata/shapes.bin")?)?, 12)
+}
+
+priv fn pass(mut w: World, seconds: f64) { for _ in 0..(seconds / DT).round().to_i64() { w.act(DT) } }

@@ -1,0 +1,17 @@
+namespace collide
+
+/// A point no further from the origin than `size` along each axis.
+priv fn some_point(mut rng: core.Rng, size: f64) -> math.Vec3 {
+    core.vec3(rng.range(-size, size), rng.range(-size, size), rng.range(-size, size))
+}
+
+priv fn some_rotation(mut rng: core.Rng) -> math.Quat {
+    core.turned(math.Quat.IDENTITY, some_point(mut rng, 0.8))
+}
+
+/// A lump with up to 24 corners.
+priv fn some_hull(mut rng: core.Rng, size: f64) -> Hull {
+    let points: Vec<math.Vec3> = []
+    for _ in 0..rng.range_i32(6, 24) { points.push(some_point(mut rng, size)) }
+    Hull.around(points)
+}

@@ -1,0 +1,129 @@
+namespace shapes
+
+/// The shape of a station, in its own frame.
+pub struct StationShape {
+    pub model: str
+    /// The radius of a sphere around everything solid.
+    pub reach: f32
+    pub solid: collide.Solid
+    pub wheels: Vec<Wheel>
+    pub docks: Vec<Dock>
+    pub lamps: Vec<Lamp>
+}
+
+/// A part that turns around its own Y axis.
+pub struct Wheel {
+    /// The node's name in the model.
+    pub name: str
+    pub position: math.Vec3
+    pub rotation: math.Quat
+    /// In its own frame.
+    pub solid: Option<collide.Solid>
+}
+
+/// A parking place for a ship, which looks out of the bay along -Z.
+pub struct Dock {
+    pub position: math.Vec3
+    pub rotation: math.Quat
+    /// For medium and large ships; the others take only small ones.
+    pub large: bool
+    /// What the sign at the port says.
+    pub name: str
+}
+
+/// A signal lamp.
+@derive(Copy)
+pub struct Lamp {
+    pub position: math.Vec3
+    /// Red, green, blue.
+    pub color: [f32; 3]
+    /// The wheel it turns with, whose frame the position is given in.
+    pub wheel: Option<u64> = .None
+}
+
+/// The ring between two sectors, in its own frame; the way through it is along Z.
+pub struct GateShape {
+    pub reach: f32
+    /// The radius of the hole.
+    pub opening: f64
+    pub solid: collide.Solid
+    pub lamps: Vec<Lamp>
+}
+
+/// The model of a type: those without one of their own borrow the closest one.
+pub fn station_model(kind: data.StationType) -> str {
+    match kind {
+        .SolarPlant => "solar_plant"
+        .Refinery | .GasWorks | .Still | .PirateDen => "refinery"
+        .Farm | .MedLab | .Atelier => "farm"
+        .Factory | .WaferMill | .ChipPlant | .Arsenal => "factory"
+        .Shipyard | .DriveWorks | .Garrison | .BreakerYard => "shipyard"
+        .TradeHub | .Habitat => "trade_hub"
+    }
+}
+
+pub fn StationShape.new(m: Model) -> StationShape fails { Malformed } {
+    let wheels: Vec<Wheel> = []
+    let nodes = m.all("Spin_")
+    for i in nodes {
+        let node = m.nodes[i]
+        wheels.push(Wheel {
+            name: node.name.clone()
+            solid: solid_on(m, .Some(i.to_u32()))
+            position: m.place(i).position
+            rotation: node.rotation
+        })
+    }
+    let docks: Vec<Dock> = []
+    for i in m.all("Dock_") {
+        // Dock_S_7 is signed 07, Dock_M_2 is signed M2.
+        let small = m.nodes[i].name.starts_with("Dock_S_")
+        let number = m.nodes[i].name[7..]
+        let name = if small && number.len() == 1 { "0$number" } else if small { number.clone() } else { "M$number" }
+        docks.push(Dock { position: m.place(i).position, rotation: core.quat_of(m.place(i).basis), large: !small, name })
+    }
+    let .Some(solid) = solid_on(m, .None) else { fail Malformed { what: "${m.name} has nothing solid" } }
+    StationShape { model: m.name.clone(), reach: reach(m), lamps: lamps(m, nodes), solid, wheels, docks }
+}
+
+pub fn GateShape.new(m: Model) -> GateShape fails { Malformed } {
+    let .Some(solid) = solid_on(m, .None) else { fail Malformed { what: "the gate has nothing solid" } }
+    let .Some(portal) = m.find("Gate_Portal") else { fail Malformed { what: "the gate has no portal" } }
+    GateShape { reach: reach(m), opening: (m.nodes[portal].radius ?? 125.0).to_f64(), lamps: lamps(m, []), solid }
+}
+
+/// The parts that a node carries.
+priv fn solid_on(m: Model, node: Option<u32>) -> Option<collide.Solid> {
+    let hulls = [collide.Hull.around(part.points) for part in m.parts if part.node == node]
+    if hulls.is_empty() { .None } else { .Some(collide.Solid.new(hulls)) }
+}
+
+priv fn reach(m: Model) -> f32 {
+    let out: f32 = 0.0
+    for part in m.parts {
+        let place = if part.node is .Some(i) { m.place(i.to_u64()) } else { core.Pose {} }
+        for p in part.points { out = out.max(place.point(p).length()) }
+    }
+    out
+}
+
+priv fn lamps(m: Model, wheels: [u64]) -> Vec<Lamp> {
+    let out: Vec<Lamp> = []
+    for i in m.all("Light_") {
+        let wheel = wheels.find_index({ w => m.is_under(i, w) })
+        let place = if wheel is .Some(w) { m.place(wheels[w]).local(m.place(i)) } else { m.place(i) }
+        out.push(Lamp { position: place.position, color: lamp_color(m.nodes[i].color), wheel })
+    }
+    out
+}
+
+priv fn lamp_color(name: str) -> [f32; 3] {
+    match name {
+        "red" => [1.0, 0.15, 0.1]
+        "green" => [0.2, 1.0, 0.4]
+        "blue" => [0.35, 0.65, 1.0]
+        "amber" => [1.0, 0.6, 0.2]
+        "white" => [0.9, 0.95, 1.0]
+        _ => [1.0, 1.0, 1.0]
+    }
+}

@@ -1,0 +1,338 @@
+/// Sparks, flashes, tracers, burn marks, dust and the lines of the travel drive: what lights up for a moment.
+/// Colours are light and may be brighter than 1.
+namespace game
+
+@derive(Copy) priv struct Spark { at: math.Vec3, velocity: math.Vec3, color: math.Vec3, age: f32, life: f32 }
+@derive(Copy) priv struct Flare { at: math.Vec3, velocity: math.Vec3, color: math.Vec3, size: f32, age: f32, life: f32 }
+@derive(Copy) priv struct Burn { at: math.Vec3, normal: math.Vec3, size: f32, seed: f32 }
+/// The flash at a muzzle of the player's ship.
+@derive(Copy) priv struct Flash { left: f32, duration: f32, barrel: u32 }
+
+priv const MOST_SPARKS: u64 = 512
+priv const MOST_FLARES: u64 = 128
+priv const MOST_BURNS: u64 = 32
+priv const FLASH_TIME: f32 = 0.05
+
+priv const MOTES: u64 = 900
+/// The dust fills a cube of this size around the camera.
+priv const DUST_BOX: f32 = 140.0
+priv const LINES: u64 = 170
+priv const LINE_SPAN: f32 = 900.0
+
+pub struct Effects {
+    sparks: Vec<Spark> = []
+    flares: Vec<Flare> = []
+    burns: Vec<Burn> = []
+    next_burn: u64 = 0
+    /// Of the guns and of the cannon.
+    flashes: [Flash; 2] = [Flash { left: 0.0, duration: 1.0, barrel: 0 }; 2]
+    motes: Vec<math.Vec3>
+    /// Angle, distance from the middle, and where it starts, 0 to 1.
+    lines: Vec<math.Vec3>
+    /// From the settings, 1 as designed: how bright flashes are, how strong the lines of the travel drive.
+    pub flash: f32 = 1.0
+    pub rush: f32 = 1.0
+    /// How much of the dust is there.
+    pub dust: f32 = 1.0
+    /// How strong the travel lines are.
+    pub amount: f32 = 0.0
+    scroll: f32 = 0.0
+    axis: math.Vec3 = math.Vec3.Z
+    /// How far each control nozzle of the player's ship is open.
+    jets: Vec<f32> = []
+    rng: core.Rng = core.Rng.new(11)
+}
+
+pub fn Effects.new() -> Effects {
+    let rng = core.Rng.new(7)
+    let motes: Vec<math.Vec3> = []
+    for _ in 0..MOTES {
+        let x = rng.unit()
+        let y = rng.unit()
+        motes.push(core.vec3(x, y, rng.unit()).scale(DUST_BOX))
+    }
+    let rng = core.Rng.new(5)
+    let lines: Vec<math.Vec3> = []
+    for _ in 0..LINES {
+        let angle = rng.unit() * std.f64.TAU
+        let away = std.f64.lerp(16.0, 95.0, rng.unit().sqrt())
+        lines.push(core.vec3(angle, away, rng.unit()))
+    }
+    Effects { motes, lines }
+}
+
+/// Forgets what belonged to the last sector.
+pub fn Effects.clear(mut e: Effects) {
+    e.sparks.clear()
+    e.flares.clear()
+    e.burns.clear()
+}
+
+priv fn Effects.between(mut e: Effects, low: f64, high: f64) -> f32 { e.rng.range(low, high).to_f32() }
+
+/// Any direction.
+priv fn Effects.anywhere(mut e: Effects) -> math.Vec3 {
+    let z = e.rng.range(-1.0, 1.0)
+    let a = e.rng.unit() * std.f64.TAU
+    let r = (1.0 - z * z).max(0.0).sqrt()
+    core.vec3(r * a.cos(), r * a.sin(), z)
+}
+
+pub fn Effects.spark(mut e: Effects, at: math.Vec3, velocity: math.Vec3, color: math.Vec3, life: f32) {
+    if e.sparks.len() < MOST_SPARKS { e.sparks.push(Spark { at, velocity, color, age: 0.0, life }) }
+}
+
+pub fn Effects.flare(mut e: Effects, at: math.Vec3, velocity: math.Vec3, color: math.Vec3, size: f32, life: f32) {
+    if e.flares.len() < MOST_FLARES { e.flares.push(Flare { at, velocity, color: color.scale(e.flash), size, age: 0.0, life }) }
+}
+
+/// A round hits something hard.
+pub fn Effects.impact(mut e: Effects, at: math.Vec3, normal: math.Vec3, velocity: math.Vec3, color: math.Vec3) {
+    e.flare(at.add(normal.scale(0.2)), velocity, color.scale(3.0), 3.0, 0.12)
+    for _ in 0..9 {
+        let way = normal.add(e.anywhere().scale(0.9)).normalize_or_zero()
+        let speed = e.between(15.0, 60.0)
+        let life = e.between(0.15, 0.45)
+        e.spark(at, velocity.add(way.scale(speed)), color.scale(4.0), life)
+    }
+}
+
+/// A shield swallows it: a soft flash and a few sparks that slide off.
+pub fn Effects.shield_impact(mut e: Effects, at: math.Vec3, normal: math.Vec3, velocity: math.Vec3) {
+    e.flare(at.add(normal.scale(0.4)), velocity, math.Vec3.new(0.35, 0.7, 1.0).scale(2.4), 5.5, 0.22)
+    for _ in 0..4 {
+        let way = normal.scale(0.4).add(e.anywhere()).normalize_or_zero()
+        let speed = e.between(12.0, 40.0)
+        let life = e.between(0.12, 0.3)
+        e.spark(at, velocity.add(way.scale(speed)), math.Vec3.new(0.4, 0.75, 1.0).scale(3.0), life)
+    }
+}
+
+pub fn Effects.plasma_burst(mut e: Effects, at: math.Vec3, normal: math.Vec3, velocity: math.Vec3, color: math.Vec3, power: f32) {
+    let p = at.add(normal.scale(0.5))
+    e.flare(p, velocity, math.Vec3.new(0.85, 1.0, 0.95).scale(6.0), 26.0 * power, 0.16)
+    e.flare(p, velocity, color.scale(2.6), 34.0 * power, 0.55)
+    for _ in 0..4 {
+        let aside = e.anywhere().scale(2.0)
+        let away = e.anywhere().scale(9.0)
+        let size = e.between(9.0, 15.0) * power
+        let life = e.between(0.4, 0.9)
+        e.flare(p.add(aside), velocity.add(away), color.scale(1.4), size, life)
+    }
+    for _ in 0u32..(36.0 * power).to_u32() {
+        let way = normal.add(e.anywhere()).normalize_or_zero()
+        let speed = e.between(25.0, 110.0)
+        let life = e.between(0.25, 0.8)
+        e.spark(p, velocity.add(way.scale(speed)), color.lerp(math.Vec3.ONE, 0.3).scale(4.0), life)
+    }
+}
+
+/// `size`: 1 for a drone, about a tenth of the length for ships.
+pub fn Effects.explosion(mut e: Effects, at: math.Vec3, velocity: math.Vec3, size: f32) {
+    let root = size.sqrt()
+    e.flare(at, velocity, math.Vec3.new(1.0, 0.9, 0.75).scale(7.0), 42.0 * size, 0.22 * root)
+    for _ in 0..7 {
+        let green = e.between(0.3, 0.55)
+        let tint = math.Vec3.new(1.0, green, 0.12).scale(e.between(1.0, 2.2) * 1.6)
+        let aside = e.anywhere().scale(3.5 * size)
+        let way = e.anywhere()
+        let away = way.scale(e.between(3.0, 12.0) * size)
+        let wide = e.between(13.0, 24.0) * size
+        let life = e.between(0.6, 1.4) * root
+        e.flare(at.add(aside), velocity.add(away), tint, wide, life)
+    }
+    for _ in 0..70 {
+        let way = e.anywhere()
+        let away = way.scale(e.between(20.0, 120.0) * root)
+        let green = e.between(0.45, 0.8)
+        let life = e.between(0.4, 1.4) * root
+        e.spark(at, velocity.add(away), math.Vec3.new(1.0, green, 0.25).scale(4.0), life)
+    }
+}
+
+/// A mark on something that does not move.
+pub fn Effects.burn(mut e: Effects, at: math.Vec3, normal: math.Vec3, size: f32) {
+    let mark = Burn { at, normal, size, seed: e.between(0.0, 1.0) }
+    if e.burns.len() < MOST_BURNS { e.burns.push(mark) } else { e.burns[e.next_burn] = mark }
+    e.next_burn = (e.next_burn + 1) % MOST_BURNS
+}
+
+/// A round ended.
+pub fn Effects.impact_of(mut e: Effects, i: world.Impact) {
+    let info = data.WEAPONS[i.weapon.tag()]
+    if info.blast is .Some(_) { e.plasma_burst(i.point, i.normal, i.velocity, info.color, i.power.to_f32()) }
+    else if i.shielded { e.shield_impact(i.point, i.normal, i.velocity) }
+    else { e.impact(i.point, i.normal, i.velocity, info.color) }
+    let stands = if i.on is .Some(of) { match of { .Station(_) | .Gate(_) => true, .Rock(_) | .Lump(_) | .Ship(_) | .Drone(_) => false } } else { false }
+    if stands { e.burn(i.point, i.normal, if info.blast is .Some(_) { 3.0 } else { 1.0 }) }
+}
+
+/// A gun fired.
+pub fn Effects.shot(mut e: Effects, w: world.World, ship: u32, cannon: bool, barrel: u32) {
+    let .Some(i) = w.find(ship) else { return }
+    let craft = w.crafts[i]
+    let .Some(gun) = (if cannon { craft.cannon } else { craft.gun }) else { return }
+    let info = data.WEAPONS[gun.weapon.tag()]
+    if craft.ship.piloted {
+        let duration = FLASH_TIME * (if info.charge is .Some(_) { 3.0 } else { 1.0 })
+        e.flashes[if cannon { 1 } else { 0 }] = Flash { left: duration, duration, barrel }
+        return
+    }
+    let shape = w.shapes.ships[craft.class.tag()]
+    let muzzles = craft.muzzles(shape, cannon)
+    if barrel.to_u64() < muzzles.len() { e.flare(craft.muzzle(shape, muzzles[barrel.to_u64()]).position, craft.ship.velocity, info.color.scale(2.5), 3.0, 0.07) }
+}
+
+/// Moves everything on and draws it. Call after `Renderer.begin`.
+pub fn Effects.draw(mut e: Effects, mut r: engine.Renderer, w: world.World, fraction: f32, dt: f32) {
+    let i: u64 = 0
+    while i < e.sparks.len() {
+        let s = e.sparks[i]
+        s.age = s.age + dt
+        if s.age >= s.life { e.sparks[i] = e.sparks[e.sparks.len() - 1]; let _ = e.sparks.try_pop(); continue }
+        s.at = s.at.add(s.velocity.scale(dt))
+        e.sparks[i] = s
+        let axis = s.velocity.scale(0.025)
+        r.streak(place_of(s.at), if axis.length_sq() < 0.0001 { math.Vec3.new(0.0, 0.01, 0.0) } else { axis }, 0.07, s.color.scale(1.0 - s.age / s.life))
+        i = i + 1
+    }
+    let i: u64 = 0
+    while i < e.flares.len() {
+        let f = e.flares[i]
+        f.age = f.age + dt
+        if f.age >= f.life { e.flares[i] = e.flares[e.flares.len() - 1]; let _ = e.flares.try_pop(); continue }
+        f.at = f.at.add(f.velocity.scale(dt))
+        e.flares[i] = f
+        let t = f.age / f.life
+        r.glow(place_of(f.at), f.size * (0.25 + 0.25 * t.sqrt()), f.color.scale((1.0 - t) * (1.0 - t)))
+        i = i + 1
+    }
+    for b in e.burns {
+        let away = place_of(b.at).sub(r.view.camera.position).length().to_f32()
+        if away < 650.0 { r.burn(place_of(b.at), b.normal, 1.2 * b.size, std.f32.clamp((650.0 - away) / 150.0, 0.0, 1.0), b.seed) }
+    }
+    e.draw_rounds(mut r, w, fraction)
+}
+
+priv fn Effects.draw_rounds(mut e: Effects, mut r: engine.Renderer, w: world.World, fraction: f32) {
+    for round in w.rounds {
+        let info = data.WEAPONS[round.weapon.tag()]
+        let flown = std.f32.max(round.age - (1.0 - fraction) / 60.0, 0.0) * info.muzzle_speed.to_f32()
+        // The streak grows out of the barrel instead of reaching back through the ship.
+        let length = std.f32.clamp(flown, 0.01, info.tracer_length.to_f32())
+        let head = round.before.lerp(round.position, fraction)
+        let fade = std.f32.clamp((info.lifetime.to_f32() - round.age) / 0.25, 0.0, 1.0)
+        r.streak(place_of(head.sub(round.way.scale(length * 0.5))), round.way.scale(length), info.tracer_width.to_f32() * round.power, info.color.scale(5.0 * fade))
+        if info.glow > 0.0 {
+            let radius = info.glow.to_f32() * 0.5 * round.power * e.between(0.92, 1.08)
+            r.glow(place_of(head), radius, info.color.scale(2.5 * fade))
+            r.glow(place_of(head), radius * 0.4, math.Vec3.new(0.8, 1.0, 0.95).scale(8.0 * fade))
+        }
+    }
+}
+
+/// Flashes and light at the player's muzzles; a cannon that charges glows, and trembles once it is full.
+pub fn Effects.draw_guns(mut e: Effects, mut r: engine.Renderer, w: world.World, craft: world.Craft, view: flight.View, dt: f32) {
+    let shape = w.shapes.ships[craft.class.tag()]
+    for slot in 0..2 {
+        let cannon = slot == 1
+        let flash = e.flashes[slot]
+        e.flashes[slot].left = std.f32.max(flash.left - dt, 0.0)
+        let .Some(gun) = (if cannon { craft.cannon } else { craft.gun }) else { continue }
+        let info = data.WEAPONS[gun.weapon.tag()]
+        let muzzles = craft.muzzles(shape, cannon)
+        for k in 0..muzzles.len() {
+            let level = if k == flash.barrel.to_u64() { flash.left / flash.duration } else { 0.0 }
+            let charge = gun.charge.to_f32()
+            level = std.f32.max(level, charge * 0.45 * (if charge >= 1.0 { e.between(0.85, 1.15) } else { 1.0 }))
+            level *= e.flash
+            if level <= 0.0 { continue }
+            // Where the muzzle is in the picture, not in the last step.
+            let pose = craft.muzzle(shape, muzzles[k])
+            let own = craft.pose()
+            let ahead = own.local_point(pose.position).add(math.Vec3.new(0.0, 0.0, -0.35))
+            let at = place_of(core.Pose.new(view.position, view.rotation).point(ahead))
+            let color = light_of(info.color)
+            let size = info.flash.to_f32()
+            r.glow(at, size * 0.5 * (0.4 + 0.6 * level), color.scale(2.5 * level))
+            r.lamp(at, 5.0 + size * 3.0, color.scale(2.5 * level), 1.0)
+        }
+    }
+}
+
+/// A small nozzle that turns the ship, and the way its gas leaves; in the ship's frame.
+@derive(Copy) pub struct Jet { pub at: math.Vec3, pub way: math.Vec3 }
+
+/// How far a nozzle opens for a wanted acceleration in the ship's frame, 0 to 1: as far as its push helps.
+pub fn jet_level(jet: Jet, accel: math.Vec3, turning: math.Vec3) -> f32 {
+    let push = jet.way.neg()
+    let aside = math.Vec3.new(accel.x, accel.y, 0.0).scale(1.0 / 14.0)
+    let turn = jet.at.cross(push).normalize_or_zero().dot(turning.scale(1.0 / 3.0))
+    std.f32.clamp(push.dot(aside) + std.f32.max(turn, 0.0) - 0.12, 0.0, 1.0)
+}
+
+pub fn Effects.draw_jets(mut e: Effects, mut r: engine.Renderer, jets: [Jet], ship: flight.Ship, view: flight.View, dt: f32) {
+    if e.jets.len() != jets.len() { e.jets = Vec.filled(jets.len(), 0.0f32) }
+    let pose = core.Pose.new(view.position, view.rotation)
+    for i in 0..jets.len() {
+        let wanted = jet_level(jets[i], ship.thruster_accel, ship.angular_accel)
+        // Valves snap open, and the gas thins out a little slower.
+        let level = e.jets[i] + (wanted - e.jets[i]) * (1.0 - std.f32.exp(-(if wanted > e.jets[i] { 40.0 } else { 14.0 }) * dt))
+        e.jets[i] = level
+        if level < 0.03 { continue }
+        let axis = pose.direction(jets[i].way).scale(2.2 * (0.35 + 0.65 * level) * e.between(0.85, 1.1))
+        r.jet(place_of(pose.point(jets[i].at).add(axis.scale(0.5))), axis, 0.8 * (0.6 + 0.4 * level), math.Vec3.new(0.72, 0.86, 1.0).scale(2.4 * level))
+    }
+}
+
+priv fn soft(from: f32, to: f32, x: f32) -> f32 { let t = std.f32.clamp((x - from) / (to - from), 0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+
+/// Dust that shows how fast the ship is, and the lines of the travel drive.
+pub fn Effects.draw_speed(mut e: Effects, mut r: engine.Renderer, ship: flight.Ship, velocity: math.Vec3, dt: f32) {
+    let speed = velocity.length()
+    let goal: f32 = if ship.travel == .Charging { 0.12 * ship.travel_charge.to_f32() } else if ship.is_travelling() { std.f32.clamp((speed - 200.0) / 1600.0, 0.1, 1.0) } else { 0.0 }
+    e.amount = e.amount + (goal - e.amount) * (1.0 - std.f32.exp(-2.5 * dt))
+    let eye = r.view.camera.position
+    let ahead = r.view.forward
+
+    let shown = 0.9 * (1.0 - std.f32.clamp(e.amount * 1.6, 0.0, 1.0)) * soft(8.0, 180.0, speed)
+    if shown > 0.001 {
+        let color = math.Vec3.new(0.5225, 0.6376, 1.0).scale(shown)
+        let tail = core.limit_length(velocity, 450.0).scale(0.045)
+        let box = DUST_BOX.to_f64()
+        for i in 0..(e.motes.len().to_f32() * e.dust).to_u64() {
+            // The motes stand still in the world; the cube of them repeats.
+            let base = e.motes[i]
+            let p = math.Vec3.new(((base.x.to_f64() - eye.x).rem_euclid(box)).to_f32() - DUST_BOX * 0.5,
+                ((base.y.to_f64() - eye.y).rem_euclid(box)).to_f32() - DUST_BOX * 0.5, ((base.z.to_f64() - eye.z).rem_euclid(box)).to_f32() - DUST_BOX * 0.5)
+            let away = p.length()
+            if away >= DUST_BOX * 0.5 || away <= 2.0 || p.dot(ahead) < 0.0 && p.add(tail).dot(ahead) < 0.0 { continue }
+            let half = std.f32.max(0.024, away * 0.0012)
+            let axis = tail
+            if axis.length() < half * 2.0 { axis = tail.normalize_or_zero().scale(half * 2.0) }
+            // Longer streaks spread the same light over more pixels.
+            let light = (1.0 - soft(DUST_BOX * 0.3, DUST_BOX * 0.5, away)) * soft(2.0, 12.0, away) * (0.4 + 0.6 * (base.x * 7.31).fract()) * std.f32.clamp(half * 2.0 / axis.length(), 0.12, 1.0) * 1.6
+            r.dust(eye.add(place_of(p.add(axis.scale(0.5)))), axis, half * 2.0, color.scale(light))
+        }
+    }
+
+    if e.amount <= 0.004 { return }
+    if speed > 5.0 {
+        let back = velocity.scale(-1.0 / speed)
+        e.axis = if e.axis.dot(back) > -0.95 { core.slerp(e.axis, back, 1.0 - std.f32.exp(-10.0 * dt)).normalize_or_zero() } else { back }
+    }
+    e.scroll = (e.scroll + 420.0 * (0.25 + 0.75 * e.amount) * dt) % LINE_SPAN
+    let axis = e.axis
+    let side = axis.cross(if std.f32.abs(axis.y) < 0.9 { math.Vec3.Y } else { math.Vec3.X }).normalize_or_zero()
+    let up = side.cross(axis)
+    let length = 60.0 + 110.0 * e.amount
+    let color = math.Vec3.new(0.1004, 0.3424, 1.0).scale(0.8 * e.amount * e.rush)
+    for line in e.lines {
+        let z = (line.z * LINE_SPAN + e.scroll) % LINE_SPAN - LINE_SPAN * 0.8
+        let fade = soft(-LINE_SPAN * 0.8, -LINE_SPAN * 0.45, z) * (1.0 - soft(LINE_SPAN * 0.02, LINE_SPAN * 0.12, z))
+        if fade <= 0.0 { continue }
+        let (s, c) = std.f32.sin_cos(line.x)
+        let p = side.scale(c).add(up.scale(s)).scale(line.y).add(axis.scale(z + length * 0.5))
+        r.ray(eye.add(place_of(p)), axis.scale(length), 0.1 + p.length() * 0.0022, color.scale(fade))
+    }
+}

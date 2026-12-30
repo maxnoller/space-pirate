@@ -1,0 +1,173 @@
+/// The contract with the 3D world: it flies the ships of the loaded sector, the simulation chooses their tasks
+/// and reacts to reports.
+namespace sim
+
+priv const TICK: f64 = 1.0 / 60.0
+
+test "a loaded ship gets tasks but is never moved" {
+    let g = peaceful_galaxy()
+    let hub = hub_of(g)
+    let smelter = station_of(g, .Refinery, .Some(HOME))
+    let ship = company_ship(mut g, .Mule, hub)
+    let id = g.ships[ship].id
+    g.set_in_world(id, true)
+    set_stock(mut g, hub, .Ore, shelf_at(g, hub, .Ore).capacity)
+    set_stock(mut g, smelter, .Ore, 0.0)
+    g.set_orders(id, [.Trade { ware: .Ore, amount: 100, from: .Some(hub), to: .Some(smelter) }])?
+    assert runs_until(mut g, 60.0, TICK, { now => now.ships[ship].task is .Dock { .. } && now.ships[ship].docked is .None })
+    assert g.events.any({ e => e == .ShipUndocked { ship: id } })
+    let position = g.ships[ship].position
+    for _ in 0..600 { g.advance(TICK) }
+    assert g.ships[ship].position == position
+    assert g.ships[ship].task is .Dock { .. }
+    g.report_docked(id, smelter)
+    assert runs_until(mut g, 90.0, TICK, { now => is_idle(now, ship) })
+    assert g.ships[ship].trips == 1
+
+    g.set_orders(id, [.Move { sector: 1, position: math.Vec3.ZERO }])?
+    assert runs_until(mut g, 5.0, 0.5, { now => now.ships[ship].task is .Gate { to: 1, .. } })
+    g.report_gate_jump(id, 1)
+    assert g.ships[ship].sector == 1
+    assert g.ships[ship].task is .Goto { .. }
+    g.report_motion(id, core.vec3(700.0, 0.0, 0.0), math.Vec3.ZERO, math.Quat.IDENTITY)
+    g.report_task_done(id)
+    assert runs_until(mut g, 5.0, 0.5, { now => is_idle(now, ship) })
+}
+
+test "loaded ships react to hits, but the simulation never hurts them" {
+    let g = peaceful_galaxy()
+    let pirate = ship_at(mut g, .Jackal, HOME, core.vec3(500.0, 0.0, 0.0), .RedWake, .Hold)
+    let pirate_id = g.ships[pirate].id
+    let mule = ship_at(mut g, .Mule, HOME, core.vec3(700.0, 0.0, 0.0), .Player, .Hold)
+    let fighter = ship_at(mut g, .Kestrel, HOME, core.vec3(-700.0, 0.0, 0.0), .Player, .Hold)
+    // The patrols of the sector would join in.
+    for i in 0..g.fleet.len() { if g.ships[g.fleet[i]].sector == HOME { g.ships[g.fleet[i]].in_world = true } }
+    g.report_damage(g.ships[mule].id, 0.8, 0.0, .Some(pirate_id))
+    assert g.ships[mule].task is .Flee { station: .Some(_), .. }
+    g.advance(1.0)
+    g.report_damage(g.ships[fighter].id, 0.9, 0.0, .Some(pirate_id))
+    assert g.ships[fighter].task is .Attack { ship, .. } && ship == pirate_id
+    for _ in 0..300 { g.advance(TICK) }
+    assert g.ships[pirate].hull == 1.0
+    g.report_destroyed(pirate_id, .Some(g.ships[fighter].id))
+    g.advance(1.0)
+    assert g.ships[fighter].kills == 1
+    assert !(g.ships[fighter].task is .Attack { ship, .. } && ship == pirate_id)
+}
+
+test "a loaded miner at the field fills up and heads for a buyer" {
+    let g = peaceful_galaxy()
+    let miner = company_ship(mut g, .Burrow, hub_of(g))
+    let id = g.ships[miner].id
+    g.set_in_world(id, true)
+    g.set_orders(id, [.Mine { sector: HOME, ware: .Some(.Ore), station: .None, max_jumps: 3 }])?
+    assert runs_until(mut g, 5.0, 0.5, { now => now.ships[miner].task is .Mine { .. } })
+    g.report_motion(id, g.ships[miner].task.position() ?? math.Vec3.ZERO, math.Vec3.ZERO, math.Quat.IDENTITY)
+    assert runs_until(mut g, 400.0, 0.5, { now => now.ships[miner].task is .Dock { .. } })
+    assert g.ships[miner].units(.Ore) > 200
+}
+
+test "the player's ship is left alone without orders, and stays docked" {
+    let g = peaceful_galaxy()
+    let hub = hub_of(g)
+    let player = g.player_slot() ?? 0
+    g.set_in_world(g.player, true)
+    for _ in 0..120 { g.advance(TICK) }
+    assert g.ships[player].task is .Idle
+    assert g.ships[player].position == math.Vec3.ZERO
+    g.set_orders(g.player, [.Dock { station: hub }])?
+    assert runs_until(mut g, 3.0, 0.5, { now => now.ships[player].task is .Dock { .. } })
+    g.report_docked(g.player, hub)
+    assert runs_until(mut g, 60.0, 0.5, { now => is_idle(now, player) })
+    g.advance(120.0)
+    assert g.ships[player].docked == .Some(hub)
+}
+
+/// A ship's task and since when it has it.
+@derive(Copy)
+priv struct Watch { task: Task, since: f64 }
+
+@derive(Copy)
+priv struct Traffic { docked: u64 = 0, jumped: u64 = 0, stuck: u64 = 0 }
+
+test "business goes on while a crude 3D world flies a whole sector" {
+    let g = Galaxy.new(NewGame { seed: 5 })
+    let smelter = station_of(g, .Refinery, .Some(HOME))
+    let watched: Vec<Option<Watch>> = Vec.filled(g.ships.len() + 100, .None)
+    let seen = Traffic {}
+    let undocked: u64 = 0
+    while g.time < 1800.0 {
+        g.advance(0.1)
+        for slot in g.sectors[HOME].ships.clone() {
+            // It may have been destroyed by one before it.
+            if !g.sectors[HOME].ships.any({ s => s == slot }) { continue }
+            g.ships[slot].in_world = true
+            if g.ships[slot].docked is .Some(_) || is_player(g, slot) {
+                watched[slot] = .None
+                continue
+            }
+            let task = g.ships[slot].task
+            let is_new = if watched[slot] is .Some(w) { w.task.tag() != task.tag() || w.task.position() != task.position() } else { true }
+            if is_new {
+                watched[slot] = .Some(Watch { task, since: g.time })
+            } else if watched[slot] is .Some(w) && task is .Dock { .. } | .Gate { .. } | .Goto { .. } | .Flee { .. } {
+                if g.time - w.since > 120.0 { seen.stuck += 1 }
+            }
+            fly_crudely(mut g, slot, mut seen)
+        }
+        for i in 0..g.fleet.len() {
+            let slot = g.fleet[i]
+            if g.ships[slot].sector == HOME { continue }
+            g.ships[slot].in_world = false
+            watched[slot] = .None
+        }
+        for event in g.events { if event is .ShipUndocked { .. } { undocked += 1 } }
+        g.events.clear()
+    }
+    assert seen.stuck == 0
+    assert seen.docked > 60
+    assert undocked > 60
+    assert seen.jumped > 40
+    let ships = g.sectors[HOME].ships
+    let idle: u64 = 0
+    for slot in ships {
+        let s = g.ships[slot]
+        if data.CLASSES[s.class.tag()].role == .Freighter && s.deal is .None && s.owner != .Player { idle += 1 }
+    }
+    assert idle < ships.len() / 2
+    assert g.stations[smelter].spent > 100_000
+    assert g.stations[smelter].earned > 50_000
+}
+
+priv fn fly_crudely(mut g: Galaxy, slot: u64, mut seen: Traffic) {
+    let id = g.ships[slot].id
+    let task = g.ships[slot].task
+    let .Some(place) = task.position() else { return }
+    let target: Option<u64> = if task is .Attack { ship, .. } { g.slot(ship) } else { .None }
+    let goal = if target is .Some(t) { g.ships[t].position } else { place }
+    let way = goal.sub(g.ships[slot].position)
+    let position = g.ships[slot].position.add(core.limit_length(way, 90.0))
+    g.report_motion(id, position, core.limit_length(way, 900.0), math.Quat.IDENTITY)
+    if position.distance(goal) > 200.0 { return }
+    match task {
+        .Dock { station, .. } => {
+            g.report_docked(id, station)
+            seen.docked += 1
+        }
+        .Gate { to, .. } => {
+            g.report_gate_jump(id, to)
+            seen.jumped += 1
+        }
+        .Flee { station: .Some(station), .. } => g.report_docked(id, station)
+        .Flee { .. } | .Goto { .. } => g.report_task_done(id)
+        .Attack { ship, .. } => {
+            let .Some(t) = target else { return }
+            if g.ships[t].hull <= 0.01 {
+                g.report_destroyed(ship, .Some(id))
+            } else {
+                g.report_damage(ship, g.ships[t].hull - 0.01, 0.0, .Some(id))
+            }
+        }
+        .Idle | .Mine { .. } => {}
+    }
+}

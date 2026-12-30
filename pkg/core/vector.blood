@@ -1,0 +1,101 @@
+/// What `math` does not have. Directions and positions are its `Vec3`, rotations its `Quat` or, as three axes, its `Mat3`.
+namespace core
+
+/// Rounds `f64`, in which the game reckons, to the `f32` of a vector.
+@inline
+pub fn vec3(x: f64, y: f64, z: f64) -> math.Vec3 { math.Vec3 { x: x.to_f32(), y: y.to_f32(), z: z.to_f32() } }
+
+pub fn limit_length(v: math.Vec3, limit: f32) -> math.Vec3 {
+    let l = v.length()
+    if limit < l { v.scale(limit / l) } else { v }
+}
+
+/// From `from` towards `to`, by `step` at most.
+pub fn approach(from: math.Vec3, to: math.Vec3, step: f32) -> math.Vec3 {
+    let way = to.sub(from)
+    let l = way.length()
+    if l <= step || l < 1.0e-5 { to } else { from.add(way.scale(step / l)) }
+}
+
+/// Turns `a` towards `b` by the share `t` of the angle between them, blending the lengths too.
+pub fn slerp(a: math.Vec3, b: math.Vec3, t: f32) -> math.Vec3 {
+    let .Some(axis) = a.cross(b).try_normalize() else { return a.lerp(b, t) }
+    let length = std.f32.lerp(a.length(), b.length(), t)
+    math.Quat.from_axis_angle(axis, angle_between(a, b) * t).mul_vec3(a.normalize_or_zero()).scale(length)
+}
+
+/// The angle between two directions, 0..=π.
+pub fn angle_between(a: math.Vec3, b: math.Vec3) -> f32 { std.f32.atan2(a.cross(b).length(), a.dot(b)) }
+
+/// The point nearest to `p` on the way from `a` to `b`.
+pub fn closest_on_segment(p: math.Vec3, a: math.Vec3, b: math.Vec3) -> math.Vec3 {
+    let way = b.sub(a)
+    let square = way.length_sq()
+    if square < 1.0e-20 { return a }
+    let share = way.dot(p.sub(a)) / square
+    if share <= 0.0 { a } else if share >= 1.0 { b } else { a.add(way.scale(share)) }
+}
+
+/// The same point but for rounding.
+pub fn is_near(a: math.Vec3, b: math.Vec3) -> bool { near(a.x, b.x) && near(a.y, b.y) && near(a.z, b.z) }
+
+priv fn near(a: f32, b: f32) -> bool { a == b || (a - b).abs() < 1.0e-5 * a.abs().max(1.0) }
+
+/// Makes the axes 1 long and puts them at right angles again; -Z and Y give way to X.
+pub fn orthonormalized(b: math.Mat3) -> math.Mat3 {
+    let x = b.x_axis.normalize_or_zero()
+    let y = b.y_axis.sub(x.scale(x.dot(b.y_axis))).normalize_or_zero()
+    let z = b.z_axis.sub(x.scale(x.dot(b.z_axis))).sub(y.scale(y.dot(b.z_axis))).normalize_or_zero()
+    math.Mat3 { x_axis: x, y_axis: y, z_axis: z }
+}
+
+/// `v` as seen from inside the rotation `b`: the inverse of `b.mul_vec3`.
+@inline
+pub fn to_local(b: math.Mat3, v: math.Vec3) -> math.Vec3 {
+    math.Vec3 { x: b.x_axis.dot(v), y: b.y_axis.dot(v), z: b.z_axis.dot(v) }
+}
+
+/// `rotation` after turning by `turn`, an axis times an angle in the world's frame.
+pub fn turned(rotation: math.Quat, turn: math.Vec3) -> math.Quat {
+    math.Quat.from_axis_angle(turn, turn.length()).mul(rotation).normalize_or_identity()
+}
+
+/// Where a body is after moving by `way` and turning by `turn` around `center`, a point in its own frame.
+pub fn moved(position: math.Vec3, rotation: math.Quat, center: math.Vec3, way: math.Vec3, turn: math.Vec3) -> (math.Vec3, math.Quat) {
+    let after = turned(rotation, turn)
+    (position.add(rotation.mul_vec3(center)).add(way).sub(after.mul_vec3(center)), after)
+}
+
+/// The rotation whose forward, -Z, points along `way`. `way` and `up` are not parallel.
+pub fn look_rotation(way: math.Vec3, up: math.Vec3) -> math.Quat {
+    let z = way.normalize_or_zero().neg()
+    let x = up.cross(z).normalize_or_zero()
+    quat_of(math.Mat3 { x_axis: x, y_axis: z.cross(x), z_axis: z })
+}
+
+/// The inverse of `math.Quat.to_mat3`, for axes of length 1 at right angles.
+pub fn quat_of(b: math.Mat3) -> math.Quat {
+    let x = b.x_axis
+    let y = b.y_axis
+    let z = b.z_axis
+    let trace = x.x + y.y + z.z
+    if trace > 0.0 {
+        let s = (trace + 1.0).sqrt()
+        let k = 0.5 / s
+        return math.Quat { x: (y.z - z.y) * k, y: (z.x - x.z) * k, z: (x.y - y.x) * k, w: s * 0.5 }
+    }
+    // Divide by the largest component.
+    if x.x >= y.y && x.x >= z.z {
+        let s = (x.x - y.y - z.z + 1.0).sqrt()
+        let k = 0.5 / s
+        math.Quat { x: s * 0.5, y: (x.y + y.x) * k, z: (x.z + z.x) * k, w: (y.z - z.y) * k }
+    } else if y.y >= z.z {
+        let s = (y.y - z.z - x.x + 1.0).sqrt()
+        let k = 0.5 / s
+        math.Quat { x: (y.x + x.y) * k, y: s * 0.5, z: (y.z + z.y) * k, w: (z.x - x.z) * k }
+    } else {
+        let s = (z.z - x.x - y.y + 1.0).sqrt()
+        let k = 0.5 / s
+        math.Quat { x: (z.x + x.z) * k, y: (z.y + y.z) * k, z: s * 0.5, w: (x.y - y.x) * k }
+    }
+}

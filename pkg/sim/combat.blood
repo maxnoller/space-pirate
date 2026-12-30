@@ -1,0 +1,269 @@
+/// Who fights whom, how fights outside the loaded sector end, and what follows from a kill. Ships that the
+/// world flies (`in_world`) only get their targets here; the shooting is done there.
+namespace sim
+
+priv const WEAPON_RANGE: f64 = 2500.0
+priv const SENSOR_RANGE: f64 = 9000.0
+/// Raiders run dark: patrols see them only this close, or after a distress call.
+priv const LURK_RANGE: f64 = 5500.0
+priv const RAID_RANGE: f64 = 13_000.0
+/// After a distress call patrols of the sector see everything this close, from `CALL_TIME` to `ALARM_TIME`.
+priv const ALARM_RANGE: f64 = 25_000.0
+priv const CALL_TIME: f64 = 20.0
+priv const ALARM_TIME: f64 = 60.0
+priv const SCAN_INTERVAL: f64 = 3.0
+priv const RETREAT_HULL: f64 = 0.35
+/// Share of the price of a pirate's ship.
+priv const BOUNTY_SHARE: f64 = 0.06
+/// Warships dodge, turn away to recharge, break off: this share of the shots hits.
+priv const WARSHIP_EVASION: f64 = 0.4
+/// Seconds a hit keeps the travel drive offline.
+priv const HIT_SLOWS_FOR: f64 = 5.0
+priv const CHASE_SPEED: f64 = 460.0
+
+priv fn wants_out(ship: Ship) -> bool { ship.hull < RETREAT_HULL }
+
+priv fn can_attack(ship: Ship, target: Ship) -> bool {
+    target.docked is .None && target.sector == ship.sector && target.owner != ship.owner
+}
+
+/// The target of an attack that can still be reached.
+priv fn target_of(g: Galaxy, ship: u64) -> Option<u64> {
+    if g.ships[ship].task is .Attack { ship: id, .. } && g.slot(id) is .Some(target) && can_attack(g.ships[ship], g.ships[target]) {
+        return .Some(target)
+    }
+    .None
+}
+
+priv fn attack(mut g: Galaxy, ship: u64, target: u64) {
+    set_task(mut g, ship, .Attack { ship: g.ships[target].id, position: g.ships[target].position })
+}
+
+/// Ships on patrol, escort, raid or guard look for targets every few seconds. True if one was found.
+priv fn look_around(mut g: Galaxy, ship: u64) -> bool {
+    let s = g.ships[ship]
+    if s.clock < s.next_scan || s.orders.is_empty() || s.docked is .Some(_) || is_player(g, ship) { return false }
+    if s.task is .Flee { .. } || wants_out(s) { return false }
+    g.ships[ship].next_scan = g.ships[ship].clock + SCAN_INTERVAL
+    if !g.ships[ship].class.is_warship() { return false }
+    let found = match g.ships[ship].orders[0] {
+        .Raid { .. } => find_prey(g, ship)
+        .Patrol { .. } | .Escort { .. } | .Hold => find_enemy(g, ship)
+        _ => Option<u64>.None
+    }
+    if found is .Some(target) { attack(mut g, ship, target) }
+    found is .Some(_)
+}
+
+/// The nearest enemy that a guard goes for.
+priv fn find_enemy(g: Galaxy, ship: u64) -> Option<u64> {
+    let s = g.ships[ship]
+    let sector = g.sectors[s.sector]
+    let since = g.time - sector.alarm_time
+    let is_alarmed = s.orders[0] is .Patrol { .. } && since > CALL_TIME && since < ALARM_TIME
+    let reach = if is_alarmed { ALARM_RANGE } else { SENSOR_RANGE }
+    let best: Option<u64> = .None
+    let best_distance = reach * reach
+    for slot in sector.ships {
+        let other = g.ships[slot]
+        if other.docked is .Some(_) || !shoots_at(g, s.owner, other.owner) { continue }
+        let distance = s.position.distance_sq(other.position).to_f64()
+        if distance >= best_distance { continue }
+        // Even at war, warships leave the enemy's freighters alone.
+        let is_harmless = other.owner != .Player && !other.class.is_warship() && !other.owner.is_pirate()
+        if is_harmless && s.orders[0] != .Hold { continue }
+        let is_hidden = !other.orders.is_empty() && other.orders[0] is .Raid { .. }
+        if is_hidden && !is_alarmed && distance > LURK_RANGE * LURK_RANGE { continue }
+        best = .Some(slot)
+        best_distance = distance
+    }
+    best
+}
+
+/// The nearest ship worth robbing, unless too many warships are around it.
+priv fn find_prey(g: Galaxy, ship: u64) -> Option<u64> {
+    let s = g.ships[ship]
+    let spares_player = g.time < GRACE_PERIOD || (g.difficulty == .Easy && s.id % 2 == 0)
+    let best: Option<u64> = .None
+    let best_distance = RAID_RANGE * RAID_RANGE
+    let guards: u64 = 0
+    for slot in g.sectors[s.sector].ships {
+        let other = g.ships[slot]
+        if other.docked is .Some(_) || !shoots_at(g, s.owner, other.owner) { continue }
+        let distance = s.position.distance_sq(other.position).to_f64()
+        if distance >= best_distance { continue }
+        if other.owner != .Player && other.class.is_warship() {
+            guards += 1
+            continue
+        }
+        if other.owner == .Player && spares_player { continue }
+        best = .Some(slot)
+        best_distance = distance
+    }
+    // Nobody robs a freighter in front of a fleet.
+    if guards >= 3 { .None } else { best }
+}
+
+/// Chases and shoots for `seconds`. False if there is nothing to attack any more.
+priv fn fight(mut g: Galaxy, ship: u64, seconds: f64) -> bool {
+    let .Some(target) = target_of(g, ship) else { return false }
+    if wants_out(g.ships[ship]) {
+        run_away(mut g, ship)
+        return true
+    }
+    let s = g.ships[ship]
+    let t = g.ships[target]
+    let class = data.CLASSES[s.class.tag()]
+    let way = t.position.sub(s.position)
+    let distance = way.length().to_f64()
+    g.ships[ship].task = .Attack { ship: g.ships[target].id, position: g.ships[target].position }
+    if distance > WEAPON_RANGE {
+        let is_hunting = !g.ships[ship].orders.is_empty() && g.ships[ship].orders[0] is .Attack { .. }
+        if g.ships[target].task is .Flee { .. } && !is_hunting && g.ships[target].class.is_warship() {
+            // Driven off, that will do.
+            g.ships[ship].next_scan = g.ships[ship].clock + 20.0
+            return false
+        }
+        let was_hit = g.ships[ship].clock - g.ships[ship].attacked_at < HIT_SLOWS_FOR
+        let speed = if distance > 6000.0 && !was_hit { class.travel_speed } else { CHASE_SPEED }
+        let far = (speed * seconds).min(distance - WEAPON_RANGE * 0.8)
+        g.ships[ship].position = g.ships[ship].position.add(way.scale((far / distance).to_f32()))
+        g.ships[ship].velocity = way.scale((speed / distance).to_f32())
+        g.ships[ship].clock += (far / speed).max(0.01)
+        return true
+    }
+    g.ships[ship].velocity = g.ships[target].velocity
+    g.ships[ship].clock = g.time
+    // A real ship can only be hurt by real shots.
+    if g.ships[target].in_world { return true }
+    let evasion = match data.CLASSES[g.ships[target].class.tag()].size { .Small => 0.55, .Medium => 0.85, .Large => 1.0 }
+    let dodge = if g.ships[target].class.is_warship() { WARSHIP_EVASION } else { 1.0 }
+    let skill = 0.7 + 0.12 * g.ships[ship].skill
+    let damage = class.dps * skill * seconds * g.rng.range(0.5, 1.3) * evasion * dodge
+    hit(mut g, target, damage, ship)
+    true
+}
+
+priv fn hit(mut g: Galaxy, target: u64, damage: f64, attacker: u64) {
+    let class = data.CLASSES[g.ships[target].class.tag()]
+    let absorbed = damage.min(g.ships[target].shield * class.shield)
+    g.ships[target].shield = (g.ships[target].shield - absorbed / class.shield).max(0.0)
+    g.ships[target].hull -= (damage - absorbed) / class.hull
+    if g.ships[target].hull <= 0.0 {
+        g.ships[target].hull = 0.0
+        destroy(mut g, target, .Some(attacker))
+    } else {
+        react(mut g, target, attacker)
+    }
+}
+
+/// What a ship does when it is shot at, wherever it is.
+priv fn react(mut g: Galaxy, ship: u64, attacker: u64) {
+    let shooter = g.ships[attacker].id
+    let enemy = g.ships[attacker].owner
+    let owner = g.ships[ship].owner
+    let sector = g.ships[ship].sector
+    let is_new = g.time - g.ships[ship].attacked_at > 60.0 || g.ships[ship].attacker != .Some(shooter)
+    g.ships[ship].attacker = .Some(shooter)
+    g.ships[ship].attacked_at = g.time
+    if !owner.is_pirate() { g.sectors[sector].alarm_time = g.time }
+    if is_new && enemy == .Player && !g.is_hostile(.Player, owner) { g.change_reputation(owner, -0.02) }
+    if is_new && owner == .Player && !is_player(g, ship) {
+        tell(mut g, .Combat, "${g.ships[ship].name} is under attack in ${g.sectors[sector].name}")
+    }
+    let is_fleeing = g.ships[ship].task is .Flee { .. }
+    if is_player(g, ship) || g.ships[ship].docked is .Some(_) || is_fleeing || enemy == owner { return }
+    if g.ships[ship].in_world { g.ships[ship].clock = g.ships[ship].clock.max(g.time) }
+    let is_raider = !g.ships[ship].orders.is_empty() && g.ships[ship].orders[0] is .Raid { .. }
+    if is_raider && g.ships[attacker].class.is_warship() {
+        // Raiders want freight, not a fair fight.
+        g.ships[ship].plan.lie_low = true
+        if g.ships[ship].task is .Gate { .. } { g.ships[ship].wake = g.ships[ship].clock } else { run_away(mut g, ship) }
+        return
+    }
+    if g.ships[ship].class.is_warship() && !wants_out(g.ships[ship]) {
+        let is_busy = g.ships[ship].task is .Attack { .. }
+        if !is_busy && can_attack(g.ships[ship], g.ships[attacker]) { attack(mut g, ship, attacker) }
+        return
+    }
+    // Already heading for shelter? Then skip the rest of the run-up.
+    match g.ships[ship].task {
+        .Dock { landing, .. } => { if !landing { g.ships[ship].wake = g.ships[ship].clock } }
+        .Gate { position, .. } => {
+            let is_near = g.ships[ship].position.distance_sq(position) < 9.0e6
+            if is_near { g.ships[ship].wake = g.ships[ship].clock } else { run_away(mut g, ship) }
+        }
+        _ => run_away(mut g, ship)
+    }
+}
+
+/// To the nearest friendly station, or a gate if there is none.
+priv fn run_away(mut g: Galaxy, ship: u64) {
+    if nearest_station(g, ship) is .Some(station) {
+        set_task(mut g, ship, .Flee { station: .Some(station), gate: .None, position: g.stations[station].position })
+        return
+    }
+    let here = g.ships[ship].position
+    let best: Option<Gate> = .None
+    for gate in g.sectors[g.ships[ship].sector].gates {
+        if best is .Some(b) && here.distance_sq(gate.position) >= here.distance_sq(b.position) { continue }
+        best = .Some(gate)
+    }
+    set_task(mut g, ship, match best {
+        .Some(gate) => .Flee { station: .None, gate: .Some(gate.to), position: gate.position }
+        .None => .Flee { station: .None, gate: .None, position: math.Vec3.ZERO }
+    })
+}
+
+/// Ends a ship and does everything that follows from it. If it was the player's own ship, the insurance has
+/// put them into another one, docked at a station, when this returns.
+priv fn destroy(mut g: Galaxy, ship: u64, killer: Option<u64>) {
+    let lost = take_ship(mut g, ship)
+    let is_own = lost.id == g.player
+    let sector = g.sectors[lost.sector].name.clone()
+    g.stats.ships_lost += 1
+    match data.CLASSES[lost.class.tag()].role {
+        .Fighter => g.stats.fighters_lost += 1
+        .Freighter => g.stats.freighters_lost += 1
+        .Miner => g.stats.miners_lost += 1
+        .Escort => g.stats.escorts_lost += 1
+    }
+    if lost.owner != .Player && lost.duty is .Some(_) {
+        g.rebuilds.push(Rebuild { class: lost.class, owner: lost.owner, duty: lost.duty, since: g.time })
+    }
+    if lost.owner == .Player && !is_own {
+        let by = if killer is .Some(k) { " by ${g.ships[k].name}" } else { "" }
+        tell(mut g, .Combat, "${lost.name} was destroyed in $sector$by")
+    }
+    if killer is .Some(k) { reward_kill(mut g, lost, k) }
+    missions_after_loss(mut g, lost, killer)
+    g.events.push(.ShipDestroyed { ship: lost.id })
+    if is_own { insure(mut g, lost) }
+}
+
+priv fn reward_kill(mut g: Galaxy, lost: Ship, killer: u64) {
+    g.ships[killer].kills += 1
+    g.ships[killer].skill = (g.ships[killer].skill + 0.1).min(5.0)
+    loot(mut g, lost, killer)
+    if g.ships[killer].owner != .Player || lost.owner == .Player { return }
+    g.stats.player_kills += 1
+    if lost.owner.is_pirate() && !g.sectors[lost.sector].owner.is_pirate() {
+        let bounty = (data.CLASSES[lost.class.tag()].price.to_f64() * BOUNTY_SHARE).round().to_i64()
+        book(mut g, bounty, "Bounty for ${lost.name}", .Bounties, .Some(.Ship(g.ships[killer].id)))
+        tell(mut g, .Combat, "${lost.name} destroyed. Bounty: ${money(bounty)}")
+    }
+    judge_kill(mut g, lost)
+}
+
+/// Half of the cargo changes hands, as far as it fits.
+priv fn loot(mut g: Galaxy, lost: Ship, killer: u64) {
+    let found: Vec<str> = []
+    for load in lost.cargo {
+        let room = (g.ships[killer].cargo_free() / load.ware.volume()).to_i64()
+        let units = std.num.min((load.units.to_f64() * 0.5).to_i64(), room)
+        if units <= 0 { continue }
+        stow(mut g.ships[killer], load.ware, units)
+        found.push(load.ware.units(units))
+    }
+    if is_player(g, killer) && !found.is_empty() { tell(mut g, .Combat, "Salvaged ${std.text.join(found, ", ")}") }
+}

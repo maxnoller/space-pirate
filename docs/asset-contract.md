@@ -1,6 +1,6 @@
 # Asset contract: ship model ↔ game
 
-Both the Blender pipeline (`art/`) and the game (`blood/`, above all `bake` and `shapes`) depend on this file.
+Both the Blender pipeline (`art/`) and the game (above all `apps/bake` and `pkg/shapes`) depend on this file.
 Change it only deliberately, and update both sides.
 
 ## Ship: "Marlin" (working name)
@@ -42,7 +42,7 @@ carries a glTF extra (`points` or `color`). The nav-light meshes are already emi
 optional light sources or blinking.
 
 `shapes` and `bake` find these by name when they turn the models into the game's own files. After a change to a model, `bake` has
-to run again (`blood/README.md`); `pack.sh` does it by itself.
+to run again (see the [README](../README.md)); `scripts/pack.sh` does it by itself.
 
 ## Fleet: other ships, stations and the gate
 
@@ -51,7 +51,7 @@ empty convention as the Marlin: **an empty's local −Z in the game is its direc
 
 | Kind | File | Models |
 |---|---|---|
-| Ships | `assets/ships/<id>/<id>.glb`; how it flies: `blood/data/ship_stats.blood` | `mule` freighter 45 m, `burrow` miner 40 m, `jackal` pirate fighter 11 m, `warden` corvette 38 m |
+| Ships | `assets/ships/<id>/<id>.glb`; how it flies: `pkg/data/ship_stats.blood` | `mule` freighter 45 m, `burrow` miner 40 m, `jackal` pirate fighter 11 m, `warden` corvette 38 m |
 | Stations | `assets/stations/<type>.glb` | `solar_plant`, `refinery`, `farm`, `factory`, `shipyard`, `trade_hub` |
 | Gate | `assets/stations/gate.glb` | ring in the XY plane around the origin, 250 m free opening |
 

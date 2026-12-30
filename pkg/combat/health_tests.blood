@@ -1,0 +1,30 @@
+namespace combat
+
+test "the shield goes first, the hull after it, and only the shield comes back" {
+    let h = Health { hull: 100.0, max_hull: 100.0, shield: 50.0, max_shield: 50.0 }
+    assert h.damage(30.0) == .Hurt && h.shield == 20.0 && h.hull == 100.0
+    assert h.damage(30.0) == .Hurt && h.shield == 0.0 && h.hull == 90.0
+    h.recharge(SHIELD_DELAY * 0.5)
+    assert h.shield == 0.0
+    for _ in 0..60 { h.recharge(1.0) }
+    assert h.shield == 50.0 && h.hull == 90.0
+    assert h.shield_share() == 1.0 && h.hull_share() == 0.9
+}
+
+test "a ship dies once, and not while nothing can hurt it" {
+    let h = Health { hull: 10.0, max_hull: 100.0, invulnerable: true }
+    assert h.damage(500.0) == .None && h.is_alive()
+    h.invulnerable = false
+    assert h.damage(500.0) == .Killed && !h.is_alive() && h.hull == 0.0
+    assert h.damage(5.0) == .None
+    h.recharge(1000.0)
+    assert h.shield_share() == 0.0
+}
+
+test "whoever is in the world has something left" {
+    for class in data.SHIP_CLASSES {
+        assert Health.of(class, 0.0, 0.0).is_alive()
+        let new = Health.of(class, 1.0, 1.0)
+        assert new.hull_share() == 1.0 && new.hull == data.CLASSES[class.tag()].hull
+    }
+}

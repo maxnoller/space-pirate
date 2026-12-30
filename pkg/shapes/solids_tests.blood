@@ -1,0 +1,64 @@
+/// The solids of the real models, shot at and flown into.
+namespace shapes
+
+priv const DT: f64 = 1.0 / 60.0
+
+/// A station without its wheels, alone in space.
+priv fn yard(station: StationShape) -> collide.Space {
+    let space = collide.Space.new()
+    let solid = space.add_solid(station.solid.clone())
+    let _ = space.add(collide.Body { of: .Station(0), solid, position: math.Vec3.ZERO })
+    space
+}
+
+test "a ray ends at the outside of a station and tells which way that faces" {
+    provide { std.sys.Host } {
+        let library = Library.open(std.sys.Fs.read("pkg/shapes/testdata/shapes.bin")?)?
+        let rng = core.Rng.new(17)
+        for station in library.stations {
+            let space = yard(station)
+            let hits: u64 = 0
+            for _ in 0..300 {
+                let way = core.vec3(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), rng.range(-1.0, 1.0)).normalize_or_zero()
+                let hull = station.solid.hulls[rng.below(station.solid.hulls.len())]
+                let from = hull.centroid.add(way.scale(3000.0))
+                let .Some(hit) = space.ray(from, hull.centroid, .None, .Hits) else { continue }
+                hits += 1
+                assert hit.normal.dot(way) > -1.0e-3 && (hit.normal.length() - 1.0).abs() < 1.0e-3
+                // On the ray, and on the first thing it meets.
+                assert core.closest_on_segment(hit.point, from, hull.centroid).distance(hit.point) < 0.01
+                assert space.ray(from, hit.point.add(way.scale(0.05)), .None, .Hits) is .None
+                assert space.ray(from, hull.centroid, .Some(0), .Hits) is .None
+            }
+            assert hits == 300
+        }
+    }
+}
+
+test "no ship flies through a station" {
+    provide { std.sys.Host } {
+        let library = Library.open(std.sys.Fs.read("pkg/shapes/testdata/shapes.bin")?)?
+        let rng = core.Rng.new(23)
+        for class in data.SHIP_CLASSES {
+            for station in library.stations {
+                let space = yard(station)
+                let shape = library.ships[class.tag()]
+                let solid = space.add_solid(shape.solid.clone())
+                let ship = space.add(shape.body(.Ship(1), solid, class.stats().mass_kg))
+                let goal = station.solid.hulls[0].centroid
+                let way = core.vec3(rng.range(-1.0, 1.0), rng.range(-0.4, 0.4), rng.range(-1.0, 1.0)).normalize_or_zero()
+                let reach = station.solid.radius.to_f64() + shape.solid.radius.to_f64() + 20.0
+                space.place(ship, goal.sub(way.scale((reach * 2.0).to_f32())), core.look_rotation(way, math.Vec3.Y))
+                let speed: f32 = 150.0
+                space.bodies[ship].velocity = way.scale(speed)
+                let seconds = reach * 4.0 / speed.to_f64()
+                for _ in 0..(seconds / DT).to_i64() { space.step(DT) }
+                let after = space.bodies[ship]
+                assert after.position.is_finite() && (after.rotation.length() - 1.0).abs() < 1.0e-3
+                // It hit something and did not gain anything from it.
+                assert after.velocity.distance(way.scale(speed)) > 1.0
+                assert after.velocity.length() < speed + 0.5
+            }
+        }
+    }
+}

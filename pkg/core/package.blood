@@ -1,0 +1,6 @@
+/// What the packages of the game share and Blood's own do not have: repeatable random numbers, poses and a few turns in
+/// space on top of `math`, values saved as JSON, and numbers in sentences. Pure.
+Package {
+    name: "core"
+    deps: [Dep { name: "math", source: .Blood }]
+}

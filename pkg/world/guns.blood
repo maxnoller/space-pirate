@@ -1,0 +1,105 @@
+/// Firing: which barrel, where to, and what it does to the ship.
+namespace world
+
+/// One step of a ship's guns and turrets.
+priv fn work_guns(mut w: World, i: u64, dt: f64) {
+    let is_ready = !w.crafts[i].held && !w.crafts[i].ship.is_travelling()
+    let fire = w.crafts[i].fire && is_ready
+    let fire_cannon = w.crafts[i].fire_cannon && is_ready
+    // Taken out for the moment, so that the gun can look at its ship.
+    if std.mem.replace(mut w.crafts[i].gun, .None) is .Some(gun) { w.crafts[i].gun = .Some(w.work_gun(i, gun, false, fire, dt)) }
+    if std.mem.replace(mut w.crafts[i].cannon, .None) is .Some(gun) { w.crafts[i].cannon = .Some(w.work_gun(i, gun, true, fire_cannon, dt)) }
+    if w.crafts[i].turrets.is_empty() { return }
+    let .Some(gun) = w.crafts[i].gun else { return }
+    let aim = w.turret_aim(w.crafts[i], gun.weapon)
+    let pose = w.crafts[i].pose()
+    let mounts = w.shapes.ships[w.crafts[i].class.tag()].turrets
+    for t in 0..mounts.len() {
+        let rest = core.orthonormalized(pose.basis.mul(mounts[t].place.basis))
+        w.crafts[i].turrets[t].turn(core.to_local(rest, aim), dt)
+    }
+}
+
+priv fn World.work_gun(mut w: World, i: u64, move gun: combat.Gun, cannon: bool, pulled: bool, dt: f64) -> combat.Gun {
+    let told: Vec<combat.GunEvent> = []
+    if gun.pull(pulled, dt, mut told) is .Some(power) { w.fire(i, mut gun, cannon, power, mut told) }
+    gun.cool(dt, mut told)
+    for what in told { w.events.push(.Gun { ship: w.crafts[i].ship.id, cannon, what }) }
+    gun
+}
+
+priv fn World.fire(mut w: World, i: u64, mut gun: combat.Gun, cannon: bool, power: f64, mut told: Vec<combat.GunEvent>) {
+    let craft = w.crafts[i]
+    let info = data.WEAPONS[gun.weapon.tag()]
+    let shape = w.shapes.ships[craft.class.tag()]
+    let muzzles = craft.muzzles(shape, cannon)
+    let barrel = gun.next
+    let turning = if cannon || craft.turrets.is_empty() { Option<math.Vec3>.None } else { Option<math.Vec3>.Some(w.turret_aim(craft, gun.weapon)) }
+    if turning is .Some(aim) {
+        // The next barrel that has turned far enough.
+        let ready = muzzles.len()
+        for step in 0..muzzles.len() {
+            let k = (gun.next + step) % muzzles.len()
+            if combat.bears(craft.muzzle(shape, muzzles[k]).ahead().normalize_or_zero(), aim) {
+                ready = k
+                break
+            }
+        }
+        if ready == muzzles.len() { return }
+        barrel = ready
+    }
+    let origin = craft.muzzle(shape, muzzles[barrel]).position
+    let basis = craft.ship.basis()
+    let velocity = craft.ship.velocity
+    let way = turning ?? craft.aim ?? craft.converge(origin)
+    if craft.assist != .Off { way = craft.assist.direction(way, w.lead(craft, origin, gun.weapon)) }
+    way = gun.stray(way, basis, mut w.rng)
+    launch(mut w, new_round(gun.weapon, craft.ship.id, origin, way, velocity, power))
+    gun.shoot(barrel, muzzles.len(), power, mut told)
+    if info.recoil > 0.0 {
+        let impulse = way.neg().scale(info.recoil.to_f32()).scale(power.to_f32())
+        w.crafts[i].ship.velocity = velocity.add(impulse.scale(inverse_mass(w.crafts[i])))
+    }
+}
+
+/// The muzzles that a ship's guns or its cannon fire from; barrel numbers count these. `shape` is that of its class.
+pub fn Craft.muzzles(c: Craft, shape: shapes.ShipShape, cannon: bool) -> [shapes.Muzzle] {
+    if cannon { shape.muzzles[..1] } else if c.in_wings { shape.wing_muzzles[..] } else { shape.muzzles[..] }
+}
+
+/// Where a muzzle is in the world.
+pub fn Craft.muzzle(c: Craft, shape: shapes.ShipShape, muzzle: shapes.Muzzle) -> core.Pose {
+    let .Some(t) = muzzle.turret else { return c.pose().then(muzzle.place) }
+    let mount = shape.turrets[t]
+    c.pose().then(c.turrets[t].barrel(mount.place, mount.barrel)).then(muzzle.place)
+}
+
+/// From a barrel to where its rounds cross the line of the nose.
+priv fn Craft.converge(c: Craft, origin: math.Vec3) -> math.Vec3 {
+    let nose = c.ship.basis().z_axis.normalize_or_zero().scale(c.convergence.to_f32())
+    c.ship.position.sub(nose).sub(origin).normalize_or_zero()
+}
+
+/// Whether the next shot goes exactly where it meets the target, thanks to aim assist.
+pub fn World.is_assisted(w: World, i: u64, cannon: bool) -> bool {
+    let craft = w.crafts[i]
+    let .Some(gun) = (if cannon { craft.cannon } else { craft.gun }) else { return false }
+    let shape = w.shapes.ships[craft.class.tag()]
+    let origin = craft.muzzle(shape, craft.muzzles(shape, cannon)[gun.next]).position
+    craft.assist.holds(craft.converge(origin), w.lead(craft, origin, gun.weapon))
+}
+
+/// Where to shoot from `origin`, seen from there, to hit the tracked target.
+priv fn World.lead(w: World, craft: Craft, origin: math.Vec3, weapon: data.Weapon) -> Option<math.Vec3> {
+    let .Some(tracker) = craft.tracker else { return .None }
+    let .Some(target) = tracker.target else { return .None }
+    let .Some(t) = w.target(target) else { return .None }
+    combat.lead(t.position.sub(origin), t.velocity.sub(craft.ship.velocity), data.WEAPONS[weapon.tag()])
+}
+
+/// Where turrets should point: where the pilot aims, at the target, or ahead.
+priv fn World.turret_aim(w: World, craft: Craft, weapon: data.Weapon) -> math.Vec3 {
+    if craft.aim is .Some(aim) { return aim }
+    if w.lead(craft, craft.ship.position, weapon) is .Some(point) { return point.normalize_or_zero() }
+    craft.ship.basis().z_axis.normalize_or_zero().neg()
+}

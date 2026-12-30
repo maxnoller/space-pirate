@@ -1,0 +1,11 @@
+namespace bake
+
+/// The tests of the packages below `game`, and `soak`, fly with this file, so that they need no packs.
+priv const COPY: str = "pkg/shapes/testdata/shapes.bin"
+
+test "the shapes that the tests fly with are those of the models" {
+    provide { std.sys.Host } {
+        // After a change to the models: cp build/packs/shapes.bin pkg/shapes/testdata/
+        assert shapes.write(read_shapes("assets")?) == std.sys.Fs.read(COPY)?
+    }
+}

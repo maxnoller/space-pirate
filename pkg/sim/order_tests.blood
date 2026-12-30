@@ -1,0 +1,170 @@
+namespace sim
+
+test "a ship arrives when travel_time says" {
+    let g = peaceful_galaxy()
+    let ship = company_ship(mut g, .Mule, hub_of(g))
+    let far = station_of(g, .Factory, .None)
+    let expected = g.travel_time(.Mule, place_of(g, hub_of(g)), place_of(g, far)) + DOCK_TIME
+    g.set_orders(g.ships[ship].id, [.Dock { station: far }])?
+    let start = g.time
+    g.advance(1.0)
+    assert g.ships[ship].task is .Gate { .. }
+    assert g.ships[ship].docked is .None
+    assert runs_until(mut g, 600.0, 0.5, { now => now.ships[ship].docked == .Some(far) })
+    assert (g.time - start - expected).abs() < 15.0
+    assert runs_until(mut g, 60.0, 0.5, { now => is_idle(now, ship) })
+    assert g.ships[ship].docked == .Some(far)
+
+    let there = core.vec3(3000.0, 0.0, 3000.0)
+    g.set_orders(g.ships[ship].id, [.Move { sector: HOME, position: there }])?
+    assert runs_until(mut g, 400.0, 0.5, { now => is_idle(now, ship) })
+    assert g.ships[ship].sector == HOME
+    assert g.ships[ship].position.distance(there) < 500.0
+}
+
+test "big steps and ticks take a ship equally far" {
+    let a = peaceful_galaxy()
+    let b = peaceful_galaxy()
+    let far = station_of(a, .Factory, .None)
+    let ship = company_ship(mut a, .Mule, hub_of(a))
+    let same = company_ship(mut b, .Mule, hub_of(b))
+    a.set_orders(a.ships[ship].id, [.Dock { station: far }])?
+    b.set_orders(b.ships[same].id, [.Dock { station: far }])?
+    for _ in 0..6 { a.advance(10.0) }
+    for _ in 0..3600 { b.advance(1.0 / 60.0) }
+    assert a.ships[ship].sector == b.ships[same].sector
+    assert a.ships[ship].position.distance(b.ships[same].position) < 3000.0
+}
+
+test "a trade reserves goods and shelf space, and earns" {
+    let g = peaceful_galaxy()
+    let smelter = station_of(g, .Refinery, .Some(HOME))
+    let works = station_of(g, .Factory, .None)
+    set_stock(mut g, smelter, .Metals, 3000.0)
+    set_stock(mut g, works, .Metals, 300.0)
+    let ship = company_ship(mut g, .Mule, hub_of(g))
+    let id = g.ships[ship].id
+    let backwards: Order = .Trade { ware: .Metals, amount: 200, from: .Some(works), to: .Some(smelter) }
+    assert order_problem(g, id, backwards).ends_with("does not sell Refined Metals")
+
+    g.set_orders(id, [.Trade { ware: .Metals, amount: 200, from: .Some(smelter), to: .Some(works) }])?
+    g.advance(1.0)
+    assert shelf_at(g, smelter, .Metals).leaving >= 200
+    assert shelf_at(g, works, .Metals).coming >= 200
+    assert g.eta(id) > 0.0
+    assert g.ship_status(id).contains(g.stations[smelter].name)
+    assert runs_until(mut g, 900.0, 0.5, { now => is_idle(now, ship) })
+    assert g.ships[ship].profit > 0
+    assert g.ships[ship].trips == 1
+    assert g.ships[ship].cargo.is_empty()
+    assert g.ships[ship].history.len() == 2
+    assert g.ships[ship].history[0].side == .Buy
+}
+
+test "automatic trade goes on and leaves no reservation behind" {
+    let g = peaceful_galaxy()
+    let ship = company_ship(mut g, .Mule, hub_of(g))
+    g.set_orders(g.ships[ship].id, [.AutoTrade(Route {})])?
+    assert runs_until(mut g, 3600.0, 0.5, { now => now.ships[ship].trips >= 5 })
+    assert g.ships[ship].profit > 0
+    g.set_orders(g.ships[ship].id, [])?
+    for i in 0..g.stations.len() {
+        for shelf in g.stations[i].shelves {
+            let leaving: i64 = 0
+            let coming: i64 = 0
+            for slot in g.fleet {
+                let .Some(deal) = g.ships[slot].deal else { continue }
+                if deal.ware != shelf.ware { continue }
+                if deal.from == .Some(i) && !deal.delivering { leaving += deal.amount }
+                if deal.to == .Some(i) { coming += deal.amount }
+            }
+            assert shelf.leaving == leaving
+            assert shelf.coming == coming
+        }
+    }
+}
+
+test "a miner fills its hold, sells and goes back" {
+    let g = peaceful_galaxy()
+    let ship = company_ship(mut g, .Burrow, hub_of(g))
+    let id = g.ships[ship].id
+    assert order_problem(g, id, .Mine { sector: HOME, ware: .Some(.Food), station: .None, max_jumps: 3 }) == "Nothing to mine there"
+    g.set_orders(id, [.Mine { sector: HOME, ware: .Some(.Ore), station: .None, max_jumps: 3 }])?
+    assert runs_until(mut g, 900.0, 0.5, { now => now.ships[ship].units(.Ore) >= 200 })
+    assert runs_until(mut g, 900.0, 0.5, { now => now.ships[ship].trips >= 1 })
+    assert g.ships[ship].profit > 0
+    assert runs_until(mut g, 1500.0, 0.5, { now => now.ships[ship].trips >= 2 })
+}
+
+test "an attack order across a gate ends with a kill" {
+    let g = peaceful_galaxy()
+    let pirate = g.ships[ship_at(mut g, .Jackal, 1, core.vec3(2000.0, 0.0, 2000.0), .RedWake, .Hold)].id
+    let warden = company_ship(mut g, .Bastion, hub_of(g))
+    g.set_orders(g.ships[warden].id, [.Attack { ship: pirate }])?
+    assert runs_until(mut g, 900.0, 0.5, { now => now.slot(pirate) is .None })
+    let _ = runs_until(mut g, 30.0, 0.5, { now => is_idle(now, warden) })
+    assert is_idle(g, warden)
+
+    let target = g.ships[ship_at(mut g, .Jackal, 1, math.Vec3.ZERO, .RedWake, .Hold)].id
+    let before = g.credits
+    g.report_destroyed(target, .Some(g.ships[warden].id))
+    assert g.credits == before + 5700
+}
+
+test "a beaten hunter looks for a station that lets it in" {
+    let g = peaceful_galaxy()
+    // Two neighbours that belong to the pirates: no shelter in either.
+    let is_closed: Vec<bool> = []
+    for i in 0..g.sectors.len() { is_closed.push(!g.sectors[i].stations.any({ x => !shoots_at(g, .Player, g.stations[x].owner) })) }
+    let from = g.sectors.len()
+    let to = from
+    for i in 0..g.sectors.len() { for gate in g.sectors[i].gates { if is_closed[i] && is_closed[gate.to] { from = i; to = gate.to } } }
+    assert from < g.sectors.len()
+    let prey = g.ships[ship_at(mut g, .Burrow, to, math.Vec3.ZERO, .RedWake, .Hold)].id
+    let hunter = ship_at(mut g, .Mule, from, core.vec3(900.0, 0.0, 0.0), .Player, .Attack { ship: prey })
+    g.ships[hunter].pilot = "Test Pilot"
+    g.ships[hunter].hull = 0.2
+    assert runs_until(mut g, 1200.0, 0.5, { now => now.ships[hunter].hull > 0.9 })
+    assert g.ships[hunter].docked is .Some(_) && !is_idle(g, hunter)
+}
+
+test "a pirate pack takes a lone freighter, and a yard builds a new one" {
+    let g = peaceful_galaxy()
+    let shoals: u64 = 2
+    let prey = ship_at(mut g, .Mule, shoals, core.vec3(9000.0, 0.0, 9000.0), .FreeHaulers, .Hold)
+    g.ships[prey].cargo = [data.Amount { ware: .Electronics, units: 100 }]
+    g.ships[prey].duty = .Some(.AutoTrade(Route {}))
+    let prey_id = g.ships[prey].id
+    let pack: Vec<u32> = []
+    for i in 0..4 {
+        let raider = ship_at(mut g, .Reaver, shoals, core.vec3(8000.0, 0.0, 9000.0 + i.to_f64() * 100.0), .RedWake, .Raid { home: shoals, wing: 1 })
+        g.ships[raider].plan.hunt = .Some(Hunt { slot: (g.time / HUNT_TIME + 0.37).to_i64(), sector: shoals })
+        pack.push(g.ships[raider].id)
+    }
+    assert runs_until(mut g, 600.0, 0.5, { now => now.slot(prey_id) is .None })
+    assert pack.any({ id => if g.slot(id) is .Some(slot) { !g.ships[slot].cargo.is_empty() } else { false } })
+    assert g.rebuilds.any({ request => request.class == .Mule })
+    assert runs_until(mut g, 3600.0, 2.0, { now => now.stats.ships_built >= 1 })
+}
+
+test "a patrol answers a distress call" {
+    let g = peaceful_galaxy()
+    let victim = ship_at(mut g, .Mule, HOME, core.vec3(5000.0, 0.0, 5000.0), .Meridian, .Hold)
+    let attack: Order = .Attack { ship: g.ships[victim].id }
+    let robber = g.ships[ship_at(mut g, .Reaver, HOME, core.vec3(5000.0, 0.0, 5200.0), .RedWake, attack)].id
+    assert runs_until(mut g, 300.0, 0.5, { now =>
+        now.ships.any({ s => s.owner != .RedWake && s.task is .Attack { ship, .. } && ship == robber })
+    })
+}
+
+test "an escort follows through the gate" {
+    let g = peaceful_galaxy()
+    let guard = company_ship(mut g, .Kestrel, hub_of(g))
+    let ward = company_ship(mut g, .Mule, hub_of(g))
+    g.set_orders(g.ships[guard].id, [.Escort { ship: .Some(g.ships[ward].id), any: false }])?
+    g.set_orders(g.ships[ward].id, [.Move { sector: 1, position: core.vec3(0.0, 0.0, 9000.0) }])?
+    assert runs_until(mut g, 300.0, 0.5, { now =>
+        let near = now.ships[guard].position.distance(now.ships[ward].position) < 2500.0
+        is_idle(now, ward) && now.ships[guard].sector == 1 && near
+    })
+}

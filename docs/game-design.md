@@ -5,13 +5,13 @@ pilots, build stations, and grow a company into an empire. Original names, facti
 
 ## The three layers
 
-| Layer | Packages in `blood/` | Rule |
+| Layer | Packages | Rule |
 |---|---|---|
 | **Simulation** | `sim` | The whole galaxy as plain data (`sim.Galaxy`). No picture, no clock, no files. The single source of truth, and what is saved. |
 | **World** | `world`, `ai`, `session` | The *player's* sector in 3D: bodies for the ships and stations the simulation says are there, flown by pilots; reports back. |
 | **Picture and pages** | `game`, `ui`, `engine` | Draw the world, read the simulation, and change it only through its commands. |
 
-How the packages work together, with examples: [blood-port.md](blood-port.md). Pages and menus: [blood-ui.md](blood-ui.md).
+How the packages work together, with examples: [architecture.md](architecture.md). Pages and menus: [ui.md](ui.md).
 
 ### Who moves a ship
 A ship's `orders` are what the owner wants ("trade wherever it pays"). The simulation turns the first order into a
@@ -24,7 +24,7 @@ The world reports what happens (`report_motion`, `report_damage`, `report_destro
 exist only once. The player's ship is always in the world, and has no task unless the autopilot is on.
 
 ### Orders and tasks
-All kinds are in `sim/order.blood`, with what their fields mean.
+All kinds are in `pkg/sim/order.blood`, with what their fields mean.
 
 - `Hold`, `Patrol`, `Escort`, `AutoTrade`, `Supply`, `Mine` and `Raid` run until replaced; the others are dropped from the list when done.
 - Company ships other than the player's need a pilot (`hire_pilot`), else `set_orders` refuses.
@@ -42,7 +42,7 @@ Every ship has its own clock and is worked forward twice a second, spread over t
 results hardly depend on tick size. Read positions of far ships as `position + velocity * (galaxy.time - ship.clock)` for smooth motion on a map.
 
 ### Missions
-`sim/mission.blood` has the data. Kinds: deliver and supply (sell so many units of a ware at a station), courier (dock at a station), bounty
+`pkg/sim/mission.blood` has the data. Kinds: deliver and supply (sell so many units of a ware at a station), courier (dock at a station), bounty
 (destroy a ship), escort (meet a ship, share its sector until it docks), patrol (stay in a sector for a while), and the opening
 story (dock, trade, fight, freighter, automate). An offer ends at `expires`, an accepted mission at its `deadline`.
 
@@ -62,8 +62,8 @@ story (dock, trade, fight, freighter, automate). An offer ends at `expires`, an 
 - Death: the insurance takes 10 % of the ship's price for a new one of the same class, or hands out a free Skiff and up to 2,000 Cr.
 
 ### Sector looks
-Every sector has a `Look` (`sim/sector.blood`): the colour of its sun, one of 7 kinds of planet or none, one of 16 nebulae, and how dense its
-asteroid belt is. `game/sky.blood` paints it.
+Every sector has a `Look` (`pkg/sim/sector.blood`): the colour of its sun, one of 7 kinds of planet or none, one of 16 nebulae, and how dense its
+asteroid belt is. `apps/game/draw/sky.blood` paints it.
 
 ## Numbers
 - 1 unit = 1 m. A sector is about 30 km in radius around its own origin. Neighbouring stations are 5–15 km apart.
@@ -71,10 +71,10 @@ asteroid belt is. `game/sky.blood` paints it.
 - Simulated time equals real time. A freighter round trip should take 3–8 minutes and earn a player freighter
   about 3,000–8,000 Cr. A new player earns their first 100,000 Cr in roughly an hour.
 - Scale target: 12+ sectors, 60+ stations and 400+ ships; one tick of the galaxy never takes
-  long (measured: under 0.01 ms, see [blood-port.md](blood-port.md)); the thinking of ships is spread over many ticks. At most about 40 ships are bodies at once.
+  long (measured: under 0.01 ms, see [architecture.md](architecture.md)); the thinking of ships is spread over many ticks. At most about 40 ships are bodies at once.
 - Rendering target: 165 Hz (6 ms) on a GTX 1080 at 1600x900 High.
 
 ## Conventions
-- No third-party assets: everything is made by code in this repo, except the font (`blood/fonts/OFL.txt`). No em dashes in player-facing text.
+- No third-party assets: everything is made by code in this repo, except the font (`assets/fonts/OFL.txt`). No em dashes in player-facing text.
 - Original names, factions, ships and look. `art/reference/` is third-party material: never commit or ship it.
 - Rock that breaks off is only worth something once a ship has picked it up. What does not fit into the hold is lost.

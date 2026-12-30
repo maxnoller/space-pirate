@@ -1,0 +1,227 @@
+namespace game
+
+priv fn holding(keys: [engine.Source]) -> engine.Input {
+    let i = engine.Input {}
+    for key in keys { i.feed(.Down { key, label: .None, repeat: false }) }
+    i
+}
+
+priv fn still(position: math.DVec3, rotation: math.Quat) -> Followed {
+    Followed { id: 0, position, rotation, spin: math.Vec3.ZERO, felt_accel: math.Vec3.ZERO, speed: 0.0, engine_output: 0.0, boosting: false, travelling: false }
+}
+
+test "action numbers match the names saved settings use" {
+    let a = default_actions()
+    assert a.list.len() == 37
+    for (id, name) in [(THRUST_FORWARD, "thrust_forward"), (YAW_RIGHT, "yaw_right"), (BOOST, "boost"), (DOCK, "dock"), (FIRE, "fire"), (CYCLE_AIM_ASSIST, "cycle_aim_assist"),
+        (TOGGLE_CAMERA, "toggle_camera"), (ZOOM_OUT, "zoom_out"), (OPEN_MISSIONS, "open_missions"), (PAUSE_MENU, "pause_menu"), (TOGGLE_MOUSE_CAPTURE, "toggle_mouse_capture"), (SECOND_LAYER, "second_layer")] {
+        assert a.find(name) == .Some(id)
+    }
+}
+
+test "keys and buttons are held for the ship" {
+    let a = default_actions()
+    let h = held_keys(holding([.Key(26), .Key(7), .Key(224), .Key(225), .Key(8), .Mouse(engine.MOUSE_LEFT)]), a, true)
+    assert h.translation == math.Vec3.new(1.0, -1.0, 1.0)
+    assert h.boost && h.fire && !h.fire_cannon && !h.looks_around && h.has_mouse
+    assert h.roll == 1.0
+    assert held_keys(holding([.Key(6)]), a, false).looks_around
+}
+
+test "the chase camera sits behind and above the ship and sees it" {
+    let c = CameraRig {}
+    let turned = math.Quat.from_rotation_y(1.2)
+    let at = math.DVec3.new(100.0, -50.0, 20.0)
+    let view = c.update(still(at, turned), collide.Space.new(), 1.0 / 60.0)
+    let local = turned.conjugate().mul_vec3(view.position.sub(at).to_f32())
+    assert local.sub(math.Vec3.new(0.0, 3.6, 17.0)).length() < 1.0e-3
+    let forward = view.rotation.mul_vec3(math.Vec3.NEG_Z)
+    let to_ship = at.sub(view.position).to_f32().normalize_or_zero()
+    assert forward.dot(to_ship) > 0.95
+}
+
+test "views change smoothly and end at the pilot's eyes" {
+    let c = CameraRig {}
+    let ship = still(math.DVec3.ZERO, math.Quat.IDENTITY)
+    let last = c.update(ship, collide.Space.new(), 0.0)
+    c.toggle()
+    for _ in 0..60 {
+        let next = c.update(ship, collide.Space.new(), 1.0 / 60.0)
+        assert next.position.sub(last.position).length() < 1.2
+        last = next
+    }
+    assert last.position.to_f32().sub(c.eye).length() < 1.0e-4
+}
+
+test "far from the origin the camera does not jitter" {
+    let near = CameraRig {}
+    let far = CameraRig {}
+    let away = math.DVec3.new(2.0e7, -1.0e7, 3.0e7)
+    for _ in 0..20 {
+        let a = near.update(still(math.DVec3.ZERO, math.Quat.IDENTITY), collide.Space.new(), 1.0 / 60.0)
+        let b = far.update(still(away, math.Quat.IDENTITY), collide.Space.new(), 1.0 / 60.0)
+        assert b.position.sub(away).sub(a.position).length() < 1.0e-6
+    }
+}
+
+test "engines light up with thrust, kick on boost and calm down" {
+    let e = Exhaust {}
+    let at = math.DVec3.ZERO
+    for k in 0..120 { e.update(1.0, 1.0, false, at.add(math.DVec3.new(0.0, 0.0, k.to_f64() * -2.0)), 1.0 / 60.0) }
+    assert std.f32.abs(e.output - 1.06) < 0.01
+    // Only the last 0.55 s of the way are left.
+    assert e.puffs.len() >= 32 && e.puffs.len() <= 35
+    let before = e.model_glow()
+    e.update(2.0, 1.0, true, at, 1.0 / 60.0)
+    assert e.model_glow() > before + 0.8
+    for _ in 0..180 { e.update(0.0, 0.0, false, at, 1.0 / 60.0) }
+    assert std.f32.abs(e.output - 0.06) < 0.01 && e.ignition < 0.001
+}
+
+/// Without rocks: nobody here helps the world to make their shapes, which would take it many seconds.
+priv fn started() -> Flight needs { std.sys.Fs } fails { std.sys.IoError, shapes.Malformed } {
+    let galaxy = new_galaxy()
+    for i in 0..galaxy.sectors.len() { galaxy.sectors[i].fields.clear() }
+    Flight.new(galaxy, std.sys.Fs.read("pkg/shapes/testdata/shapes.bin")?)?
+}
+
+test "the demo's flight is the same however fast pictures come" {
+    provide { std.sys.Host } {
+        let a = started()?
+        let b = started()?
+        let (i, keys) = (engine.Input {}, default_actions())
+        for _ in 0..60 { a.step(i, mut keys, false, false, 1.0 / 30.0, .Some(demo_hands(0.0))) }
+        for _ in 0..240 { b.step(i, mut keys, false, false, 1.0 / 120.0, .Some(demo_hands(0.0))) }
+        assert a.steps.count == b.steps.count
+        let own = a.session.world.find(a.session.player.ship) ?? 0
+        assert a.session.world.crafts[own].ship.position == b.session.world.crafts[own].ship.position
+        assert a.session.world.crafts[own].ship.speed() > 20.0
+    }
+}
+
+test "the Marlin has nozzles that push the way it wants to go" {
+    provide { std.sys.Host } {
+        let f = started()?
+        let jets = f.jets[data.ShipClass.Marlin.tag()]
+        assert jets.len() > 8
+        let open = 0u32
+        for j in jets {
+            assert std.f32.abs(j.way.length() - 1.0) < 1.0e-3
+            // To the right: only gas that leaves to the left helps.
+            if jet_level(j, math.Vec3.new(14.0, 0.0, 0.0), math.Vec3.ZERO) > 0.1 { assert j.way.x < 0.0; open = open + 1 }
+            assert jet_level(j, math.Vec3.ZERO, math.Vec3.ZERO) == 0.0
+        }
+        assert open > 0
+    }
+}
+
+test "a directed picture glides in and cuts back" {
+    let c = CameraRig { glide: 1.0 }
+    let ship = still(math.DVec3.ZERO, math.Quat.IDENTITY)
+    let own = c.update(ship, collide.Space.new(), 0.0).position
+    let to = math.DVec3.new(100.0, 0.0, 0.0)
+    c.directed = .Some(Shot { position: to, rotation: math.Quat.IDENTITY })
+    let half = c.update(ship, collide.Space.new(), 0.5).position
+    assert half.sub(own.add(to.sub(own).scale(0.5))).length() < 1.0
+    assert c.update(ship, collide.Space.new(), 0.6).position.sub(to).length() < 1.0e-3
+    c.directed = .None
+    c.glide = 0.0
+    assert c.update(ship, collide.Space.new(), 0.01).position.sub(own).length() < 0.5
+}
+
+test "sparks and flashes burn out" {
+    let e = Effects.new()
+    e.explosion(math.Vec3.ZERO, math.Vec3.ZERO, 1.0)
+    assert e.sparks.len() == 70 && e.flares.len() == 8
+    for _ in 0..20 { e.explosion(math.Vec3.ZERO, math.Vec3.ZERO, 1.0) }
+    assert e.sparks.len() <= MOST_SPARKS && e.flares.len() <= MOST_FLARES
+    for _ in 0..40 { e.burn(math.Vec3.ZERO, math.Vec3.Y, 1.0) }
+    assert e.burns.len() == MOST_BURNS
+}
+
+test "distances and money read well" {
+    let k = Contacts {}
+    assert k.units.distance(849.6) == "850 m"
+    assert k.units.distance(12449.0) == "12.4 km"
+    assert credits_text(25000) == "25,000 Cr"
+    assert credits_text(-1002030) == "-1,002,030 Cr"
+    assert credits_text(7) == "7 Cr"
+}
+
+test "the scripted ship docks by itself" {
+    provide { std.sys.Host } {
+        let f = started()?
+        let (i, keys) = (engine.Input {}, default_actions())
+        f.stage("docked")
+        for k in 0..3600 {
+            let hands = f.act("docked", k.to_f64() / 60.0)
+            f.step(i, mut keys, false, false, 1.0 / 60.0, .Some(hands))
+            if f.session.player.docking is .Docked { .. } { break }
+        }
+        assert f.session.player.docking is .Docked { .. }
+    }
+}
+
+test "slow pictures stand out in the performance display" {
+    let times: Vec<f32> = Vec.filled(240, 6.0f32)
+    times[17] = 30.0
+    times[80] = 20.0
+    let (average, rare, most, slow) = spread_of(times)
+    assert average > 6.1 && average < 6.2
+    assert rare == 6.0 && most == 30.0 && (slow - 56.0 / 3.0).abs() < 0.01
+}
+
+test "the mesh of a rock is its chunks, and from afar the same outline" {
+    let outline = rock.Outline.new(1337)
+    let outcome = Errand.Cut { shape: .Kind(world.Kind { seed: 1337, cells: 32 }), stone: rock.Volume.new(outline, 32) }.run()
+    let .Mesh { data, pieces, .. } = outcome else { assert false; return }
+    assert pieces.len() >= 2
+    // One piece starts where the one before ends.
+    let at: u32 = 0
+    let whole: f32 = 0.0
+    for p in pieces {
+        assert p.run.first == at && p.run.count > 0 && p.radius > 0.0
+        at = at + p.run.count
+        whole = std.f32.max(whole, p.middle.length() + p.radius)
+    }
+    assert data.count() > at
+    let (_, near) = data.ball(engine.Run { first: 0, count: at })
+    let (_, far) = data.ball(engine.Run { first: at, count: data.count() - at })
+    assert (near - far).abs() < near * 0.08
+    let .Mesh { data: ball, pieces: none, .. } = Errand.Ball(1337).run() else { assert false; return }
+    assert none.is_empty() && ball.count() == (5120 + 1280 + 320 + 80) * 3
+}
+
+test "rocks that shrink away do so towards their middle" {
+    let body = collide.Body { of: .Rock(1), solid: 0, position: math.Vec3.new(10.0, 0.0, 0.0), rotation: math.Quat.from_rotation_z(1.0), scale: 4.0, center_of_mass: math.Vec3.new(1.0, 2.0, 0.5), inverse_mass: 0.01 }
+    for size in [1.0f64, 0.5, 0.1] {
+        let o = object_of(body, size, 0.0)
+        let middle = o.position.to_f32().add(o.rotation.mul_vec3(body.center_of_mass).scale(o.scale / body.scale))
+        assert middle.sub(body.middle()).length() < 1.0e-3
+    }
+    assert object_of(body, 0.5, 0.0).scale == 2.0
+}
+
+test "letters of the instruments stay readable, and meaning is never red against green for those who cannot see it" {
+    let h = Hud.new()
+    h.ui = 0.5
+    assert h.letters(13.0) == 11.0 && h.letters(40.0) == 20.0
+    assert h.good().g == HUD_GOOD.g && h.bad().r == HUD_HOSTILE.r
+    h.contacts.vision = .Deuteranopia
+    assert h.good().b > 0.9 && h.bad().b < 0.2 && h.shield().r > h.good().r + 0.3
+}
+
+test "the main menu has its music and the engines of the ship behind it" {
+    let (jobs, sounds, loader): (std.sync.Channel<engine.Job>, engine.Sounds, engine.Loader) = (std.sync.Channel.new(0), engine.Sounds {}, engine.Loader {})
+    let c = Chimes.new("audio", mut loader, jobs, mut sounds)
+    let hum = loader.sound(jobs, mut sounds, "audio/hum.wav")
+    c.update(mut sounds, [], true, hum, 0.1)
+    let (music, engines) = (c.music, c.engines)
+    assert music.is_some() && engines.is_some()
+    c.update(mut sounds, [], true, hum, 0.1)
+    assert c.music == music && c.engines == engines
+    c.update(mut sounds, [], false, hum, 0.1)
+    assert c.music.is_none() && c.engines.is_none()
+    jobs.close()
+    jobs.release()
+}

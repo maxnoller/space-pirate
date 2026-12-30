@@ -1,0 +1,45 @@
+/// The sky of a sector: every one has its own sun, planet and view of the galaxy.
+namespace game
+
+/// Colours of the air of planets, sRGB.
+priv const AIRS: [math.Vec3; 5] = [
+    math.Vec3 { x: 0.32, y: 0.58, z: 1.0 }, math.Vec3 { x: 1.0, y: 0.55, z: 0.3 }, math.Vec3 { x: 0.35, y: 0.9, z: 0.75 },
+    math.Vec3 { x: 0.7, y: 0.5, z: 1.0 }, math.Vec3 { x: 0.9, y: 0.8, z: 0.5 },
+]
+priv const SUNS: u64 = 5
+priv const SUN_ENERGY: f32 = 2.2
+
+@derive(Copy) pub struct Sky {
+    pub env: engine.Environment
+    /// How the galaxy is turned around the sector.
+    pub turn: math.Quat
+    pub planet: engine.Planet
+}
+
+priv fn linear(x: f32) -> f32 { if x <= 0.04045 { x / 12.92 } else { std.f32.pow((x + 0.055) / 1.055, 2.4) } }
+
+/// A colour as people write it, as light.
+pub fn light_of(c: math.Vec3) -> math.Vec3 { math.Vec3.new(linear(c.x), linear(c.y), linear(c.z)) }
+
+/// `home`: the first sector keeps the view the game opens with.
+pub fn sky_of(look: sim.Look, home: bool) -> Sky {
+    let env = scenery.environment()
+    let planet = scenery.planet()
+    env.sun.color = light_of(look.sun_color).scale(SUN_ENERGY)
+    if home { return Sky { env, turn: math.Quat.IDENTITY, planet } }
+    // Another order of these random numbers would change the look of every sector.
+    let rng = core.Rng.new(look.seed * 7919)
+    let _ = rng.below(SUNS)
+    let azimuth = rng.unit() * std.f64.TAU
+    let to_sun = core.vec3(azimuth.cos(), rng.range(0.15, 0.5), azimuth.sin()).normalize_or_zero()
+    let around = azimuth + rng.range(1.4, 2.6)
+    planet.direction = core.vec3(around.cos(), rng.range(-0.2, 0.25), around.sin()).normalize_or_zero()
+    planet.radius = rng.range(9000.0, 26000.0).to_f32()
+    let pitch = (rng.unit() * std.f64.TAU).to_f32()
+    let yaw = (rng.unit() * std.f64.TAU).to_f32()
+    planet.air_color = light_of(AIRS[rng.below(AIRS.len())])
+    env.sun.direction = to_sun
+    // Unlike there, the faint light from the other side follows the sun.
+    env.fill.direction = to_sun.scale(-1.0).sub(math.Vec3.new(0.0, 0.4, 0.0)).normalize_or_zero()
+    Sky { env, turn: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(pitch)), planet }
+}

@@ -1,0 +1,263 @@
+/// The player: gates, the travel drive, ports, the autopilot, and new ships.
+namespace session
+
+test "a flight through the gate leads to the other sector" {
+    provide { std.sys.Host } {
+        let s = open(11_500.0, 0.0, 0.0)?
+        assert !s.world.drones.is_empty()
+        // From in front of the gate, against the direction ships arrive in.
+        let pose = s.world.gates[0].pose
+        let inward = pose.ahead()
+        s.world.place(own(s), pose.position.add(inward.scale(300.0)), core.look_rotation(inward.neg(), math.Vec3.Y), inward.scale(-150.0))
+        s.player.position = s.world.crafts[own(s)].ship.position
+        s.world.crafts[own(s)].ship.set_throttle(0.8)
+        let seconds = run_until(mut s, 10.0, { now => now.sector == 1 && now.cover is .None }) ?? 0.0
+        assert seconds > 0.0
+        if ship_of(s, s.player.ship) is .Some(ship) { assert ship.sector == 1 }
+        assert s.world.stations.len() == 1 && s.world.gates.len() == 1 && s.world.gates[0].to == 0
+        assert s.world.drones.is_empty()
+        let gate = s.world.gates[0].pose.position
+        let start = s.world.crafts[own(s)].ship.position.distance(gate)
+        std.sys.Stdio.eprintln("session: $start m from the gate after the jump")
+        assert start < 600.0
+        run_for(mut s, 1.0)
+        assert s.world.crafts[own(s)].ship.position.distance(gate) > start
+        assert s.news.any({ n => if n is .SectorEntered(to) { to == 1 } else { false } })
+    }
+}
+
+test "the travel drive stops before it is too late" {
+    provide { std.sys.Host } {
+        let s = open(0.0, 0.0, 9000.0)?
+        let away = core.quat_of(math.Mat3.from_axis_angle(math.Vec3.Y, std.f64.PI.to_f32()))
+        s.world.place(own(s), core.vec3(0.0, 0.0, 2000.0), away, math.Vec3.ZERO)
+        s.toggle_travel()
+        assert s.world.crafts[own(s)].ship.travel == .Charging
+        let seconds = run_until(mut s, 12.0, { now => now.world.crafts[own(now)].ship.speed() > 2000.0 }) ?? 0.0
+        std.sys.Stdio.eprintln("session: 2 km/s after $seconds s")
+        assert seconds > 2.0
+        hurt(mut s, s.player.ship, .None, 5.0)
+        let braked = run_until(mut s, 6.0, { now => now.world.crafts[own(now)].ship.travel == .Off }) ?? 0.0
+        assert braked > 0.0 && s.world.crafts[own(s)].ship.speed() < 300.0
+        assert says(s, "TRAVEL DRIVE OFF: HIT")
+
+        // Straight at the hub.
+        s.world.place(own(s), core.vec3(100.0, 0.0, 9000.0), math.Quat.IDENTITY, math.Vec3.ZERO)
+        s.toggle_travel()
+        assert run_until(mut s, 4.0, { now => now.world.crafts[own(now)].ship.travel == .Active }) is .Some(_)
+        assert run_until(mut s, 12.0, { now => now.world.crafts[own(now)].ship.travel == .Off }) is .Some(_)
+        let distance = s.world.crafts[own(s)].ship.position.length()
+        std.sys.Stdio.eprintln("session: stopped $distance m from the station's middle")
+        assert distance > 200.0 && distance < 2500.0
+        assert says(s, "TRAVEL DRIVE OFF: HUB")
+        s.toggle_travel()
+        assert s.world.crafts[own(s)].ship.travel == .Off
+        assert says(s, "TRAVEL DRIVE BLOCKED: HUB")
+        // Left alone, the ship comes to rest there.
+        run_for(mut s, 12.0)
+        assert s.world.crafts[own(s)].ship.speed() < 1.0
+        assert s.world.crafts[own(s)].health.hull_share() == 1.0
+    }
+}
+
+test "the ship docks by itself, and leaves again" {
+    provide { std.sys.Host } {
+        let s = open(1500.0, 200.0, 1500.0)?
+        s.press_dock()
+        assert s.player.docking is .Granted { station: HUB, .. }
+        assert says(s, "DOCKING GRANTED: PORT ")
+        s.press_dock()
+        assert s.player.autopilot is .Some(_)
+        s.full_stop()
+        // A full stop ends it, and the port is no destination any more.
+        assert s.player.autopilot is .None && s.player.destination is .None
+        // It can start while the ship still brakes.
+        let ahead = s.world.crafts[own(s)].ahead()
+        s.world.crafts[own(s)].ship.velocity = ahead.scale(150.0)
+        s.press_dock()
+        run_for(mut s, 0.5)
+        assert s.player.autopilot is .Some(_) && !s.world.crafts[own(s)].ship.full_stop
+
+        let seconds = run_until(mut s, 120.0, { now => now.player.docking is .Docked { .. } }) ?? 0.0
+        std.sys.Stdio.eprintln("session: the automatic docking took $seconds s")
+        assert seconds > 0.0
+        assert dock_of(s, s.player.ship) == .Some(HUB)
+        assert s.world.crafts[own(s)].health.hull_share() == 1.0
+        assert s.news.any({ n => if n is .Docked(station) { station == HUB } else { false } })
+        run_for(mut s, 7.0)
+        let port = s.world.crafts[own(s)].ship.position
+        s.undock()
+        idle(mut s)
+        assert dock_of(s, s.player.ship) is .None && s.player.docking is .None
+        run_for(mut s, 4.0)
+        assert s.world.crafts[own(s)].ship.position.distance(port) > 60.0
+        assert s.world.crafts[own(s)].health.hull_share() == 1.0
+
+        run_for(mut s, 2.0)
+        s.galaxy.factions[data.Faction.Meridian.tag()].reputation = -0.9
+        s.press_dock()
+        assert s.player.docking is .None && says(s, "DOCKING DENIED: MERIDIAN")
+    }
+}
+
+test "a game saved in a dock goes on there" {
+    provide { std.sys.Host } {
+        let g = small_galaxy(math.Vec3.ZERO)
+        g.report_docked(g.player, HUB)
+        let s = play(g)?
+        assert s.player.docking is .Docked { station: HUB, .. }
+        assert s.world.crafts[own(s)].held
+        assert s.news.any({ n => if n is .Docked(station) { station == HUB } else { false } })
+        s.undock()
+        run_for(mut s, 4.0)
+        assert s.player.docking is .None
+        assert s.world.crafts[own(s)].ship.speed() > 20.0
+    }
+}
+
+test "an order from the map flies the ship to another sector" {
+    provide { std.sys.Host } {
+        let s = open(1500.0, 0.0, 2500.0)?
+        s.galaxy.set_orders(s.player.ship, [.Dock { station: WORKS }])?
+        idle(mut s)
+        assert s.player.autopilot is .Some(_)
+        if s.player.destination is .Some(d) { assert d.station == .Some(WORKS) }
+        assert s.player.destination is .Some(_)
+        let seconds = run_until(mut s, 240.0, { now => now.player.docking is .Docked { .. } }) ?? 0.0
+        std.sys.Stdio.eprintln("session: 12 km, a gate, 13 km and docking took $seconds s")
+        assert seconds > 0.0 && dock_of(s, s.player.ship) == .Some(WORKS)
+        assert s.world.crafts[own(s)].health.hull_share() == 1.0
+        assert s.player.autopilot is .None
+
+        s.undock()
+        run_for(mut s, 4.0)
+        let place = sim.Place { sector: 1, position: core.vec3(4000.0, 0.0, 2000.0) }
+        s.set_destination(.Some(Destination { place, label: "Waypoint" }))
+        s.toggle_autopilot()
+        run_for(mut s, 1.0)
+        assert s.player.autopilot is .Some(_)
+        // Taking the controls ends it but keeps the waypoint.
+        s.step(.Some(Hands { command: flight.Command { translation: math.Vec3.Z } }), DT)
+        assert s.player.autopilot is .None && s.player.destination is .Some(_)
+        assert says(s, "MANUAL CONTROL")
+        s.toggle_autopilot()
+        assert run_until(mut s, 120.0, { now => now.player.destination is .None }) is .Some(_)
+        assert says(s, "ARRIVED")
+        if ship_of(s, s.player.ship) is .Some(ship) { assert ship.orders.is_empty() }
+    }
+}
+
+test "the ship carries out one order after the other, also short ones" {
+    provide { std.sys.Host } {
+        let s = open(1500.0, 3000.0, 2500.0)?
+        let places = [at(1500.0, 3000.0, 3400.0), at(2500.0, 3000.0, 3400.0), at(2500.0, 3000.0, 6000.0)]
+        s.galaxy.set_orders(s.player.ship, [.Move { sector: p.sector, position: p.position } for p in places])?
+        for k in 0..places.len() {
+            assert run_until(mut s, 90.0, { now => says(now, "ARRIVED") }) is .Some(_)
+            assert s.player.position.distance(places[k].position) < 200.0
+            assert (s.player.autopilot is .Some(_)) == (k < places.len() - 1)
+            if ship_of(s, s.player.ship) is .Some(ship) { assert ship.orders.len() == places.len() - 1 - k }
+            s.news = []
+        }
+        run_for(mut s, 5.0)
+        assert s.world.crafts[own(s)].ship.speed() < 1.0
+    }
+}
+
+test "the autopilot flies without the player's flight assist" {
+    provide { std.sys.Host } {
+        let s = open(1500.0, 0.0, 2500.0)?
+        // Drifting sideways.
+        s.world.crafts[own(s)].ship.velocity = core.vec3(0.0, 150.0, 0.0)
+        s.toggle_flight_assist()
+        s.set_destination(.Some(Destination { place: at(9000.0, 0.0, 6000.0), label: "Waypoint" }))
+        s.toggle_autopilot()
+        let seconds = run_until(mut s, 90.0, { now => says(now, "ARRIVED") }) ?? 0.0
+        std.sys.Stdio.eprintln("session: 8 km without flight assist took $seconds s")
+        assert seconds > 0.0
+        // It is there to stay, and the switch is where it was.
+        run_for(mut s, 15.0)
+        assert !s.world.crafts[own(s)].ship.flight_assist
+        assert s.world.crafts[own(s)].ship.speed() < 1.0
+        assert s.world.crafts[own(s)].ship.position.distance(core.vec3(9000.0, 0.0, 6000.0)) < 700.0
+        // By hand it drifts again.
+        for _ in 0u64..60 { s.step(.Some(Hands { command: flight.Command { translation: math.Vec3.X } }), DT) }
+        let drift = s.world.crafts[own(s)].ship.speed()
+        assert drift > 5.0
+        run_for(mut s, 5.0)
+        assert s.world.crafts[own(s)].ship.speed() > drift * 0.99
+    }
+}
+
+test "the autopilot does not swing from side to side in front of a gate" {
+    provide { std.sys.Host } {
+        let s = open(0.0, 0.0, 9000.0)?
+        // From the automatic player: always through the line to the gate, and out again on the other side.
+        let place = core.vec3(12_000.0 - 846.4, -111.3, -127.5)
+        s.world.place(own(s), place, core.look_rotation(core.vec3(-0.303, 0.627, 0.717).normalize_or_zero(), math.Vec3.Y), core.vec3(-28.8, 59.5, 68.1))
+        s.player.position = place
+        s.set_destination(.Some(s.to_station(WORKS)))
+        s.toggle_autopilot()
+        let seconds = run_until(mut s, 600.0, { now => now.sector == 1 }) ?? 0.0
+        std.sys.Stdio.eprintln("session: a swinging ship was through the gate after $seconds s")
+        assert seconds > 0.0 && seconds < 120.0
+    }
+}
+
+test "who loses their ship gets another one" {
+    provide { std.sys.Host } {
+        let s = open(3000.0, 0.0, 3000.0)?
+        let pirate = add_ship(mut s, .Jackal, at(3000.0, 0.0, 2000.0), .RedWake, .Hold)
+        run_for(mut s, 0.5)
+        let old = s.player.ship
+        hurt(mut s, old, .Some(pirate), 5000.0)
+        assert s.player.is_dead && !has_body(s, old) && ship_of(s, old) is .None
+        assert s.news.any({ n => if n is .Died { killer } { killer.contains("Red Wake") } else { false } })
+        let seconds = run_until(mut s, 15.0, { now => !now.player.is_dead && now.cover is .None }) ?? 0.0
+        assert seconds > 3.0
+        assert s.player.ship != old && s.player.ship == s.galaxy.player && has_body(s, s.player.ship)
+        if s.player.docking is .Docked { .. } {
+            s.undock()
+            run_for(mut s, 6.0)
+        }
+        assert s.world.crafts[own(s)].health.hull_share() == 1.0
+        // Ramming hurts.
+        s.world.crafts[own(s)].health.invulnerable = false
+        let before = s.world.crafts[own(s)].health.shield
+        crash(mut s, s.player.ship, 90.0)
+        assert s.world.crafts[own(s)].health.shield < before
+    }
+}
+
+test "the player can change into another ship" {
+    provide { std.sys.Host } {
+        let s = open(3000.0, 0.0, 3000.0)?
+        let mule = add_ship(mut s, .Mule, at(2000.0, 0.0, 3000.0), .Player, .Hold)
+        run_for(mut s, 0.5)
+        let old = s.player.ship
+        s.galaxy.player = mule
+        assert run_until(mut s, 5.0, { now => now.player.ship == mule && now.cover is .None }) is .Some(_)
+        assert s.world.crafts[own(s)].class == .Mule && s.world.crafts[own(s)].ship.piloted
+        assert pilot_of(s, mule) == s.crew.len()
+        s.clear_events()
+        for _ in 0..180 { s.step(.Some(Hands { command: flight.Command { translation: math.Vec3.Z }, fire: true }), DT) }
+        assert s.world.crafts[own(s)].ship.forward_speed() > 15.0
+        assert s.world.events.count({ e => e is .Gun { ship, what: .Fired { .. }, .. } && ship == mule }) > 5
+        // The old one goes on with a pilot, or without anybody.
+        assert ship_of(s, old) is .Some(_) && has_body(s, old)
+    }
+}
+
+test "the guns pick up enemies only" {
+    provide { std.sys.Host } {
+        let s = open(3000.0, 0.0, 6000.0)?
+        let neutral = add_ship(mut s, .Mule, at(3000.0, 0.0, 5000.0), .FreeHaulers, .Hold)
+        let pirate = add_ship(mut s, .Mule, at(3300.0, 0.0, 4800.0), .RedWake, .Hold)
+        run_for(mut s, 1.0)
+        let target = if s.world.crafts[own(s)].tracker is .Some(tracker) { tracker.target } else { Option<collide.Of>.None }
+        assert target == .Some(.Ship(pirate))
+        s.cycle_target()
+        let next = if s.world.crafts[own(s)].tracker is .Some(tracker) { tracker.target } else { Option<collide.Of>.None }
+        assert next == .Some(.Ship(neutral))
+    }
+}

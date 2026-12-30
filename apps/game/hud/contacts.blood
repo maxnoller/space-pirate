@@ -1,0 +1,248 @@
+/// Markers for what is out there: stations, gates, ships, the waypoint and the docking approach, with arrows at
+/// the edge for the few things worth turning round for.
+///
+/// To stay readable, names are only written for stations, gates, enemies and whatever is near the crosshair, and
+/// never on top of each other. The list is rebuilt a few times a second; the markers follow every frame.
+namespace game
+
+@derive(Copy, Eq) priv enum Mark { Station, Gate, Ship, Waypoint, Spot }
+
+priv struct Contact {
+    mark: Mark
+    label: str
+    detail: str
+    color: engine.Color
+    at: math.Vec3
+    ship: Option<u32> = .None
+    hostile: bool = false
+    /// An arrow points to it while it is out of view.
+    edge: bool = false
+    /// Its name is always written.
+    named: bool = false
+    /// Closer than this it needs no marker, metres.
+    hide_within: f32 = 0.0
+}
+
+@derive(Copy) priv struct Area { x0: f32, y0: f32, x1: f32, y1: f32 }
+priv fn Area.meets(a: Area, b: Area) -> bool { a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1 }
+
+priv const REFRESH: f32 = 0.2
+priv const MOST_CONTACTS: u64 = 72
+priv const SHIP_RANGE: f32 = 14000.0
+priv const HOSTILE_LABEL_RANGE: f32 = 5000.0
+priv const HOSTILE_EDGE_RANGE: f32 = 3500.0
+priv const TRAINING: math.Vec3 = math.Vec3.new(2300.0, 260.0, 1500.0)
+/// The port takes a ship that is slower than this, m/s.
+priv const PORT_SPEED: f32 = 30.0
+
+pub struct Contacts {
+    /// From the settings.
+    pub units: ui.Units = .Metric
+    pub vision: ui.Vision = .Standard
+    list: Vec<Contact> = []
+    wait: f32 = 0.0
+    taken: Vec<Area> = []
+    /// Where the last hit came from, on the screen.
+    hurt_angle: f32 = 0.0
+    hurt_left: f32 = 0.0
+    hurt_shield: bool = false
+}
+
+priv fn faction_color(v: ui.Vision, f: data.Faction) -> engine.Color { faded(v.faction(f), 0.95) }
+
+priv fn relation_color(v: ui.Vision, r: world.Relation) -> engine.Color { match r { .Hostile => bad_in(v), .Friendly => good_in(v), .Own => HUD_MAIN, .Neutral => HUD_NEUTRAL } }
+
+/// Shows where a hit came from. A collision has no direction to warn about.
+pub fn Hud.hurt(mut h: Hud, from: math.Vec3, ship: math.Vec3, camera: Shot, on_shield: bool) {
+    h.panels.flash = 1.0
+    if from.distance(ship) < 5.0 { return }
+    let local = camera.rotation.conjugate().mul_vec3(place_of(from).sub(camera.position).to_f32())
+    h.contacts.hurt_angle = std.f32.atan2(-local.y, local.x)
+    h.contacts.hurt_shield = on_shield
+    h.contacts.hurt_left = 0.8
+}
+
+priv fn Contacts.refresh(mut k: Contacts, s: session.Session, scene: Scene, eye: math.Vec3) {
+    k.list.clear()
+    let point = s.next_point()
+    if point is .Some(at) {
+        let label = if s.player.destination is .Some(d) { d.label.clone() } else { "" }
+        k.list.push(Contact { mark: .Waypoint, label, detail: k.units.distance(at.distance(eye)), color: HUD_PLASMA, at, edge: true, named: true })
+    }
+    if s.mission_point() is .Some(at) {
+        if point is .None || (point ?? at).distance(at) > 50.0 {
+            let label = ""
+            if s.current_mission() is .Some(id) { if s.galaxy.mission(id) is .Some(m) { label = m.title.clone() } }
+            k.list.push(Contact { mark: .Waypoint, label, detail: k.units.distance(at.distance(eye)), color: good_in(k.vision), at, edge: true, named: true })
+        }
+    }
+    for station in s.world.stations {
+        let info = s.galaxy.stations[station.id]
+        k.list.push(Contact { mark: .Station, label: info.name.clone(), detail: k.units.distance(station.position.distance(eye)), color: faction_color(k.vision, info.owner),
+            at: station.position, named: true, hide_within: station.radius.to_f32() * 1.6 })
+    }
+    for gate in s.world.gates {
+        k.list.push(Contact { mark: .Gate, label: "Gate: ${s.galaxy.sectors[gate.to].name}", detail: k.units.distance(gate.pose.position.distance(eye)),
+            color: engine.Color { r: 0.55, g: 0.75, b: 1.0, a: 0.95 }, at: gate.pose.position, named: true, hide_within: 400.0 })
+    }
+    if s.is_home() && eye.distance(TRAINING) > 400.0 {
+        k.list.push(Contact { mark: .Spot, label: "Training Range", detail: k.units.distance(TRAINING.distance(eye)), color: HUD_NEUTRAL, at: TRAINING })
+    }
+    for id in s.contacts {
+        if k.list.len() >= MOST_CONTACTS { break }
+        let .Some(slot) = s.galaxy.slot(id) else { continue }
+        let ship = s.galaxy.ships[slot]
+        let hostile = s.galaxy.is_hostile(.Player, ship.owner)
+        let own = ship.owner == .Player
+        let at = ship.position
+        if s.world.find(id) is .Some(i) {
+            at = s.world.crafts[i].ship.position
+            hostile = s.world.crafts[i].relation == .Hostile
+        } else { at = scene.far_place(id) ?? at }
+        let away = at.distance(eye)
+        if away > SHIP_RANGE { continue }
+        let color = if hostile { bad_in(k.vision) } else if own { HUD_MAIN } else { faction_color(k.vision, ship.owner) }
+        k.list.push(Contact { mark: .Ship, label: ship.name.clone(), detail: k.units.distance(away), color, at, ship: .Some(id), hostile,
+            named: hostile && away < HOSTILE_LABEL_RANGE, edge: hostile && away < HOSTILE_EDGE_RANGE })
+    }
+}
+
+/// Where the thing is in this picture.
+priv fn Contact.now(k: Contact, s: session.Session, scene: Scene, fraction: f32) -> math.Vec3 {
+    let .Some(id) = k.ship else { return k.at }
+    if s.world.find(id) is .Some(i) { return s.world.crafts[i].ship.view(fraction).position }
+    scene.far_place(id) ?? k.at
+}
+
+pub fn Hud.draw_contacts(mut h: Hud, mut c: engine.Canvas, r: engine.Renderer, s: session.Session, scene: Scene, shown: Shown, dt: f32) {
+    h.contacts.wait = h.contacts.wait - dt
+    h.contacts.hurt_left = h.contacts.hurt_left - dt
+    if h.contacts.wait <= 0.0 {
+        h.contacts.wait = REFRESH
+        h.contacts.refresh(s, scene, shown.own.position)
+    }
+    let ui = h.ui
+    let middle = h.size.scale(0.5)
+    h.contacts.taken.clear()
+    // The middle belongs to the crosshair and the gauges.
+    h.contacts.taken.push(Area { x0: middle.x - 60.0 * ui, y0: middle.y - 60.0 * ui, x1: middle.x + 60.0 * ui, y1: middle.y + 60.0 * ui })
+    h.docking(mut c, r, s, shown)
+    if h.contacts.hurt_left > 0.0 {
+        let a = std.f32.clamp(h.contacts.hurt_left / 0.6, 0.0, 1.0)
+        c.arc(middle.x, middle.y, 94.5 * ui, 5.0 * ui, h.contacts.hurt_angle, 0.32, faded(if h.contacts.hurt_shield { h.shield() } else { h.bad() }, a))
+    }
+    let target: Option<u32> = .None
+    if h.target(s) is .Some(.Ship(id)) { target = .Some(id) }
+    let eye = r.view.camera.position
+    let list = std.mem.replace(mut h.contacts.list, [])
+    for k in list {
+        let place = place_of(k.now(s, scene, shown.fraction))
+        let is_target = k.ship is .Some(_) && k.ship == target
+        let on_screen = false
+        let p = math.Vec2.ZERO
+        if r.view.project(place, r.width(), r.height()) is .Some(at) {
+            p = at
+            on_screen = p.x > 12.0 && p.y > 12.0 && p.x < h.size.x - 12.0 && p.y < h.size.y - 12.0
+        }
+        if !on_screen {
+            if k.edge || is_target { h.edge(mut c, r, place, k) }
+            continue
+        }
+        // The target has its own bracket.
+        if is_target || k.hide_within > 0.0 && place.sub(eye).length().to_f32() < k.hide_within { continue }
+        let off = p.sub(middle).length() / h.size.y
+        let strength = if k.mark == .Waypoint { 1.0 } else { 1.0 - 0.28 * smooth((off - 0.08) / 0.42) }
+        h.icon(mut c, k, p, strength)
+        if k.named || off < 0.075 { h.label(mut c, r.font, k, p, strength) }
+    }
+    h.contacts.list = move list
+}
+
+priv fn diamond(mut c: engine.Canvas, p: math.Vec2, r: f32, width: f32, color: engine.Color) {
+    for (a, b, x, y) in [(1.0f32, 0.0f32, 0.0f32, 1.0f32), (0.0f32, 1.0f32, -1.0f32, 0.0f32), (-1.0f32, 0.0f32, 0.0f32, -1.0f32), (0.0f32, -1.0f32, 1.0f32, 0.0f32)] {
+        stroke(mut c, p, a * r, b * r, x * r, y * r, width, color)
+    }
+}
+
+priv fn Hud.icon(h: Hud, mut c: engine.Canvas, k: Contact, p: math.Vec2, strength: f32) {
+    let ui = h.ui
+    let w = std.f32.max(1.4 * ui, 1.0)
+    let color = faded(k.color, 0.9 * strength)
+    match k.mark {
+        .Station => {
+            let r = 6.5 * ui
+            c.frame(p.x - r, p.y - r, r * 2.0, r * 2.0, w, color)
+            dot(mut c, p, 1.8 * ui, color)
+        }
+        .Gate => {
+            ring(mut c, p, 8.0 * ui, w * 1.3, color)
+            ring(mut c, p, 4.0 * ui, w, faded(color, color.a * 0.5))
+        }
+        .Waypoint => {
+            diamond(mut c, p, 11.0 * ui, w * 1.5, color)
+            diamond(mut c, p, 4.0 * ui, w, color)
+        }
+        .Spot => ring(mut c, p, 5.0 * ui, w, faded(color, color.a * 0.6))
+        .Ship => {
+            let r = (if k.hostile { 5.5 } else { 4.0 }) * ui
+            let w = w * (if k.hostile { 1.5 } else { 1.1 })
+            stroke(mut c, p, -r, r * 0.8, 0.0, -r, w, color)
+            stroke(mut c, p, 0.0, -r, r, r * 0.8, w, color)
+        }
+    }
+}
+
+priv fn Hud.label(mut h: Hud, mut c: engine.Canvas, font: engine.Font, k: Contact, p: math.Vec2, strength: f32) {
+    let ui = h.ui
+    let wide = font.width(k.label, h.letters(14.0))
+    let x = p.x + 15.0 * ui
+    if x + wide > h.size.x - 8.0 { x = p.x - 15.0 * ui - wide }
+    let y = p.y - ui
+    let area = Area { x0: x, y0: y - 14.0 * ui, x1: x + wide, y1: y + 18.0 * ui }
+    if h.contacts.taken.any({ other => area.meets(other) }) { return }
+    h.contacts.taken.push(area)
+    h.text(mut c, font, x, y, k.label, 14.0, faded(k.color, strength), .Left)
+    h.text(mut c, font, x, y + 15.0 * ui, k.detail, 13.0, faded(k.color, strength * 0.8), .Left)
+}
+
+/// An arrow on an ellipse around the middle, pointing to something out of view.
+priv fn Hud.edge(h: Hud, mut c: engine.Canvas, r: engine.Renderer, place: math.DVec3, k: Contact) {
+    let ui = h.ui
+    let local = r.view.camera.rotation.conjugate().mul_vec3(place.sub(r.view.camera.position).to_f32())
+    let way = math.Vec2.new(local.x, -local.y)
+    let long = way.length()
+    way = if long > 0.001 { way.scale(1.0 / long) } else { math.Vec2.new(0.0, 1.0) }
+    let p = math.Vec2.new(h.size.x * 0.5 + way.x * (h.size.x * 0.5 - 46.0 * ui) * 0.86, h.size.y * 0.5 + way.y * (h.size.y * 0.5 - 46.0 * ui) * 0.86)
+    let w = std.f32.max(2.0 * ui, 1.0)
+    let a = 9.0 * ui
+    for side in [1.0f32, -1.0f32] { stroke(mut c, p, (way.y * side - way.x) * a, (-way.x * side - way.y) * a, way.x * a * 0.4, way.y * a * 0.4, w, k.color) }
+    if k.mark == .Waypoint { h.text(mut c, r.font, p.x - way.x * 26.0 * ui, p.y - way.y * 26.0 * ui + 4.0 * ui, k.detail, 13.0, k.color, .Middle) }
+}
+
+/// Rings along the approach line, and what to do next.
+priv fn Hud.docking(h: Hud, mut c: engine.Canvas, r: engine.Renderer, s: session.Session, shown: Shown) {
+    let .Granted { station, port } = s.player.docking else { return }
+    let .Some(i) = s.world.find_station(station) else { return }
+    let .Some(goal) = s.berth() else { return }
+    let ui = h.ui
+    let p = s.world.stations[i].ports[port]
+    let out = p.out()
+    for k in 0..7 {
+        let at = place_of(goal.add(out.scale(k.to_f32() * 45.0)))
+        let away = at.sub(r.view.camera.position).length().to_f32()
+        let radius = 13.0 * r.view.pixels / away
+        if away < 14.0 || radius > h.size.y * 0.4 || radius < 1.5 { continue }
+        if r.view.project(at, r.width(), r.height()) is .Some(q) {
+            ring(mut c, q, radius, std.f32.max(1.6 * ui, 1.0), if k == 0 { faded(h.good(), 0.85) } else { faded(HUD_MAIN, 0.42 - k.to_f32() * 0.03) })
+        }
+    }
+    let offset = shown.own.position.sub(goal)
+    let away = offset.length()
+    let closing = -shown.own.velocity.dot(offset.scale(1.0 / std.f32.max(away, 0.01)))
+    let by_itself = s.player.autopilot is .Some(_)
+    let too_fast = closing > PORT_SPEED && away < 250.0 && !by_itself
+    let hint = if too_fast { "SLOW DOWN: MAX ${h.contacts.units.speed(30.0).round().to_i32()} ${h.contacts.units.speed_name().upper()}" } else if by_itself { "AUTO DOCK ON" } else { "${h.dock_key}  AUTO DOCK     FLY INTO THE ${if h.contacts.vision == .Standard { "GREEN" } else { "BRIGHT" }} RING" }
+    let (x, y) = (h.size.x * 0.5, h.size.y * 0.76)
+    h.text(mut c, r.font, x, y, "PORT ${p.sign}   ${h.contacts.units.distance(away)}", 20.0, h.good(), .Middle)
+    h.text(mut c, r.font, x, y + 22.0 * ui, hint, 14.0, if too_fast { h.warn() } else { HUD_MAIN }, .Middle)
+}
